@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1420" />
+      <stop offset="100%" stop-color="#070b12" />
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+    <linearGradient id="topFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="leftFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#0369a1" />
+    </linearGradient>
+    <linearGradient id="rightFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0369a1" />
+      <stop offset="100%" stop-color="#075985" />
+    </linearGradient>
+  </defs>
+
+  <!-- Background rounded squircle -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)" stroke="#1a273e" stroke-width="12" />
+
+  <!-- 3D Isometric Voxel Cube -->
+  <g transform="translate(256, 256)">
+    <!-- Top Face -->
+    <polygon points="0,-120 104,-60 0,0 -104,-60" fill="url(#topFace)" stroke="#0d1420" stroke-width="6" stroke-linejoin="round" />
+    <!-- Left Face -->
+    <polygon points="-104,-60 0,0 0,120 -104,60" fill="url(#leftFace)" stroke="#0d1420" stroke-width="6" stroke-linejoin="round" />
+    <!-- Right Face -->
+    <polygon points="0,0 104,-60 104,60 0,120" fill="url(#rightFace)" stroke="#0d1420" stroke-width="6" stroke-linejoin="round" />
+
+    <!-- Isometric Stud on top face (Lego style) -->
+    <ellipse cx="0" cy="-60" rx="36" ry="20" fill="#bae6fd" stroke="#38bdf8" stroke-width="4" />
+  </g>
+</svg>

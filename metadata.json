@@ -1,0 +1,6 @@
+{
+  "name": "VOXELBENCH — The Open Voxel Workbench",
+  "description": "Professional voxel workstation for modeling, rigging, keyframe animation, Minecraft-style first-person building, and studio PBR rendering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
