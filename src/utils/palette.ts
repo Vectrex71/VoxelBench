@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PaletteColor } from '../types/voxel';
+import { PaletteColor, VoxelMaterialType } from '../types/voxel';
 
 export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const cleanHex = hex.replace('#', '');
@@ -16,64 +16,114 @@ export function hexToRgb(hex: string): { r: number; g: number; b: number } {
 }
 
 export function rgbToHex(r: number, g: number, b: number): string {
-  return '#' + [r, g, b].map(x => Math.round(x).toString(16).padStart(2, '0')).join('');
+  return '#' + [r, g, b].map(x => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('');
+}
+
+export function resolveMaterialType(pal: PaletteColor | undefined): VoxelMaterialType {
+  if (!pal) return 'diffuse';
+  if (pal.materialType) return pal.materialType;
+  if ((pal.emissive ?? 0) > 0.05) return 'emissive';
+  if ((pal.opacity ?? 1) < 0.96 || (pal.a ?? 255) < 250) return 'glass';
+  if ((pal.metalness ?? 0) >= 0.5) return 'metal';
+  return 'diffuse';
 }
 
 /**
- * Generates the standard 256-color MagicaVoxel palette.
+ * Generates the standard 256-color workstation palette with dedicated
+ * Emissive, Water, Glass, and Metallic PBR swatches.
  * Index 0 is reserved as Air/Empty, 1 to 255 are active colors.
  */
 export function generateDefaultPalette(): PaletteColor[] {
   const palette: PaletteColor[] = [];
 
-  // Slot 0: Air / Transparent
+  // Slot 0: Air / Empty
   palette.push({
     r: 0,
     g: 0,
     b: 0,
     a: 0,
     hex: '#000000',
+    materialType: 'diffuse',
     roughness: 0.5,
     metalness: 0.0,
     emissive: 0.0,
+    opacity: 0,
+    ior: 1.0,
   });
 
-  // Authentic MagicaVoxel-inspired color ramps for slots 1..255:
-  // We provide a rich, artist-crafted palette:
-  // Row 1: Grayscale & Neutrals (1..16)
+  // Row 1: Grayscale & Architectural Neutrals (1..16)
   for (let i = 0; i < 16; i++) {
     const val = Math.round(255 * (1 - i / 15));
+    const isChrome = i === 1 || i === 2;
     palette.push({
       r: val,
       g: val,
       b: val,
       a: 255,
       hex: rgbToHex(val, val, val),
-      roughness: 0.6,
-      metalness: i < 4 ? 0.3 : 0.1,
-      emissive: i === 0 ? 0.0 : 0.0,
+      materialType: isChrome ? 'metal' : 'diffuse',
+      roughness: isChrome ? 0.18 : 0.65,
+      metalness: isChrome ? 0.9 : i < 5 ? 0.25 : 0.05,
+      emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Row 2: Cyan & Blue Studio Glow (17..32)
-  for (let i = 0; i < 16; i++) {
-    const t = i / 15;
-    const r = Math.round(15 + 40 * (1 - t));
-    const g = Math.round(70 + 170 * (1 - t));
-    const b = Math.round(140 + 115 * (1 - t));
+  // Row 2: Emissive Cyan, Water & Glass Special Materials (17..32)
+  // 17..19: Emissive Cyan/Ice Glow (used by Cyber Mech visor, thrusters, lanterns)
+  // 20..23: Animated Translucent Water (deep sea -> aqua -> shallow stream -> whitewater)
+  // 24..28: Physical Refractive Glass (clear, sky tint, emerald, amber, smoked)
+  // 29..32: Deep Teal & Slate Blue
+  const row2Specs: Array<{
+    hex: string;
+    materialType: VoxelMaterialType;
+    roughness: number;
+    metalness: number;
+    emissive: number;
+    opacity: number;
+    ior: number;
+  }> = [
+    // 17..19: Emissive Glow Cyan
+    { hex: '#38bdf8', materialType: 'emissive', roughness: 0.25, metalness: 0.0, emissive: 0.85, opacity: 1.0, ior: 1.5 },
+    { hex: '#67e8f9', materialType: 'emissive', roughness: 0.2, metalness: 0.0, emissive: 0.95, opacity: 1.0, ior: 1.5 },
+    { hex: '#0ea5e9', materialType: 'emissive', roughness: 0.3, metalness: 0.0, emissive: 0.65, opacity: 1.0, ior: 1.5 },
+    // 20..23: Translucent Animated Water
+    { hex: '#0284c7', materialType: 'water', roughness: 0.06, metalness: 0.0, emissive: 0.0, opacity: 0.72, ior: 1.33 },
+    { hex: '#0ea5e9', materialType: 'water', roughness: 0.05, metalness: 0.0, emissive: 0.0, opacity: 0.64, ior: 1.33 },
+    { hex: '#38bdf8', materialType: 'water', roughness: 0.04, metalness: 0.0, emissive: 0.0, opacity: 0.56, ior: 1.33 },
+    { hex: '#bae6fd', materialType: 'water', roughness: 0.08, metalness: 0.0, emissive: 0.0, opacity: 0.50, ior: 1.33 },
+    // 24..28: Physical Refractive Glass
+    { hex: '#e2f1ff', materialType: 'glass', roughness: 0.04, metalness: 0.0, emissive: 0.0, opacity: 0.36, ior: 1.52 },
+    { hex: '#7dd3fc', materialType: 'glass', roughness: 0.05, metalness: 0.0, emissive: 0.0, opacity: 0.45, ior: 1.52 },
+    { hex: '#34d399', materialType: 'glass', roughness: 0.06, metalness: 0.0, emissive: 0.0, opacity: 0.48, ior: 1.52 },
+    { hex: '#fbbf24', materialType: 'glass', roughness: 0.06, metalness: 0.0, emissive: 0.0, opacity: 0.50, ior: 1.52 },
+    { hex: '#475569', materialType: 'glass', roughness: 0.08, metalness: 0.0, emissive: 0.0, opacity: 0.58, ior: 1.52 },
+    // 29..32: Cool Steel Blues
+    { hex: '#1e3a5f', materialType: 'diffuse', roughness: 0.5, metalness: 0.2, emissive: 0.0, opacity: 1.0, ior: 1.5 },
+    { hex: '#172554', materialType: 'diffuse', roughness: 0.55, metalness: 0.15, emissive: 0.0, opacity: 1.0, ior: 1.5 },
+    { hex: '#0f172a', materialType: 'diffuse', roughness: 0.6, metalness: 0.1, emissive: 0.0, opacity: 1.0, ior: 1.5 },
+    { hex: '#0c4a6e', materialType: 'diffuse', roughness: 0.55, metalness: 0.1, emissive: 0.0, opacity: 1.0, ior: 1.5 },
+  ];
+
+  for (const spec of row2Specs) {
+    const rgb = hexToRgb(spec.hex);
     palette.push({
-      r,
-      g,
-      b,
-      a: 255,
-      hex: rgbToHex(r, g, b),
-      roughness: 0.4,
-      metalness: 0.2,
-      emissive: i < 3 ? 0.8 : 0.0, // Glowing cyans!
+      r: rgb.r,
+      g: rgb.g,
+      b: rgb.b,
+      a: Math.round(spec.opacity * 255),
+      hex: spec.hex,
+      materialType: spec.materialType,
+      roughness: spec.roughness,
+      metalness: spec.metalness,
+      emissive: spec.emissive,
+      opacity: spec.opacity,
+      ior: spec.ior,
     });
   }
 
-  // Row 3: Deep Navy & Royal Blue (33..48)
+  // Row 3: Deep Navy & Cobalt Blue (33..48)
   for (let i = 0; i < 16; i++) {
     const t = i / 15;
     const r = Math.round(10 + 30 * t);
@@ -85,13 +135,16 @@ export function generateDefaultPalette(): PaletteColor[] {
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.5,
+      materialType: 'diffuse',
+      roughness: 0.55,
       metalness: 0.1,
       emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Row 4: Lush Greens & Flora (49..64)
+  // Row 4: Greens & Foliage (49..64)
   for (let i = 0; i < 16; i++) {
     const t = i / 15;
     const r = Math.round(20 + 120 * t);
@@ -103,9 +156,12 @@ export function generateDefaultPalette(): PaletteColor[] {
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.8,
+      materialType: i === 0 ? 'emissive' : 'diffuse',
+      roughness: i === 0 ? 0.3 : 0.82,
       metalness: 0.0,
-      emissive: 0.0,
+      emissive: i === 0 ? 1.1 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
@@ -121,45 +177,56 @@ export function generateDefaultPalette(): PaletteColor[] {
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.9,
+      materialType: 'diffuse',
+      roughness: 0.88,
       metalness: 0.0,
       emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Row 6: Warm Amber, Gold & Yellows (81..96)
+  // Row 6: Metallic Gold, Brass & Amber (81..96)
   for (let i = 0; i < 16; i++) {
     const t = i / 15;
     const r = Math.round(255 - 50 * t);
     const g = Math.round(215 - 130 * t);
     const b = Math.round(40 - 20 * t);
+    const isEmissive = i === 0;
     palette.push({
       r,
       g,
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.3,
-      metalness: 0.8, // Metallic Gold ramp
-      emissive: i < 3 ? 0.6 : 0.0,
+      materialType: isEmissive ? 'emissive' : 'metal',
+      roughness: isEmissive ? 0.25 : 0.24 + t * 0.2,
+      metalness: isEmissive ? 0.0 : 0.88,
+      emissive: isEmissive ? 1.3 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Row 7: Fiery Orange & Lava (97..112)
+  // Row 7: Fiery Orange & Emissive Lava (97..112)
   for (let i = 0; i < 16; i++) {
     const t = i / 15;
     const r = Math.round(255 - 60 * t);
     const g = Math.round(120 - 90 * t);
     const b = Math.round(20 - 10 * t);
+    const isEmissive = i < 3;
     palette.push({
       r,
       g,
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.5,
-      metalness: 0.1,
-      emissive: i < 4 ? 0.9 : 0.0, // Glowing lava
+      materialType: isEmissive ? 'emissive' : 'diffuse',
+      roughness: isEmissive ? 0.3 : 0.65,
+      metalness: 0.05,
+      emissive: isEmissive ? 1.5 - i * 0.3 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
@@ -175,9 +242,12 @@ export function generateDefaultPalette(): PaletteColor[] {
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.4,
-      metalness: 0.2,
-      emissive: 0.0,
+      materialType: i === 0 ? 'emissive' : 'diffuse',
+      roughness: 0.45,
+      metalness: 0.15,
+      emissive: i === 0 ? 1.2 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
@@ -187,15 +257,19 @@ export function generateDefaultPalette(): PaletteColor[] {
     const r = Math.round(210 - 120 * t);
     const g = Math.round(50 - 20 * t);
     const b = Math.round(220 - 100 * t);
+    const isEmissive = i < 2;
     palette.push({
       r,
       g,
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.5,
-      metalness: 0.3,
-      emissive: i < 3 ? 0.7 : 0.0,
+      materialType: isEmissive ? 'emissive' : 'diffuse',
+      roughness: 0.45,
+      metalness: 0.25,
+      emissive: isEmissive ? 1.25 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
@@ -214,13 +288,16 @@ export function generateDefaultPalette(): PaletteColor[] {
       b: rgb.b,
       a: 255,
       hex: skinTones[i],
-      roughness: 0.7,
+      materialType: 'diffuse',
+      roughness: 0.72,
       metalness: 0.0,
       emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Row 11: Pastels & Cute Cartoon tones (161..176)
+  // Row 11: Pastels & Ceramic Tones (161..176)
   const pastels = [
     '#ffc0cb', '#ffb6c1', '#dda0dd', '#b0e0e6',
     '#afeeee', '#98fb98', '#ffdead', '#ffe4e1',
@@ -235,20 +312,22 @@ export function generateDefaultPalette(): PaletteColor[] {
       b: rgb.b,
       a: 255,
       hex: pastels[i],
-      roughness: 0.6,
+      materialType: 'diffuse',
+      roughness: 0.55,
       metalness: 0.0,
       emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
-  // Fill remaining slots up to 256 with varied tones
+  // Fill remaining slots up to 256
   while (palette.length < 256) {
     const idx = palette.length;
     const hue = (idx * 137.508) % 360;
     const sat = 0.5 + 0.4 * ((idx % 3) / 2);
     const light = 0.3 + 0.5 * ((idx % 5) / 4);
-    
-    // HSL to RGB
+
     const c = (1 - Math.abs(2 * light - 1)) * sat;
     const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
     const m = light - c / 2;
@@ -264,15 +343,21 @@ export function generateDefaultPalette(): PaletteColor[] {
     const g = Math.round((g1 + m) * 255);
     const b = Math.round((b1 + m) * 255);
 
+    const isMetal = idx % 7 === 0;
+    const isGlow = !isMetal && idx % 13 === 0;
+
     palette.push({
       r,
       g,
       b,
       a: 255,
       hex: rgbToHex(r, g, b),
-      roughness: 0.5,
-      metalness: (idx % 7 === 0) ? 0.7 : 0.0,
-      emissive: (idx % 11 === 0) ? 0.5 : 0.0,
+      materialType: isGlow ? 'emissive' : isMetal ? 'metal' : 'diffuse',
+      roughness: isMetal ? 0.25 : 0.55,
+      metalness: isMetal ? 0.85 : 0.0,
+      emissive: isGlow ? 1.0 : 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     });
   }
 
@@ -301,7 +386,7 @@ const MV_DEFAULT_PALETTE_INTS: number[] = [
 export function getMagicaVoxelDefaultPalette(): PaletteColor[] {
   return MV_DEFAULT_PALETTE_INTS.map((c, i) => {
     if (i === 0) {
-      return { r: 0, g: 0, b: 0, a: 0, hex: '#000000', roughness: 0.5, metalness: 0, emissive: 0 };
+      return { r: 0, g: 0, b: 0, a: 0, hex: '#000000', materialType: 'diffuse', roughness: 0.5, metalness: 0, emissive: 0, opacity: 0, ior: 1.0 };
     }
     const r = c & 0xff;
     const g = (c >> 8) & 0xff;
@@ -313,10 +398,12 @@ export function getMagicaVoxelDefaultPalette(): PaletteColor[] {
       b,
       a: a || 255,
       hex: rgbToHex(r, g, b),
+      materialType: 'diffuse',
       roughness: 0.6,
       metalness: 0.0,
       emissive: 0.0,
+      opacity: 1.0,
+      ior: 1.5,
     };
   });
 }
-

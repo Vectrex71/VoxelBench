@@ -54,26 +54,14 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="h-11 bg-[#0c1322] border border-[#1a2842] rounded-xl shadow-xl flex items-center justify-between px-3 z-30 select-none shrink-0">
-      {/* Left: Branding & Persona Segmented Pills */}
-      <div className="flex items-center space-x-3">
-        {/* Brand */}
-        <div className="flex items-center space-x-2">
-          <div className="w-6 h-6 rounded-lg bg-[#121f35] border border-[#23385d] flex items-center justify-center font-mono font-black text-xs text-[#38bdf8] shadow-[0_0_10px_rgba(56,189,248,0.25)]">
-            V
-          </div>
-          <div className="flex flex-col">
-            <span className="font-bold tracking-wider text-xs text-slate-100 font-mono leading-none">
-              VOXELBENCH
-            </span>
-            <span className="text-[9px] font-mono text-slate-500 tracking-tight">
-              Studio & Rigging
-            </span>
-          </div>
-        </div>
+    <header className="h-10 bg-[#181a1f] border-b border-[#2a2e36] flex items-center justify-between px-3 z-30 select-none shrink-0">
+      {/* Left: Sober DCC Wordmark & Workspace Mode Switcher */}
+      <div className="flex items-center space-x-4">
+        <span className="font-semibold tracking-[0.14em] text-[11px] text-zinc-200 uppercase">
+          VOXELBENCH
+        </span>
 
-        {/* Persona segmented tabs */}
-        <nav className="flex items-center bg-[#070c16] p-0.5 rounded-lg border border-[#1a2842] ml-2">
+        <nav className="flex items-center bg-[#121418] border border-[#2a2e36]">
           {personas.map((p) => {
             const isActive = activePersona === p.id;
             return (
@@ -83,13 +71,13 @@ export const Header: React.FC<HeaderProps> = ({
                   onSelectPersona(p.id);
                   sounds.playClick();
                 }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-xs font-mono font-medium transition-all ${
+                className={`flex items-center space-x-1.5 px-3 py-1 text-[11px] font-medium transition-colors border-r last:border-r-0 border-[#2a2e36] ${
                   isActive
-                    ? 'bg-[#121f35] text-[#38bdf8] border border-[#23385d] shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-[#0c1322]/60'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-[#1e2128]'
                 }`}
               >
-                <span className={isActive ? 'text-[#38bdf8]' : 'text-slate-400'}>
+                <span className={isActive ? 'text-[#4da3ff]' : 'text-zinc-500'}>
                   {p.icon}
                 </span>
                 <span>{p.label}</span>
@@ -99,56 +87,53 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
 
-      {/* Center: History Controls */}
-      <div className="flex items-center space-x-1.5">
-        {/* Undo / Redo */}
-        <div className="flex items-center space-x-0.5 bg-[#070c16] p-0.5 rounded-lg border border-[#1a2842]">
-          <button
-            onClick={() => {
-              onUndo();
-              sounds.playClick();
-            }}
-            disabled={!canUndo}
-            title="Undo (Ctrl+Z)"
-            className={`flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-mono transition ${
-              canUndo
-                ? 'text-slate-300 hover:text-white hover:bg-[#121f35]'
-                : 'text-slate-600 cursor-not-allowed'
-            }`}
-          >
-            <Undo2 className="w-3 h-3" />
-            <span>Undo</span>
-          </button>
-          <button
-            onClick={() => {
-              onRedo();
-              sounds.playClick();
-            }}
-            disabled={!canRedo}
-            title="Redo (Ctrl+Y)"
-            className={`flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-mono transition ${
-              canRedo
-                ? 'text-slate-300 hover:text-white hover:bg-[#121f35]'
-                : 'text-slate-600 cursor-not-allowed'
-            }`}
-          >
-            <Redo2 className="w-3 h-3" />
-            <span>Redo</span>
-          </button>
-        </div>
+      {/* Center: Undo / Redo */}
+      <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
+        <button
+          onClick={() => {
+            onUndo();
+            sounds.playClick();
+          }}
+          disabled={!canUndo}
+          title="Undo (Ctrl+Z)"
+          className={`flex items-center space-x-1 px-2.5 py-1 text-[11px] border-r border-[#2a2e36] transition-colors ${
+            canUndo
+              ? 'text-zinc-300 hover:text-white hover:bg-[#1e2128]'
+              : 'text-zinc-600 cursor-not-allowed'
+          }`}
+        >
+          <Undo2 className="w-3 h-3" />
+          <span>Undo</span>
+        </button>
+        <button
+          onClick={() => {
+            onRedo();
+            sounds.playClick();
+          }}
+          disabled={!canRedo}
+          title="Redo (Ctrl+Y)"
+          className={`flex items-center space-x-1 px-2.5 py-1 text-[11px] transition-colors ${
+            canRedo
+              ? 'text-zinc-300 hover:text-white hover:bg-[#1e2128]'
+              : 'text-zinc-600 cursor-not-allowed'
+          }`}
+        >
+          <Redo2 className="w-3 h-3" />
+          <span>Redo</span>
+        </button>
       </div>
 
-      {/* Right: Actions */}
+      {/* Right: Project & Export */}
       <div className="flex items-center space-x-1.5">
         <button
           onClick={() => {
             onOpenPresets();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1 px-2.5 py-1 text-xs font-mono rounded-lg bg-[#070c16] text-slate-300 hover:text-[#38bdf8] border border-[#1a2842] hover:border-[#23385d] transition shadow-sm"
+          className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
           title="Open Model Presets"
         >
-          <Boxes className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#38bdf8]" />
+          <Boxes className="w-3.5 h-3.5 text-zinc-400" />
           <span>Presets</span>
         </button>
 
@@ -157,10 +142,10 @@ export const Header: React.FC<HeaderProps> = ({
             onNew();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1 px-2.5 py-1 text-xs font-mono rounded-lg bg-[#070c16] text-slate-300 hover:text-white border border-[#1a2842] hover:border-[#23385d] transition shadow-sm"
-          title="Create New Project"
+          className="flex items-center space-x-1 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+          title="New Project"
         >
-          <Plus className="w-3.5 h-3.5 text-slate-400" />
+          <Plus className="w-3.5 h-3.5 text-zinc-400" />
           <span>New</span>
         </button>
 
@@ -169,10 +154,10 @@ export const Header: React.FC<HeaderProps> = ({
             onOpenImport();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1 px-2.5 py-1 text-xs font-mono rounded-lg bg-[#070c16] text-slate-300 hover:text-white border border-[#1a2842] hover:border-[#23385d] transition shadow-sm"
-          title="Open File (.vox, .json)"
+          className="flex items-center space-x-1 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+          title="Open (.vox, .voxbench)"
         >
-          <FolderOpen className="w-3.5 h-3.5 text-slate-400" />
+          <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
           <span>Open</span>
         </button>
 
@@ -181,10 +166,10 @@ export const Header: React.FC<HeaderProps> = ({
             onOpenExport();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1.5 px-3 py-1 text-xs font-mono font-medium rounded-lg bg-[#121f35] hover:bg-[#1a2d4f] text-[#38bdf8] border border-[#23385d] hover:border-[#38bdf8]/50 transition shadow-sm"
-          title="Export Model (.vox, .obj, .png)"
+          className="flex items-center space-x-1.5 px-3 py-1 text-[11px] font-semibold bg-[#253244] hover:bg-[#2d3e54] text-white border border-[#3b5272] transition-colors"
+          title="Export (.vox, .obj, .glb, .png)"
         >
-          <Save className="w-3.5 h-3.5" />
+          <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
           <span>Export</span>
         </button>
       </div>

@@ -55,6 +55,7 @@ export function exportToVoxbench(
     visible: node.visible,
     locked: node.locked,
     keyframes: node.keyframes,
+    isController: node.isController,
   }));
 
   const data = {
@@ -91,6 +92,7 @@ export function importFromVoxbench(jsonString: string): {
     visible: boolean;
     locked: boolean;
     keyframes: SceneNode['keyframes'];
+    isController?: boolean;
   }) => ({
     id: n.id,
     name: n.name,
@@ -104,6 +106,7 @@ export function importFromVoxbench(jsonString: string): {
     visible: n.visible !== false,
     locked: !!n.locked,
     keyframes: n.keyframes || [],
+    isController: !!n.isController,
   }));
 
   return {

@@ -16,12 +16,12 @@ export function createEmptyModel(size: [number, number, number] = [32, 32, 32]):
   const palette = generateDefaultPalette();
   const voxels = new Uint8Array(size[0] * size[1] * size[2]);
 
-  // Place a small 4x4 platform in the center to orient the user
+  // Place a small 5x5 matte starter platform in the center to orient the user
   const cx = Math.floor(size[0] / 2);
   const cz = Math.floor(size[2] / 2);
   for (let x = cx - 2; x <= cx + 2; x++) {
     for (let z = cz - 2; z <= cz + 2; z++) {
-      voxels[x + 0 * size[0] + z * size[0] * size[1]] = 18; // Slate cyan tone
+      voxels[x + 0 * size[0] + z * size[0] * size[1]] = 10; // Neutral matte slate
     }
   }
 
@@ -394,10 +394,16 @@ export function createSkyIslandPreset(): {
     }
   }
 
-  // Small pond / stream on island top
+  // Waterfall / mountain spring pool on island top (animated translucent Water voxels)
   for (let x = 11; x <= 14; x++) {
     for (let z = 13; z <= 17; z++) {
-      voxels[x + 14 * W + z * WH] = 18; // Glowing cyan water
+      voxels[x + 14 * W + z * WH] = 21; // Translucent physical water
+      if (x === 11 && z === 17) {
+        // Cascading waterfall edge voxels
+        for (let wy = 7; wy <= 13; wy++) {
+          voxels[11 + wy * W + 18 * WH] = 22;
+        }
+      }
     }
   }
 
@@ -418,20 +424,26 @@ export function createSkyIslandPreset(): {
     }
   }
 
-  // Stone tower / shrine
+  // Stone tower / shrine with refractive glass windows
   for (let ty = 15; ty <= 23; ty++) {
     for (let tx = 8; tx <= 11; tx++) {
       for (let tz = 8; tz <= 11; tz++) {
         const isWall = tx === 8 || tx === 11 || tz === 8 || tz === 11;
         if (isWall || ty === 15 || ty === 23) {
-          voxels[tx + ty * W + tz * WH] = 7; // Polished stone
+          // Glass window slit on front wall
+          if (tz === 11 && (tx === 9 || tx === 10) && ty >= 18 && ty <= 20) {
+            voxels[tx + ty * W + tz * WH] = 25; // Refractive Glass
+          } else {
+            voxels[tx + ty * W + tz * WH] = 7; // Polished stone
+          }
         }
       }
     }
   }
-  // Glowing shrine lantern
-  voxels[9 + 17 * W + 9 * WH] = 17;
-  voxels[10 + 17 * W + 10 * WH] = 17;
+  // Emissive glowing shrine lantern inside glass tower
+  voxels[9 + 18 * W + 9 * WH] = 17;
+  voxels[10 + 18 * W + 10 * WH] = 17;
+  voxels[9 + 19 * W + 10 * WH] = 97; // Warm amber emissive crystal
 
   const islandNode: SceneNode = {
     id: 'node-sky-island',
@@ -477,10 +489,11 @@ export function createStarfighterPreset(): {
     }
   }
 
-  // Cockpit canopy (cyan glowing glass)
+  // Cockpit canopy (translucent tinted cyan glass with glowing pilot console inside)
+  voxels[16 + 9 * W + 15 * WH] = 17; // Emissive pilot HUD inside glass
   for (let z = 12; z <= 18; z++) {
     for (let x = 15; x <= 17; x++) {
-      voxels[x + 10 * W + z * WH] = 17; // Glowing cyan cockpit
+      voxels[x + 10 * W + z * WH] = 25; // Refractive tinted cyan glass canopy
     }
   }
 

@@ -1,44 +1,41 @@
 @import "tailwindcss";
 
 :root {
-  --syn-bg: #070b12;
-  --syn-panel: #0d1420;
-  --syn-panel-subtle: #121c2d;
-  --syn-border: #1a273e;
-  --syn-border-focus: #243555;
-  --syn-cyan: #38bdf8;
-  --syn-cyan-glow: rgba(56, 189, 248, 0.25);
-  --syn-green: #22c55e;
-  --syn-red: #ef4444;
+  --vb-bg: #111317;
+  --vb-panel: #181a1f;
+  --vb-surface: #1f2229;
+  --vb-border: #2a2e36;
+  --vb-border-hover: #3c424e;
+  --vb-accent: #4da3ff;
 }
 
 body {
   margin: 0;
   padding: 0;
-  background-color: #070b12;
-  color: #e2e8f0;
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: #111317;
+  color: #e4e4e7;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* Custom scrollbars */
+/* Precision DCC scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: #0d1420;
+  background: #14161a;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1a273e;
-  border-radius: 3px;
+  background: #2f343e;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #243555;
+  background: #434a57;
 }
 
 .font-mono {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
 }

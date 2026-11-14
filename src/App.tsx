@@ -11,6 +11,7 @@ import {
   PaletteColor,
   RenderSettings,
   SceneNode,
+  TerrainToolSettings,
   VoxelCoord,
   WorkspacePersona,
 } from './types/voxel';
@@ -25,7 +26,6 @@ import { sounds } from './utils/audio';
 import { exportToVoxbench, importFromVoxbench } from './utils/voxFormat';
 
 export default function App() {
-  // Local-First Project Initialization (restores last session or loads preset)
   const initialData = useRef(() => {
     try {
       const saved = localStorage.getItem('voxelbench_autosave_v1');
@@ -36,7 +36,7 @@ export default function App() {
         }
       }
     } catch {
-      // storage disabled / fallback
+      // storage disabled
     }
     const preset = createRiggedRobotPreset();
     return { nodes: preset.nodes, palette: preset.palette, activeNodeId: preset.nodes[0].id };
@@ -46,58 +46,70 @@ export default function App() {
   const [activeNodeId, setActiveNodeId] = useState<string>(initialData.activeNodeId);
   const [palette, setPalette] = useState<PaletteColor[]>(initialData.palette);
 
-  // Active Persona & Tools
   const [persona, setPersona] = useState<WorkspacePersona>('edit');
   const [editTool, setEditTool] = useState<EditTool>('brush');
   const [paintTool, setPaintTool] = useState<PaintTool>('paint');
-  const [activeColorIndex, setActiveColorIndex] = useState<number>(17); // Cyan Studio glow
-  const [brushSize, setBrushSize] = useState<number>(1);
+  const [activeColorIndex, setActiveColorIndex] = useState<number>(7);
+  const [terrainSettings, setTerrainSettings] = useState<TerrainToolSettings>({
+    mode: 'raise',
+    falloff: 'dome',
+    radius: 3,
+    height: 3,
+    roughness: 15,
+  });
 
-  // Symmetry / Mirroring
   const [mirrorX, setMirrorX] = useState<boolean>(false);
   const [mirrorY, setMirrorY] = useState<boolean>(false);
   const [mirrorZ, setMirrorZ] = useState<boolean>(false);
 
-  // Builder Mode 9-slot Hotbar
-  const [hotbarSlots, setHotbarSlots] = useState<number[]>([17, 10, 82, 52, 68, 7, 114, 1, 14]);
+  const [hotbarSlots, setHotbarSlots] = useState<number[]>([7, 10, 52, 68, 17, 21, 25, 82, 114]);
   const [activeHotbarIndex, setActiveHotbarIndex] = useState<number>(0);
 
-  // Render & Studio Settings
   const [renderSettings, setRenderSettings] = useState<RenderSettings>({
-    ambientIntensity: 0.9,
-    keyLightIntensity: 2.2,
+    ambientIntensity: 0.7,
+    keyLightIntensity: 1.9,
     keyLightColor: '#ffffff',
-    fillLightIntensity: 0.85,
-    rimLightIntensity: 1.2,
+    fillLightIntensity: 0.5,
+    rimLightIntensity: 0.45,
+    envIntensity: 0.45,
+    sunAzimuth: 42,
+    sunElevation: 54,
     groundShadow: true,
     groundGrid: true,
-    backdropColor: '#070b12',
+    backdropColor: '#111317',
+    backdropMode: 'solid',
+    backdropColor2: '#232834',
+    backdropGradientStyle: 'vertical',
+    backdropImage: null,
+    backdropImageFit: 'cover',
+    studioFloorMode: 'matte',
+    studioFloorColor: '#1a1d24',
+    studioFloorRoughness: 0.24,
+    aspectRatio: '16:9',
+    resolutionPreset: '1080p',
     bloomGlow: true,
-    bloomIntensity: 1.0,
+    bloomIntensity: 0.45,
     fov: 45,
     voxelGrid: true,
-    edgeDarkness: 0.50,
+    edgeDarkness: 0.45,
     studs: false,
     meshingMode: 'cubes',
   });
 
-  // Animation Engine State
   const [currentFrame, setCurrentFrame] = useState<number>(0);
   const [totalFrames] = useState<number>(60);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [fps, setFps] = useState<number>(30);
   const [isLooping, setIsLooping] = useState<boolean>(true);
-
-  // Solo / Isolation Mode (Edits active node in total isolation from other parts)
   const [isolatedNodeId, setIsolatedNodeId] = useState<string | null>(null);
+
+  const snapshotHandlerRef = useRef<((transparent: boolean) => string | null) | null>(null);
 
   const handleToggleIsolate = useCallback((targetId?: string) => {
     const id = targetId || activeNodeId;
     setIsolatedNodeId(prev => {
       const next = prev === id ? null : id;
-      if (next) {
-        setActiveNodeId(next);
-      }
+      if (next) setActiveNodeId(next);
       return next;
     });
     sounds.playClick();
@@ -110,19 +122,14 @@ export default function App() {
     sounds.playClick();
   }, []);
 
-  // Viewport Stats & Cursor Coordinates
   const [cursorCoord, setCursorCoord] = useState<VoxelCoord | null>(null);
   const [stats, setStats] = useState<{ voxels: number; triangles: number }>({ voxels: 0, triangles: 0 });
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
-
-  // Modals
   const [activeModal, setActiveModal] = useState<'new' | 'presets' | 'export' | 'import' | null>(null);
 
-  // Undo / Redo History Stack
   const [undoStack, setUndoStack] = useState<HistoryState[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryState[]>([]);
 
-  // Push current nodes state to Undo stack before modifying
   const pushUndo = useCallback((description: string) => {
     setUndoStack(prev => {
       const snapshot: HistoryState = {
@@ -143,7 +150,6 @@ export default function App() {
     if (undoStack.length === 0) return;
     const last = undoStack[undoStack.length - 1];
 
-    // Current state into Redo stack
     setRedoStack(prev => [
       ...prev,
       {
@@ -157,7 +163,6 @@ export default function App() {
       },
     ]);
 
-    // Restore from Undo
     setNodes(prevNodes =>
       prevNodes.map(node => {
         const saved = last.nodes.find(sn => sn.id === node.id);
@@ -213,7 +218,6 @@ export default function App() {
     sounds.playClick();
   }, [redoStack, nodes]);
 
-  // Modify Voxels Handler (supports dynamic bounds expansion)
   const handleModifyNodeVoxels = useCallback((
     nodeId: string,
     newVoxels: Uint8Array,
@@ -232,7 +236,6 @@ export default function App() {
     );
   }, [pushUndo]);
 
-  // Update Palette Color
   const handleUpdatePaletteColor = useCallback((idx: number, updates: Partial<PaletteColor>) => {
     setPalette(prev => {
       const next = [...prev];
@@ -241,7 +244,10 @@ export default function App() {
     });
   }, []);
 
-  // Update Node Transform & Pivot
+  const handleRenameNode = useCallback((id: string, name: string) => {
+    setNodes(prev => prev.map(n => (n.id === id ? { ...n, name } : n)));
+  }, []);
+
   const handleUpdateNodeTransform = useCallback((
     id: string,
     pos: [number, number, number],
@@ -252,7 +258,6 @@ export default function App() {
       prev.map(node => {
         if (node.id !== id) return node;
 
-        // If in animate persona and node has keyframes, live-update or insert keyframe at currentFrame
         let updatedKeyframes = node.keyframes || [];
         if (persona === 'animate') {
           const exists = updatedKeyframes.some(k => k.frame === currentFrame);
@@ -279,13 +284,12 @@ export default function App() {
     );
   }, [persona, currentFrame]);
 
-  // Outliner Actions
   const handleAddControllerNode = useCallback(() => {
     const newId = `node-controller-${Date.now().toString(36)}`;
     const activeNode = nodes.find(n => n.id === activeNodeId);
     const newNode: SceneNode = {
       id: newId,
-      name: 'New Controller (Master)',
+      name: 'Rig Controller',
       parentId: null,
       children: activeNode && activeNode.parentId === null ? [activeNode.id] : [],
       size: [1, 1, 1],
@@ -300,7 +304,6 @@ export default function App() {
     };
 
     setNodes(prev => {
-      // Reparent activeNode if it was a root
       if (activeNode && activeNode.parentId === null) {
         return [
           newNode,
@@ -316,7 +319,6 @@ export default function App() {
   const handleSetNodeParent = useCallback((nodeId: string, newParentId: string | null) => {
     if (nodeId === newParentId) return;
 
-    // Guard against circular parent-child loop
     if (newParentId) {
       let curr: string | null = newParentId;
       const visited = new Set<string>();
@@ -328,7 +330,6 @@ export default function App() {
       }
     }
 
-    // Helper to calculate world position by walking up parent tree
     const getWorldPos = (allNodes: SceneNode[], id: string | null): [number, number, number] => {
       if (!id) return [0, 0, 0];
       const target = allNodes.find(n => n.id === id);
@@ -340,7 +341,6 @@ export default function App() {
     const targetNode = nodes.find(n => n.id === nodeId);
     if (!targetNode) return;
 
-    // Preserve world position so visual placement in 3D remains exactly the same
     const oldWorld = getWorldPos(nodes, nodeId);
     const newParentWorld = getWorldPos(nodes, newParentId);
     const newLocalPos: [number, number, number] = [
@@ -382,7 +382,7 @@ export default function App() {
     const newId = `node-part-${Date.now().toString(36)}`;
     const newNode: SceneNode = {
       id: newId,
-      name: `${parent.name} Part`,
+      name: `${parent.name} Child`,
       parentId,
       children: [],
       size: [16, 16, 16],
@@ -407,7 +407,7 @@ export default function App() {
     const newId = `node-root-${Date.now().toString(36)}`;
     const newNode: SceneNode = {
       id: newId,
-      name: `New Prop`,
+      name: 'New Object',
       parentId: null,
       children: [],
       size: [32, 32, 32],
@@ -438,7 +438,6 @@ export default function App() {
     );
   }, []);
 
-  // Animation Keyframe Commands
   const handleInsertKeyframe = useCallback(() => {
     const activeNode = nodes.find(n => n.id === activeNodeId);
     if (!activeNode) return;
@@ -479,7 +478,6 @@ export default function App() {
     sounds.playClick();
   }, [activeNodeId, currentFrame]);
 
-  // Apply Animation Presets
   const handleApplyAnimationPreset = useCallback((preset: 'walk' | 'idle' | 'wave') => {
     setNodes(prev =>
       prev.map(node => {
@@ -577,10 +575,8 @@ export default function App() {
     sounds.playTick();
   }, []);
 
-  // Animation Playback Loop
   useEffect(() => {
     if (!isPlaying) return;
-
     const interval = 1000 / fps;
     const timer = setInterval(() => {
       setCurrentFrame(prev => {
@@ -592,60 +588,52 @@ export default function App() {
         return prev + 1;
       });
     }, interval);
-
     return () => clearInterval(timer);
   }, [isPlaying, fps, totalFrames, isLooping]);
 
-  // Local-First Project Autosave (debounced 1s)
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
         const json = exportToVoxbench(nodes, palette, { name: 'Voxelbench Project' });
         localStorage.setItem('voxelbench_autosave_v1', json);
       } catch {
-        // Ignore storage quota limits in constrained environments
+        // Ignore quota limits
       }
     }, 1000);
     return () => clearTimeout(timer);
   }, [nodes, palette]);
 
-  // Capture Snapshot / High-Res PNG
+  // Capture PNG Snapshot (supports true transparent alpha background!)
   const handleCaptureSnapshot = useCallback((transparent: boolean = false) => {
-    const canvas = document.querySelector('canvas');
-    if (!canvas) return;
+    const dataUrl = snapshotHandlerRef.current?.(transparent);
+    const fallbackCanvas = !dataUrl ? document.querySelector('canvas') : null;
+    const finalUrl = dataUrl || fallbackCanvas?.toDataURL('image/png');
+    if (!finalUrl) return;
 
-    const dataUrl = canvas.toDataURL('image/png');
     const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `voxelbench_snapshot_${Date.now()}.png`;
+    a.href = finalUrl;
+    a.download = `voxelbench_${transparent ? 'alpha_' : ''}${Date.now()}.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     sounds.playClick();
   }, []);
 
-  // Keyboard Shortcuts Handler
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept if user is typing in an input
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-        return;
-      }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
-      // Undo: Ctrl+Z / Cmd+Z
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
         return;
       }
-      // Redo: Ctrl+Y or Ctrl+Shift+Z
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
         e.preventDefault();
         handleRedo();
         return;
       }
 
-      // Numbers 1-9 for Hotbar
       if (['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(e.key)) {
         const slotIdx = parseInt(e.key, 10) - 1;
         setActiveHotbarIndex(slotIdx);
@@ -654,16 +642,15 @@ export default function App() {
         return;
       }
 
-      // Tool Shortcuts in Edit Mode
       if (persona === 'edit' && !e.ctrlKey && !e.metaKey) {
         if (e.key.toLowerCase() === 'b') setEditTool('brush');
+        if (e.key.toLowerCase() === 't') setEditTool('terrain');
         if (e.key.toLowerCase() === 'r') setEditTool('box');
         if (e.key.toLowerCase() === 'l') setEditTool('line');
         if (e.key.toLowerCase() === 'x') setEditTool('extrude');
         if (e.key.toLowerCase() === 'e') setEditTool('eraser');
       }
 
-      // Solo / Isolation Mode (I) and Exit Solo (Escape)
       if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && persona !== 'builder') {
         e.preventDefault();
         handleToggleIsolate();
@@ -676,14 +663,12 @@ export default function App() {
         return;
       }
 
-      // Quick Mirror X Toggle (M)
       if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && (persona === 'edit' || persona === 'paint')) {
         e.preventDefault();
         handleToggleMirror('x');
         return;
       }
 
-      // Spacebar for play/pause in Animate persona
       if (persona === 'animate' && e.code === 'Space') {
         e.preventDefault();
         setIsPlaying(p => !p);
@@ -694,7 +679,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleUndo, handleRedo, persona, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror]);
 
-  // Load imported or preset project
   const handleLoadProject = useCallback((
     newNodes: SceneNode[],
     newPalette: PaletteColor[],
@@ -703,16 +687,20 @@ export default function App() {
     setNodes(newNodes);
     setActiveNodeId(newNodes[0].id);
     setPalette(newPalette);
+    if (name.toLowerCase().includes('empty')) {
+      setActiveColorIndex(7); // Matte neutral stone instead of bright emissive glow
+    }
     setUndoStack([]);
     setRedoStack([]);
+    setIsolatedNodeId(null);
     sounds.playClick();
   }, []);
 
   const activeNode = nodes.find(n => n.id === activeNodeId) || nodes[0];
 
   return (
-    <div className="flex flex-col w-screen h-screen bg-[#06090e] text-slate-100 p-2.5 gap-2.5 overflow-hidden font-sans select-none">
-      {/* Top Header Floating Card */}
+    <div className="flex flex-col w-screen h-screen bg-[#111317] text-zinc-100 overflow-hidden select-none">
+      {/* Flush DCC Top Bar */}
       <Header
         activePersona={persona}
         onSelectPersona={(p) => {
@@ -729,15 +717,15 @@ export default function App() {
         onOpenExport={() => setActiveModal('export')}
       />
 
-      {/* Main Workspace Body with Floating Cards & Margins */}
-      <div className="flex-1 flex gap-2.5 min-h-0 min-w-0 overflow-hidden">
-        {/* Left Floating Card: Scene Hierarchy / Parts */}
+      {/* Flush Docked DCC Panes (Zero Floating Card Gaps) */}
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
         <SceneTreePanel
           nodes={nodes}
           activeNodeId={activeNodeId}
           isolatedNodeId={isolatedNodeId}
           onToggleIsolateNode={handleToggleIsolate}
           onSelectNode={setActiveNodeId}
+          onRenameNode={handleRenameNode}
           onAddChildNode={handleAddChildNode}
           onAddRootNode={handleAddRootNode}
           onAddControllerNode={handleAddControllerNode}
@@ -747,81 +735,81 @@ export default function App() {
           onUpdateNodeTransform={handleUpdateNodeTransform}
         />
 
-        {/* Center Floating Column: 3D Viewport Card & Bottom Timeline Dock */}
-        <div className="flex-1 flex flex-col gap-2.5 min-h-0 min-w-0 relative">
-          {/* Central 3D Three.js Viewport Floating Card */}
-          <main className="flex-1 bg-[#080d16] border border-[#1a2842] rounded-xl shadow-xl overflow-hidden relative min-h-0">
-            <VoxelViewport
-              nodes={nodes}
-              activeNodeId={activeNodeId}
-              isolatedNodeId={isolatedNodeId}
-              onToggleIsolateNode={handleToggleIsolate}
-              onToggleMirror={handleToggleMirror}
-              palette={palette}
-              persona={persona}
-              editTool={editTool}
-              paintTool={paintTool}
-              activeColorIndex={activeColorIndex}
-              brushSize={brushSize}
-              mirrorX={mirrorX}
-              mirrorY={mirrorY}
-              mirrorZ={mirrorZ}
-              renderSettings={renderSettings}
-              currentFrame={currentFrame}
-              isPlaying={isPlaying}
-              onUpdateNodeTransform={handleUpdateNodeTransform}
-              onModifyNodeVoxels={handleModifyNodeVoxels}
-              onSelectColor={(idx: number) => {
-                setActiveColorIndex(idx);
-                setHotbarSlots(prev => {
-                  const copy = [...prev];
-                  copy[activeHotbarIndex] = idx;
-                  return copy;
-                });
-              }}
-              onCursorCoordChange={setCursorCoord}
-              onStatsChange={setStats}
-              stats={stats}
-              cursorCoord={cursorCoord}
-              activeNode={activeNode}
-              onSelectNode={setActiveNodeId}
-            />
+        <main className="flex-1 bg-[#111317] overflow-hidden relative min-h-0 min-w-0">
+          <VoxelViewport
+            nodes={nodes}
+            activeNodeId={activeNodeId}
+            isolatedNodeId={isolatedNodeId}
+            onToggleIsolateNode={handleToggleIsolate}
+            onToggleMirror={handleToggleMirror}
+            palette={palette}
+            persona={persona}
+            editTool={editTool}
+            paintTool={paintTool}
+            activeColorIndex={activeColorIndex}
+            terrainSettings={terrainSettings}
+            mirrorX={mirrorX}
+            mirrorY={mirrorY}
+            mirrorZ={mirrorZ}
+            renderSettings={renderSettings}
+            onUpdateRenderSettings={(updates) =>
+              setRenderSettings(prev => ({ ...prev, ...updates }))
+            }
+            currentFrame={currentFrame}
+            isPlaying={isPlaying}
+            onUpdateNodeTransform={handleUpdateNodeTransform}
+            onModifyNodeVoxels={handleModifyNodeVoxels}
+            onSelectColor={(idx: number) => {
+              setActiveColorIndex(idx);
+              setHotbarSlots(prev => {
+                const copy = [...prev];
+                copy[activeHotbarIndex] = idx;
+                return copy;
+              });
+            }}
+            onCursorCoordChange={setCursorCoord}
+            onStatsChange={setStats}
+            stats={stats}
+            cursorCoord={cursorCoord}
+            activeNode={activeNode}
+            onSelectNode={setActiveNodeId}
+            onRegisterSnapshotHandler={(fn) => {
+              snapshotHandlerRef.current = fn;
+            }}
+          />
 
-            {/* Contextual Bottom Control Dock */}
-            <FooterDock
-              persona={persona}
-              cursorCoord={cursorCoord}
-              stats={stats}
-              activeNode={activeNode}
-              palette={palette}
-              hotbarSlots={hotbarSlots}
-              activeHotbarIndex={activeHotbarIndex}
-              onSelectHotbarIndex={(idx) => {
-                setActiveHotbarIndex(idx);
-                setActiveColorIndex(hotbarSlots[idx]);
-              }}
-              currentFrame={currentFrame}
-              totalFrames={totalFrames}
-              isPlaying={isPlaying}
-              fps={fps}
-              isLooping={isLooping}
-              onTogglePlay={() => setIsPlaying(p => !p)}
-              onStop={() => {
-                setIsPlaying(false);
-                setCurrentFrame(0);
-              }}
-              onToggleLoop={() => setIsLooping(l => !l)}
-              onChangeFps={setFps}
-              onScrubFrame={setCurrentFrame}
-              onInsertKeyframe={handleInsertKeyframe}
-              onApplyAnimationPreset={handleApplyAnimationPreset}
-              isCollapsed={isDockCollapsed}
-              onToggleCollapsed={() => setIsDockCollapsed(c => !c)}
-            />
-          </main>
-        </div>
+          <FooterDock
+            persona={persona}
+            cursorCoord={cursorCoord}
+            stats={stats}
+            activeNode={activeNode}
+            palette={palette}
+            hotbarSlots={hotbarSlots}
+            activeHotbarIndex={activeHotbarIndex}
+            onSelectHotbarIndex={(idx) => {
+              setActiveHotbarIndex(idx);
+              setActiveColorIndex(hotbarSlots[idx]);
+            }}
+            currentFrame={currentFrame}
+            totalFrames={totalFrames}
+            isPlaying={isPlaying}
+            fps={fps}
+            isLooping={isLooping}
+            onTogglePlay={() => setIsPlaying(p => !p)}
+            onStop={() => {
+              setIsPlaying(false);
+              setCurrentFrame(0);
+            }}
+            onToggleLoop={() => setIsLooping(l => !l)}
+            onChangeFps={setFps}
+            onScrubFrame={setCurrentFrame}
+            onInsertKeyframe={handleInsertKeyframe}
+            onApplyAnimationPreset={handleApplyAnimationPreset}
+            isCollapsed={isDockCollapsed}
+            onToggleCollapsed={() => setIsDockCollapsed(c => !c)}
+          />
+        </main>
 
-        {/* Right Floating Card: Properties & Tools Panel */}
         <ToolPropertiesPanel
           persona={persona}
           editTool={editTool}
@@ -839,24 +827,12 @@ export default function App() {
           }}
           palette={palette}
           onUpdatePaletteColor={handleUpdatePaletteColor}
-          brushSize={brushSize}
-          onChangeBrushSize={setBrushSize}
-          mirrorX={mirrorX}
-          mirrorY={mirrorY}
-          mirrorZ={mirrorZ}
-          onToggleMirror={(axis) => {
-            if (axis === 'x') setMirrorX(m => !m);
-            if (axis === 'y') setMirrorY(m => !m);
-            if (axis === 'z') setMirrorZ(m => !m);
-            sounds.playClick();
-          }}
+          terrainSettings={terrainSettings}
+          onChangeTerrainSettings={(updates) =>
+            setTerrainSettings(prev => ({ ...prev, ...updates }))
+          }
           nodes={nodes}
           activeNodeId={activeNodeId}
-          onSelectNode={setActiveNodeId}
-          onAddChildNode={handleAddChildNode}
-          onAddRootNode={handleAddRootNode}
-          onDeleteNode={handleDeleteNode}
-          onToggleNodeVisibility={handleToggleNodeVisibility}
           onUpdateNodeTransform={handleUpdateNodeTransform}
           onInsertKeyframe={handleInsertKeyframe}
           onDeleteKeyframe={handleDeleteKeyframe}
@@ -868,7 +844,6 @@ export default function App() {
         />
       </div>
 
-      {/* Dialog Modals */}
       <Modals
         activeModal={activeModal}
         onClose={() => setActiveModal(null)}

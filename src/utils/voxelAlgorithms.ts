@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { VoxelCoord } from '../types/voxel';
+import { TerrainToolSettings, VoxelCoord } from '../types/voxel';
 
 /**
  * 3D Bresenham line algorithm connecting p0 to p1
@@ -192,4 +192,116 @@ export function faceExtrude(
   }
 
   return true;
+}
+
+/**
+ * Column-based Terrain Sculpting Algorithm (Preview & Commit share identical output).
+ * Operates vertically per (x, z) column so mountains/valleys stay grounded and controllable.
+ */
+export function computeTerrainSculpt(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  center: VoxelCoord,
+  settings: TerrainToolSettings,
+  overrideMode?: TerrainToolSettings['mode']
+): { addCoords: VoxelCoord[]; removeCoords: VoxelCoord[] } {
+  const [W, H, D] = size;
+  const WH = W * H;
+  const mode = overrideMode || settings.mode;
+  const radius = Math.max(1, Math.min(10, Math.round(settings.radius)));
+  const maxStep = Math.max(1, Math.min(8, Math.round(settings.height)));
+  const roughness = Math.max(0, Math.min(100, settings.roughness)) / 100;
+
+  const addCoords: VoxelCoord[] = [];
+  const removeCoords: VoxelCoord[] = [];
+  const maxR = radius + 0.25;
+
+  const getColumnTopY = (x: number, z: number): number => {
+    for (let y = H - 1; y >= 0; y--) {
+      if (voxels[x + y * W + z * WH] !== 0) return y;
+    }
+    return -1;
+  };
+
+  for (let dz = -radius; dz <= radius; dz++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      const wx = center.x + dx;
+      const wz = center.z + dz;
+      if (wx < 0 || wx >= W || wz < 0 || wz >= D) continue;
+
+      const dist = Math.hypot(dx, dz);
+      if (dist > maxR) continue;
+
+      const u = Math.min(1, dist / maxR);
+      let weight = 1;
+      if (settings.falloff === 'peak') {
+        weight = Math.max(0, 1 - u);
+      } else if (settings.falloff === 'dome') {
+        weight = (Math.cos(u * Math.PI) + 1) * 0.5;
+      } else {
+        // 'plateau'
+        weight = u <= 0.62 ? 1 : Math.max(0, 1 - (u - 0.62) / 0.38);
+      }
+
+      // Deterministic terrain rockiness modulation based on world (x, z)
+      let noiseFactor = 1;
+      if (roughness > 0.01) {
+        const s = Math.sin(wx * 12.9898 + wz * 78.233) * 43758.5453;
+        const frac = (s - Math.floor(s)) * 2 - 1; // -1 .. +1
+        noiseFactor = Math.max(0.25, 1 + frac * roughness * 0.6);
+      }
+
+      const topY = getColumnTopY(wx, wz);
+
+      if (mode === 'raise') {
+        const rawSteps = maxStep * weight * noiseFactor;
+        const steps = dist <= 0.5 ? Math.max(1, Math.round(rawSteps)) : Math.round(rawSteps);
+        if (steps <= 0) continue;
+
+        const baseY = topY >= 0 ? topY + 1 : Math.max(0, center.y);
+        for (let s = 0; s < steps; s++) {
+          const ty = baseY + s;
+          if (ty >= 0 && ty < 128) {
+            addCoords.push({ x: wx, y: ty, z: wz });
+          }
+        }
+      } else if (mode === 'carve') {
+        if (topY < 0) continue;
+        const rawSteps = maxStep * weight * noiseFactor;
+        const steps = dist <= 0.5 ? Math.max(1, Math.round(rawSteps)) : Math.round(rawSteps);
+        for (let s = 0; s < steps; s++) {
+          const ty = topY - s;
+          if (ty >= 0) {
+            removeCoords.push({ x: wx, y: ty, z: wz });
+          }
+        }
+      } else {
+        // 'flatten': blend columns smoothly toward clicked center.y
+        const targetY = Math.max(0, center.y);
+        const curY = topY;
+        const diff = targetY - curY;
+        if (diff === 0) continue;
+        const stepLimit = Math.max(1, Math.round(maxStep * weight));
+        if (diff > 0) {
+          const fillCount = Math.min(diff, stepLimit);
+          for (let s = 1; s <= fillCount; s++) {
+            const ty = curY + s;
+            if (ty >= 0 && ty < 128) {
+              addCoords.push({ x: wx, y: ty, z: wz });
+            }
+          }
+        } else {
+          const cutCount = Math.min(-diff, stepLimit);
+          for (let s = 0; s < cutCount; s++) {
+            const ty = curY - s;
+            if (ty >= 0) {
+              removeCoords.push({ x: wx, y: ty, z: wz });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { addCoords, removeCoords };
 }

@@ -17,7 +17,7 @@ import {
   RotateCw,
   Move,
   CornerDownRight,
-  Gamepad2,
+  SlidersHorizontal,
   Link,
   GripVertical,
   CornerUpLeft,
@@ -32,6 +32,7 @@ interface SceneTreePanelProps {
   isolatedNodeId?: string | null;
   onToggleIsolateNode?: (id: string) => void;
   onSelectNode: (id: string) => void;
+  onRenameNode?: (id: string, name: string) => void;
   onAddChildNode: (parentId: string) => void;
   onAddRootNode: () => void;
   onAddControllerNode?: () => void;
@@ -52,6 +53,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
   isolatedNodeId,
   onToggleIsolateNode,
   onSelectNode,
+  onRenameNode,
   onAddChildNode,
   onAddRootNode,
   onAddControllerNode,
@@ -64,25 +66,16 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [isOverRootDropZone, setIsOverRootDropZone] = useState(false);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
 
   const activeNode = nodes.find(n => n.id === activeNodeId) || nodes[0];
 
-  if (isCollapsed) {
-    return (
-      <div className="shrink-0 flex items-start">
-        <button
-          onClick={() => setIsCollapsed(false)}
-          className="h-10 px-2 rounded-xl bg-[#0c1322] border border-[#1a2842] hover:border-[#38bdf8] text-slate-400 hover:text-[#38bdf8] shadow-lg flex items-center space-x-1 text-xs font-mono transition"
-          title="Open Scene Hierarchy"
-        >
-          <FolderTree className="w-4 h-4 text-[#38bdf8]" />
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    );
-  }
+  const toggleCollapse = (collapsed: boolean) => {
+    setIsCollapsed(collapsed);
+    sounds.playClick();
+  };
 
-  // Prevent circular hierarchy: returns true if targetId is the ancestorId or is descendant of ancestorId
   const isDescendant = (allNodes: SceneNode[], targetId: string, ancestorId: string): boolean => {
     if (targetId === ancestorId) return true;
     let curr: string | null = targetId;
@@ -97,7 +90,6 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
     return false;
   };
 
-  // Build hierarchical tree list with depth for clear visual nesting
   const flattenTree = (
     allNodes: SceneNode[],
     parentId: string | null = null,
@@ -114,7 +106,6 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
       result = result.concat(flattenTree(allNodes, child.id, depth + 1, visited));
     });
 
-    // If root level, also include any orphaned nodes whose parents don't exist
     if (parentId === null) {
       allNodes.forEach(orphan => {
         if (!visited.has(orphan.id)) {
@@ -130,7 +121,6 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
 
   const treeItems = flattenTree(nodes);
 
-  // Drag and Drop handlers
   const handleDragStart = (e: React.DragEvent, id: string) => {
     setDraggedNodeId(id);
     e.dataTransfer.setData('text/plain', id);
@@ -145,39 +135,25 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
 
   const handleDragOverItem = (e: React.DragEvent, targetId: string) => {
     e.preventDefault();
-    if (!draggedNodeId || draggedNodeId === targetId) {
-      e.dataTransfer.dropEffect = 'none';
-      return;
-    }
-    // Prevent cycles
-    if (isDescendant(nodes, targetId, draggedNodeId)) {
+    if (!draggedNodeId || draggedNodeId === targetId || isDescendant(nodes, targetId, draggedNodeId)) {
       e.dataTransfer.dropEffect = 'none';
       return;
     }
     e.dataTransfer.dropEffect = 'move';
-    if (dropTargetId !== targetId) {
-      setDropTargetId(targetId);
-    }
+    if (dropTargetId !== targetId) setDropTargetId(targetId);
   };
 
   const handleDragLeaveItem = (targetId: string) => {
-    if (dropTargetId === targetId) {
-      setDropTargetId(null);
-    }
+    if (dropTargetId === targetId) setDropTargetId(null);
   };
 
   const handleDropOnItem = (e: React.DragEvent, targetId: string) => {
     e.preventDefault();
-    if (!draggedNodeId || draggedNodeId === targetId) return;
-    if (isDescendant(nodes, targetId, draggedNodeId)) return;
-
+    if (!draggedNodeId || draggedNodeId === targetId || isDescendant(nodes, targetId, draggedNodeId)) return;
     onSetNodeParent?.(draggedNodeId, targetId);
     onSelectNode(draggedNodeId);
     sounds.playClick();
-
-    setDraggedNodeId(null);
-    setDropTargetId(null);
-    setIsOverRootDropZone(false);
+    handleDragEnd();
   };
 
   const handleDragOverRootZone = (e: React.DragEvent) => {
@@ -188,115 +164,145 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
     setDropTargetId(null);
   };
 
-  const handleDragLeaveRootZone = () => {
-    setIsOverRootDropZone(false);
-  };
-
   const handleDropOnRootZone = (e: React.DragEvent) => {
     e.preventDefault();
     if (!draggedNodeId) return;
-
     onSetNodeParent?.(draggedNodeId, null);
     onSelectNode(draggedNodeId);
     sounds.playClick();
+    handleDragEnd();
+  };
 
-    setDraggedNodeId(null);
-    setDropTargetId(null);
-    setIsOverRootDropZone(false);
+  const commitRename = () => {
+    if (editingNodeId && editingName.trim() && onRenameNode) {
+      onRenameNode(editingNodeId, editingName.trim());
+    }
+    setEditingNodeId(null);
   };
 
   const draggedNode = nodes.find(n => n.id === draggedNodeId);
 
   return (
-    <aside className="w-68 shrink-0 bg-[#0c1322] border border-[#1a2842] rounded-xl shadow-xl flex flex-col overflow-hidden text-xs text-slate-300 select-none">
-      {/* Panel Header */}
-      <div className="h-10 px-3 border-b border-[#1a2842] flex items-center justify-between bg-[#080d16]/70">
-        <div className="flex items-center space-x-1.5">
-          <FolderTree className="w-3.5 h-3.5 text-[#38bdf8]" />
-          <span className="font-mono uppercase font-bold text-[10px] tracking-wider text-slate-300">
-            Hierarchy
-          </span>
-          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-[#121c2d] border border-[#1a2842] text-[#38bdf8]">
-            {nodes.length}
-          </span>
-        </div>
-
-        <div className="flex items-center space-x-1">
-          {/* + Controller Button (VoxEdit Master Container) */}
-          {onAddControllerNode && (
-            <button
-              onClick={() => {
-                onAddControllerNode();
-                sounds.playClick();
-              }}
-              className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-[#1e1435] hover:bg-[#2c1d4d] border border-purple-800/60 hover:border-purple-400 text-[10px] text-purple-300 hover:text-white transition"
-              title="Create Master Controller node"
-            >
-              <Gamepad2 className="w-3 h-3 text-purple-400" />
-              <span>+ Ctrl</span>
-            </button>
-          )}
-
-          {/* + Part Button */}
-          <button
-            onClick={() => {
-              onAddRootNode();
-              sounds.playClick();
-            }}
-            className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-[#121c2d] hover:bg-[#1a2842] border border-[#1a2842] hover:border-[#38bdf8] text-[10px] text-slate-300 hover:text-white transition"
-            title="Add new voxel part"
-          >
-            <Plus className="w-3 h-3 text-[#38bdf8]" />
-            <span>+ Part</span>
-          </button>
-
-          <button
-            onClick={() => setIsCollapsed(true)}
-            className="p-1 text-slate-500 hover:text-slate-300 rounded hover:bg-[#121c2d] transition ml-0.5"
-            title="Collapse Panel"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Drop Zone for Root Level (Visible when dragging or subtle always) */}
+    <aside
+      className={`relative shrink-0 bg-[#181a1f] border-r border-[#2a2e36] overflow-hidden text-xs text-zinc-300 select-none transition-[width] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        isCollapsed ? 'w-8' : 'w-64'
+      }`}
+    >
+      {/* Collapsed Rail Overlay */}
       <div
-        onDragOver={handleDragOverRootZone}
-        onDragLeave={handleDragLeaveRootZone}
-        onDrop={handleDropOnRootZone}
-        className={`mx-2 mt-2 px-2 py-1.5 rounded-lg border border-dashed transition flex items-center justify-center space-x-1.5 text-[10px] font-mono ${
-          isOverRootDropZone
-            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300 ring-2 ring-emerald-500/40 shadow-lg scale-[1.01]'
-            : draggedNodeId
-            ? 'border-[#38bdf8]/50 bg-[#38bdf8]/5 text-[#38bdf8] animate-pulse'
-            : 'border-[#1a2842]/70 bg-[#080d16]/40 text-slate-500 hover:border-[#243555]'
+        onClick={() => isCollapsed && toggleCollapse(false)}
+        className={`absolute inset-0 z-10 flex flex-col items-center py-2 space-y-3 bg-[#181a1f] cursor-pointer transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isCollapsed
+            ? 'opacity-100 translate-x-0 pointer-events-auto delay-75'
+            : 'opacity-0 -translate-x-2 pointer-events-none'
         }`}
+        title="Open Outliner"
       >
-        <CornerUpLeft className={`w-3 h-3 ${isOverRootDropZone ? 'text-emerald-400' : 'text-slate-500'}`} />
-        <span>
-          {isOverRootDropZone
-            ? `↳ Make "${draggedNode?.name || 'Part'}" a Root object`
-            : draggedNodeId
-            ? 'Drop here for Root level'
-            : 'Root Level (Drop Target)'}
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleCollapse(false);
+          }}
+          className="p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-[#22252c] transition"
+          title="Open Outliner"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+        <span className="text-[9px] font-mono uppercase tracking-[0.22em] text-zinc-500 [writing-mode:vertical-rl] rotate-180">
+          Outliner
         </span>
       </div>
 
-      {/* Nodes Tree List */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+      {/* Fixed-width Inner Sheet (slides without text reflow) */}
+      <div
+        className={`w-64 h-full flex flex-col transition-[transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          isCollapsed
+            ? '-translate-x-6 opacity-0 pointer-events-none'
+            : 'translate-x-0 opacity-100 pointer-events-auto'
+        }`}
+      >
+        {/* Header */}
+        <div className="h-9 px-2.5 border-b border-[#2a2e36] flex items-center justify-between bg-[#14161a] shrink-0">
+          <div className="flex items-center space-x-1.5">
+            <FolderTree className="w-3.5 h-3.5 text-zinc-400" />
+            <span className="uppercase font-semibold text-[10px] tracking-wider text-zinc-300">
+              Outliner
+            </span>
+            <span className="text-[10px] font-mono text-zinc-500">
+              {nodes.length}
+            </span>
+          </div>
+
+          <div className="flex items-center space-x-1">
+            {onAddControllerNode && (
+              <button
+                onClick={() => {
+                  onAddControllerNode();
+                  sounds.playClick();
+                }}
+                className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] hover:border-[#3c424e] text-[10px] text-zinc-300 transition"
+                title="Add Rig Controller (Master)"
+              >
+                <SlidersHorizontal className="w-3 h-3 text-amber-400" />
+                <span>Ctrl</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => {
+                onAddRootNode();
+                sounds.playClick();
+              }}
+              className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] hover:border-[#3c424e] text-[10px] text-zinc-300 transition"
+              title="Add Voxel Object"
+            >
+              <Plus className="w-3 h-3 text-[#4da3ff]" />
+              <span>Part</span>
+            </button>
+
+            <button
+              onClick={() => toggleCollapse(true)}
+              className="p-1 text-zinc-500 hover:text-zinc-200 transition"
+              title="Collapse Outliner"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+      {/* Root Drop Target (only visible while dragging) */}
+      {draggedNodeId && (
+        <div
+          onDragOver={handleDragOverRootZone}
+          onDragLeave={() => setIsOverRootDropZone(false)}
+          onDrop={handleDropOnRootZone}
+          className={`mx-2 mt-2 px-2 py-1 border border-dashed transition flex items-center justify-center space-x-1.5 text-[10px] ${
+            isOverRootDropZone
+              ? 'border-emerald-400 bg-emerald-950/50 text-emerald-200'
+              : 'border-[#4da3ff]/60 bg-[#1f2630] text-[#4da3ff]'
+          }`}
+        >
+          <CornerUpLeft className="w-3 h-3" />
+          <span>
+            {isOverRootDropZone
+              ? `Detach "${draggedNode?.name || 'Node'}" to Root`
+              : 'Drop here for Root level'}
+          </span>
+        </div>
+      )}
+
+      {/* Scene Graph List */}
+      <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
         {treeItems.map(({ node, depth }) => {
           const isSelected = node.id === activeNodeId;
           const isController = !!node.isController;
           const isDragging = node.id === draggedNodeId;
           const isDropTarget = node.id === dropTargetId && draggedNodeId !== node.id;
-          const isInvalidDropTarget =
-            !!draggedNodeId && (node.id === draggedNodeId || isDescendant(nodes, node.id, draggedNodeId));
 
           return (
             <div
               key={node.id}
-              draggable={true}
+              draggable={editingNodeId !== node.id}
               onDragStart={(e) => handleDragStart(e, node.id)}
               onDragEnd={handleDragEnd}
               onDragOver={(e) => handleDragOverItem(e, node.id)}
@@ -306,64 +312,69 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 onSelectNode(node.id);
                 sounds.playClick();
               }}
-              style={{ paddingLeft: `${Math.max(4, depth * 14 + 4)}px` }}
-              className={`group relative flex flex-col pr-1.5 py-1.5 rounded-lg cursor-pointer transition select-none border ${
+              onDoubleClick={() => {
+                if (onRenameNode) {
+                  setEditingNodeId(node.id);
+                  setEditingName(node.name);
+                }
+              }}
+              style={{ paddingLeft: `${Math.max(4, depth * 12 + 4)}px` }}
+              className={`group relative flex flex-col pr-1.5 py-1 cursor-pointer transition-colors select-none border ${
                 isDropTarget
-                  ? isController
-                    ? 'border-2 border-purple-400 bg-purple-950/70 text-purple-200 ring-2 ring-purple-500/50 shadow-lg scale-[1.02]'
-                    : 'border-2 border-[#38bdf8] bg-[#38bdf8]/20 text-white ring-2 ring-[#38bdf8]/50 shadow-lg scale-[1.02]'
+                  ? 'border-[#4da3ff] bg-[#253244] text-white'
                   : isDragging
-                  ? 'opacity-40 border-dashed border-slate-500 bg-[#070b12] scale-[0.98]'
+                  ? 'opacity-40 border-dashed border-zinc-500 bg-[#121418]'
                   : isSelected
-                  ? isController
-                    ? 'bg-[#1e153b] border-purple-500 text-purple-300 shadow-[0_0_8px_rgba(168,85,247,0.25)] font-medium'
-                    : 'bg-[#121f35] border-[#38bdf8] text-[#38bdf8] shadow-sm font-medium'
-                  : isController
-                  ? 'bg-[#150f28]/60 border-purple-900/40 hover:border-purple-600/70 text-purple-300/90'
-                  : 'bg-[#080d16]/50 border-transparent hover:border-[#1a2842] hover:bg-[#0f1828] text-slate-300'
+                  ? 'bg-[#253244] border-[#3b5272] text-white font-medium'
+                  : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
               }`}
             >
               <div className="flex items-center justify-between w-full">
                 <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
-                  {/* Drag Handle */}
                   <div
-                    className="p-0.5 text-slate-600 group-hover:text-slate-400 cursor-grab active:cursor-grabbing hover:bg-[#121c2d] rounded transition shrink-0"
-                    title="Drag to reorder hierarchy"
+                    className="p-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
+                    title="Drag to reparent"
                   >
                     <GripVertical className="w-3 h-3" />
                   </div>
 
                   {depth > 0 && (
-                    <CornerDownRight className="w-3 h-3 text-slate-600 shrink-0" />
+                    <CornerDownRight className="w-3 h-3 text-zinc-600 shrink-0" />
                   )}
 
                   {isController ? (
-                    <Gamepad2
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-purple-400' : 'text-purple-500'
-                      }`}
-                    />
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                   ) : (
-                    <Box
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isSelected ? 'text-[#38bdf8]' : 'text-slate-500'
-                      }`}
-                    />
+                    <Box className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-[#4da3ff]' : 'text-zinc-500'}`} />
                   )}
 
-                  <span className="truncate text-[11px] font-mono leading-tight">
-                    {node.name}
-                  </span>
+                  {editingNodeId === node.id ? (
+                    <input
+                      autoFocus
+                      value={editingName}
+                      onChange={(e) => setEditingName(e.target.value)}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitRename();
+                        if (e.key === 'Escape') setEditingNodeId(null);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="bg-[#121418] border border-[#4da3ff] text-zinc-100 text-[11px] px-1 py-0 outline-none flex-1 min-w-0"
+                    />
+                  ) : (
+                    <span className="truncate text-[11px] leading-tight" title="Double-click to rename">
+                      {node.name}
+                    </span>
+                  )}
 
                   {isController && (
-                    <span className="text-[8px] font-mono px-1 py-0.2 rounded bg-purple-950/80 border border-purple-800 text-purple-300 uppercase shrink-0 font-bold">
-                      Master
+                    <span className="text-[9px] font-mono text-amber-400/80 uppercase shrink-0">
+                      [CTRL]
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center space-x-0.5 shrink-0 opacity-80 group-hover:opacity-100 ml-1">
-                  {/* Quick Unparent Button if node is child */}
+                <div className="flex items-center space-x-0.5 shrink-0 opacity-75 group-hover:opacity-100 ml-1">
                   {node.parentId && onSetNodeParent && (
                     <button
                       onClick={(e) => {
@@ -371,26 +382,25 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                         onSetNodeParent(node.id, null);
                         sounds.playClick();
                       }}
-                      className="p-0.5 text-slate-500 hover:text-emerald-400 transition"
-                      title="Detach to Root Level"
+                      className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
+                      title="Unparent to Root"
                     >
                       <CornerUpLeft className="w-3 h-3" />
                     </button>
                   )}
 
-                  {/* Solo Focus / Isolation Button */}
                   {onToggleIsolateNode && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
                         onToggleIsolateNode(node.id);
                       }}
-                      className={`p-0.5 rounded transition ${
+                      className={`p-0.5 transition ${
                         isolatedNodeId === node.id
-                          ? 'text-amber-300 bg-amber-500/20 border border-amber-500/50 shadow-[0_0_8px_rgba(245,158,11,0.3)]'
-                          : 'text-slate-500 hover:text-[#38bdf8] hover:bg-[#121c2d]'
+                          ? 'text-amber-300 bg-amber-950/80'
+                          : 'text-zinc-500 hover:text-[#4da3ff]'
                       }`}
-                      title={isolatedNodeId === node.id ? 'Exit Solo Mode (Esc)' : 'Isolate part for solo editing'}
+                      title={isolatedNodeId === node.id ? 'Exit Solo (Esc)' : 'Solo Edit Part (I)'}
                     >
                       <Focus className="w-3.5 h-3.5" />
                     </button>
@@ -402,13 +412,13 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                       onToggleNodeVisibility(node.id);
                       sounds.playClick();
                     }}
-                    className="p-0.5 text-slate-400 hover:text-slate-200 transition"
+                    className="p-0.5 text-zinc-400 hover:text-zinc-100 transition"
                     title={node.visible ? 'Hide' : 'Show'}
                   >
                     {node.visible ? (
                       <Eye className="w-3.5 h-3.5" />
                     ) : (
-                      <EyeOff className="w-3.5 h-3.5 text-slate-600" />
+                      <EyeOff className="w-3.5 h-3.5 text-zinc-600" />
                     )}
                   </button>
 
@@ -419,8 +429,8 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                         onDeleteNode(node.id);
                         sounds.playClick();
                       }}
-                      className="p-0.5 text-slate-500 hover:text-red-400 transition"
-                      title="Delete part"
+                      className="p-0.5 text-zinc-500 hover:text-red-400 transition"
+                      title="Delete Node"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -428,13 +438,10 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 </div>
               </div>
 
-              {/* Active Drop Highlight Hint */}
               {isDropTarget && (
-                <div className="mt-1 px-1.5 py-0.5 rounded bg-black/60 border border-current text-[9px] font-mono flex items-center space-x-1 text-white animate-pulse">
-                  <ArrowDownToDot className="w-3 h-3 text-[#38bdf8]" />
-                  <span>
-                    ↳ Reparent under &quot;{node.name}&quot;
-                  </span>
+                <div className="mt-1 px-1.5 py-0.5 bg-[#121418] border border-[#4da3ff]/50 text-[9px] font-mono flex items-center space-x-1 text-zinc-200">
+                  <ArrowDownToDot className="w-3 h-3 text-[#4da3ff]" />
+                  <span>Parent under &quot;{node.name}&quot;</span>
                 </div>
               )}
             </div>
@@ -442,22 +449,17 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
         })}
       </div>
 
-      {/* Helper text at bottom */}
-      <div className="px-2.5 py-1 text-[9px] font-mono text-slate-500 border-t border-[#1a2842]/50 bg-[#070b12]/50 flex items-center justify-between">
-        <span>💡 Drag &amp; Drop to reparent nodes</span>
-      </div>
-
-      {/* Selected Node Transform Inspector & Parenting at Bottom */}
+      {/* Active Node Transform Inspector */}
       {activeNode && (
-        <div className="p-2.5 border-t border-[#1a2842] bg-[#080d16]/80 flex flex-col gap-2">
+        <div className="p-2.5 border-t border-[#2a2e36] bg-[#14161a] flex flex-col gap-2">
           <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-1 truncate max-w-[140px]">
+            <div className="flex items-center space-x-1.5 truncate max-w-[145px]">
               {activeNode.isController ? (
-                <Gamepad2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               ) : (
-                <Box className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                <Box className="w-3.5 h-3.5 text-[#4da3ff] shrink-0" />
               )}
-              <span className="font-mono text-[10px] text-slate-200 font-semibold truncate">
+              <span className="text-[11px] text-zinc-200 font-medium truncate">
                 {activeNode.name}
               </span>
             </div>
@@ -467,62 +469,50 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 onAddChildNode(activeNode.id);
                 sounds.playClick();
               }}
-              className="px-1.5 py-0.5 rounded bg-[#121c2d] hover:bg-[#1a2842] border border-[#1a2842] text-[9px] font-mono text-[#38bdf8] flex items-center space-x-1"
-              title="Add child part to this node"
+              className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] text-[10px] text-zinc-300 hover:text-white"
+              title="Add Child Part"
             >
-              <span>+ Sub-part</span>
+              + Child
             </button>
           </div>
 
-          {/* Parent Controller Selector & Unparent Button */}
           {onSetNodeParent && (
-            <div className="flex items-center space-x-1 bg-[#0d1627] px-2 py-1 rounded border border-[#1a2842]">
-              <Link className="w-3 h-3 text-slate-400 shrink-0" />
-              <span className="text-[9px] font-mono text-slate-400 shrink-0">Parent:</span>
+            <div className="flex items-center space-x-1.5 bg-[#121418] px-2 py-1 border border-[#2a2e36]">
+              <Link className="w-3 h-3 text-zinc-500 shrink-0" />
+              <span className="text-[10px] text-zinc-500 shrink-0">Parent</span>
               <select
                 value={activeNode.parentId || ''}
                 onChange={(e) => {
                   const val = e.target.value === '' ? null : e.target.value;
                   onSetNodeParent(activeNode.id, val);
                 }}
-                className="bg-transparent text-[10px] font-mono text-[#38bdf8] outline-none cursor-pointer flex-1 truncate"
+                className="bg-transparent text-[10px] text-zinc-200 outline-none cursor-pointer flex-1 truncate"
               >
-                <option value="" className="bg-[#0c1322] text-slate-300">
-                  (No Parent / Root)
+                <option value="" className="bg-[#181a1f] text-zinc-300">
+                  Root (None)
                 </option>
                 {nodes
                   .filter(n => n.id !== activeNode.id && !isDescendant(nodes, n.id, activeNode.id))
                   .map(n => (
-                    <option key={n.id} value={n.id} className="bg-[#0c1322] text-slate-300">
-                      {n.isController ? `🎮 ${n.name}` : n.name}
+                    <option key={n.id} value={n.id} className="bg-[#181a1f] text-zinc-300">
+                      {n.name}
                     </option>
                   ))}
               </select>
-
-              {activeNode.parentId && (
-                <button
-                  onClick={() => onSetNodeParent(activeNode.id, null)}
-                  className="px-1 py-0.2 rounded bg-[#121c2d] hover:bg-[#1a2842] border border-[#1a2842] text-[9px] font-mono text-emerald-400 shrink-0"
-                  title="Detach from parent"
-                >
-                  Unparent
-                </button>
-              )}
             </div>
           )}
 
-          {/* Transform Numeric Controls */}
-          <div className="space-y-1.5 pt-1 border-t border-[#1a2842]/60">
-            {/* Position */}
-            <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-slate-400 flex items-center space-x-1">
-                <Move className="w-3 h-3 text-[#38bdf8]" />
-                <span>Position</span>
+          {/* Numeric Transform */}
+          <div className="space-y-1.5 pt-1 border-t border-[#2a2e36]">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-zinc-400 flex items-center space-x-1">
+                <Move className="w-3 h-3 text-zinc-500" />
+                <span>Pos</span>
               </span>
               <div className="flex items-center space-x-1">
                 {['X', 'Y', 'Z'].map((axis, i) => (
-                  <div key={axis} className="flex items-center bg-[#070c16] px-1 py-0.5 rounded border border-[#1a2842]">
-                    <span className="text-[9px] text-slate-500 mr-1">{axis}</span>
+                  <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
+                    <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
                     <input
                       type="number"
                       step="0.5"
@@ -533,23 +523,22 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                         pos[i] = val;
                         onUpdateNodeTransform(activeNode.id, pos, activeNode.rotation, activeNode.pivot);
                       }}
-                      className="w-8 bg-transparent text-[10px] font-mono text-slate-200 outline-none text-right"
+                      className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
                     />
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Rotation */}
-            <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-slate-400 flex items-center space-x-1">
-                <RotateCw className="w-3 h-3 text-emerald-400" />
-                <span>Rotation</span>
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-zinc-400 flex items-center space-x-1">
+                <RotateCw className="w-3 h-3 text-zinc-500" />
+                <span>Rot</span>
               </span>
               <div className="flex items-center space-x-1">
                 {['X', 'Y', 'Z'].map((axis, i) => (
-                  <div key={axis} className="flex items-center bg-[#070c16] px-1 py-0.5 rounded border border-[#1a2842]">
-                    <span className="text-[9px] text-slate-500 mr-1">{axis}</span>
+                  <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
+                    <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
                     <input
                       type="number"
                       step="5"
@@ -560,7 +549,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                         rot[i] = val;
                         onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
                       }}
-                      className="w-8 bg-transparent text-[10px] font-mono text-slate-200 outline-none text-right"
+                      className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
                     />
                   </div>
                 ))}
@@ -569,6 +558,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
           </div>
         </div>
       )}
+      </div>
     </aside>
   );
 };

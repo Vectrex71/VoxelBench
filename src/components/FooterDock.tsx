@@ -17,7 +17,6 @@ import {
   Repeat,
   ChevronDown,
   ChevronUp,
-  Layers,
   Key,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
@@ -28,8 +27,8 @@ interface FooterDockProps {
   stats: { voxels: number; triangles: number };
   activeNode: SceneNode | undefined;
   palette: PaletteColor[];
-  hotbarSlots: number[]; // 9 palette color indices
-  activeHotbarIndex: number; // 0..8
+  hotbarSlots: number[];
+  activeHotbarIndex: number;
   onSelectHotbarIndex: (slotIndex: number) => void;
   currentFrame: number;
   totalFrames: number;
@@ -49,8 +48,6 @@ interface FooterDockProps {
 
 export const FooterDock: React.FC<FooterDockProps> = ({
   persona,
-  cursorCoord,
-  stats,
   activeNode,
   palette,
   hotbarSlots,
@@ -71,20 +68,17 @@ export const FooterDock: React.FC<FooterDockProps> = ({
   isCollapsed,
   onToggleCollapsed,
 }) => {
-  // Keyframe ticks set for current active node
   const keyframeFrames = new Set(activeNode?.keyframes?.map(k => k.frame) || []);
 
-  // In Edit, Paint, and Render personas, viewport stats are shown as clean unboxed text in the top-left HUD
   if (persona !== 'animate' && persona !== 'builder') {
     return null;
   }
 
   return (
-    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none max-w-[94vw]">
-      {/* Collapse / Expand Tab Button */}
+    <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center pointer-events-none max-w-[94vw]">
       <button
         onClick={onToggleCollapsed}
-        className="pointer-events-auto mb-1 px-3 py-0.5 rounded-t bg-[#0d1420]/90 border border-b-0 border-[#1a273e] text-slate-400 hover:text-[#38bdf8] text-[10px] font-mono flex items-center space-x-1 shadow-md transition"
+        className="pointer-events-auto px-2.5 py-0.5 bg-[#181a1f] border border-b-0 border-[#2a2e36] text-zinc-400 hover:text-zinc-100 text-[10px] font-medium flex items-center space-x-1 transition"
         title="Toggle Dock"
       >
         {isCollapsed ? (
@@ -101,93 +95,88 @@ export const FooterDock: React.FC<FooterDockProps> = ({
       </button>
 
       {!isCollapsed && (
-        <div className={`pointer-events-auto bg-[#0d1420]/95 border border-[#1a273e] rounded-lg shadow-2xl p-2.5 text-slate-300 font-mono text-xs backdrop-blur-md ${persona === 'animate' ? 'w-[660px] max-w-[92vw]' : ''}`}>
+        <div className={`pointer-events-auto bg-[#181a1f] border border-[#2a2e36] p-2 text-zinc-300 text-xs ${persona === 'animate' ? 'w-[640px] max-w-[92vw]' : ''}`}>
 
-          {/* ================= BUILDER HOTBAR (Minecraft 9-slot) ================= */}
+          {/* BUILDER 9-SLOT HOTBAR */}
           {persona === 'builder' && (
-            <div className="flex flex-col items-center space-y-1.5">
-              <div className="flex items-center space-x-1 bg-[#070b12] p-1 rounded border border-[#1a273e]">
-                {hotbarSlots.map((colIdx, slotIndex) => {
-                  const col = palette[colIdx] || palette[1];
-                  const isActive = activeHotbarIndex === slotIndex;
-                  return (
-                    <button
-                      key={slotIndex}
-                      onClick={() => {
-                        onSelectHotbarIndex(slotIndex);
-                        sounds.playClick();
-                      }}
-                      className={`relative w-10 h-10 rounded border transition-all flex items-center justify-center ${
-                        isActive
-                          ? 'border-[#38bdf8] bg-[#121c2d] ring-2 ring-[#38bdf8] shadow-[0_0_12px_rgba(56,189,248,0.4)] scale-105 z-10'
-                          : 'border-[#1a273e] bg-[#0d1420] hover:border-[#243555]'
-                      }`}
-                      title={`Slot ${slotIndex + 1}: ${col.hex} (Press ${slotIndex + 1})`}
-                    >
-                      {/* Slot Number */}
-                      <span className="absolute top-0.5 left-1 text-[9px] font-mono font-bold text-slate-400">
-                        {slotIndex + 1}
-                      </span>
-                      {/* Voxel Block Graphic */}
-                      <div
-                        className="w-5 h-5 rounded-sm shadow-sm border border-black/30"
-                        style={{ backgroundColor: col.hex }}
-                      />
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="flex items-center space-x-1 bg-[#121418] p-1 border border-[#2a2e36]">
+              {hotbarSlots.map((colIdx, slotIndex) => {
+                const col = palette[colIdx] || palette[1];
+                const isActive = activeHotbarIndex === slotIndex;
+                return (
+                  <button
+                    key={slotIndex}
+                    onClick={() => {
+                      onSelectHotbarIndex(slotIndex);
+                      sounds.playClick();
+                    }}
+                    className={`relative w-9 h-9 border transition-colors flex items-center justify-center ${
+                      isActive
+                        ? 'border-[#4da3ff] bg-[#253244]'
+                        : 'border-[#2a2e36] bg-[#181a1f] hover:border-[#3c424e]'
+                    }`}
+                    title={`Slot ${slotIndex + 1}: ${col.hex}`}
+                  >
+                    <span className="absolute top-0.5 left-1 text-[9px] font-mono text-zinc-400">
+                      {slotIndex + 1}
+                    </span>
+                    <div
+                      className="w-4 h-4 border border-black/40"
+                      style={{ backgroundColor: col.hex }}
+                    />
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          {/* ================= ANIMATE DOPESHEET TIMELINE ================= */}
+          {/* ANIMATE TIMELINE */}
           {persona === 'animate' && (
             <div className="flex flex-col space-y-2 w-full">
-              {/* Playback Controls & Settings */}
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center space-x-2 shrink-0">
+                <div className="flex items-center space-x-1.5 shrink-0">
                   <button
                     onClick={onTogglePlay}
-                    className={`flex items-center justify-center space-x-1.5 w-[86px] h-7 px-2.5 rounded font-bold transition shrink-0 select-none border ${
+                    className={`flex items-center justify-center space-x-1.5 w-[78px] h-7 px-2 font-medium transition border ${
                       isPlaying
-                        ? 'border-red-500/80 bg-red-500/20 text-red-400 hover:bg-red-500/30'
-                        : 'border-[#22c55e]/80 bg-[#22c55e]/20 text-[#22c55e] hover:bg-[#22c55e]/30 shadow-[0_0_8px_rgba(34,197,94,0.25)]'
+                        ? 'border-red-500/70 bg-red-950/60 text-red-300 hover:bg-red-900/60'
+                        : 'border-emerald-600/70 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/60'
                     }`}
                   >
-                    {isPlaying ? <Pause className="w-3.5 h-3.5 fill-current shrink-0" /> : <Play className="w-3.5 h-3.5 fill-current shrink-0" />}
-                    <span className="w-10 text-center">{isPlaying ? 'Pause' : 'Play'}</span>
+                    {isPlaying ? <Pause className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
+                    <span>{isPlaying ? 'Pause' : 'Play'}</span>
                   </button>
 
                   <button
                     onClick={onStop}
-                    className="w-7 h-7 flex items-center justify-center rounded bg-[#070b12] border border-[#1a273e] text-slate-300 hover:text-white shrink-0"
-                    title="Stop (Reset to Frame 0)"
+                    className="w-7 h-7 flex items-center justify-center bg-[#121418] border border-[#2a2e36] text-zinc-400 hover:text-white"
+                    title="Stop (Frame 0)"
                   >
-                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <Square className="w-3 h-3 fill-current" />
                   </button>
 
                   <button
                     onClick={onToggleLoop}
-                    className={`w-7 h-7 flex items-center justify-center rounded border transition shrink-0 ${
+                    className={`w-7 h-7 flex items-center justify-center border transition ${
                       isLooping
-                        ? 'bg-[#121c2d] border-[#38bdf8] text-[#38bdf8]'
-                        : 'bg-[#070b12] border-[#1a273e] text-slate-500 hover:text-slate-300'
+                        ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                        : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-200'
                     }`}
-                    title="Loop Toggle"
+                    title="Loop"
                   >
                     <Repeat className="w-3.5 h-3.5" />
                   </button>
 
-                  <div className="flex items-center space-x-1 pl-2 border-l border-[#1a273e] text-[11px] shrink-0">
-                    <span className="text-slate-500">FPS:</span>
+                  <div className="flex items-center space-x-0.5 pl-2 border-l border-[#2a2e36] text-[10px] font-mono">
+                    <span className="text-zinc-500 mr-1">FPS</span>
                     {[24, 30, 60].map((f) => (
                       <button
                         key={f}
                         onClick={() => onChangeFps(f)}
-                        className={`px-1.5 py-0.5 rounded ${
+                        className={`px-1.5 py-0.5 ${
                           fps === f
-                            ? 'bg-[#121c2d] text-[#38bdf8] font-bold'
-                            : 'text-slate-500 hover:text-slate-300'
+                            ? 'bg-[#253244] text-[#4da3ff] font-semibold'
+                            : 'text-zinc-500 hover:text-zinc-200'
                         }`}
                       >
                         {f}
@@ -196,49 +185,35 @@ export const FooterDock: React.FC<FooterDockProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-2.5 shrink-0">
-                  {/* Preset animations */}
-                  <div className="flex items-center space-x-1 shrink-0">
-                    <span className="text-slate-500 text-[10px]">Preset:</span>
-                    <button
-                      onClick={() => onApplyAnimationPreset('walk')}
-                      className="px-2 py-0.5 rounded bg-[#070b12] border border-[#1a273e] hover:border-[#38bdf8] text-[10px] text-slate-300 hover:text-[#38bdf8]"
-                    >
-                      Walk
-                    </button>
-                    <button
-                      onClick={() => onApplyAnimationPreset('idle')}
-                      className="px-2 py-0.5 rounded bg-[#070b12] border border-[#1a273e] hover:border-[#38bdf8] text-[10px] text-slate-300 hover:text-[#38bdf8]"
-                    >
-                      Idle
-                    </button>
-                    <button
-                      onClick={() => onApplyAnimationPreset('wave')}
-                      className="px-2 py-0.5 rounded bg-[#070b12] border border-[#1a273e] hover:border-[#38bdf8] text-[10px] text-slate-300 hover:text-[#38bdf8]"
-                    >
-                      Wave
-                    </button>
+                <div className="flex items-center space-x-2 shrink-0">
+                  <div className="flex items-center space-x-1">
+                    {(['walk', 'idle', 'wave'] as const).map(p => (
+                      <button
+                        key={p}
+                        onClick={() => onApplyAnimationPreset(p)}
+                        className="px-2 py-0.5 bg-[#121418] border border-[#2a2e36] hover:border-[#3c424e] text-[10px] text-zinc-300 hover:text-white capitalize"
+                      >
+                        {p}
+                      </button>
+                    ))}
                   </div>
 
-                  {/* Frame Counter - fixed width and whitespace-nowrap to never wrap */}
-                  <div className="bg-[#070b12] w-[76px] py-1 rounded border border-[#1a273e] font-mono text-[#38bdf8] font-bold text-center whitespace-nowrap shrink-0">
+                  <div className="bg-[#121418] w-[68px] py-1 border border-[#2a2e36] font-mono text-[11px] text-[#4da3ff] font-semibold text-center whitespace-nowrap">
                     {String(currentFrame).padStart(2, '0')} / {totalFrames}
                   </div>
 
                   <button
                     onClick={onInsertKeyframe}
-                    className="flex items-center space-x-1 px-2.5 py-1 bg-[#121c2d] hover:bg-[#243555] text-[#38bdf8] border border-[#243555] rounded text-xs transition shrink-0"
+                    className="flex items-center space-x-1 px-2.5 py-1 bg-[#253244] hover:bg-[#2e3e54] text-zinc-100 border border-[#3b5272] text-[11px] font-medium transition"
                   >
-                    <Key className="w-3 h-3" />
-                    <span>+ Key</span>
+                    <Key className="w-3 h-3 text-[#4da3ff]" />
+                    <span>Key</span>
                   </button>
                 </div>
               </div>
 
-              {/* Scrubber Track with Keyframe Diamonds */}
-              <div className="relative pt-3 pb-1">
-                {/* Frame number markings */}
-                <div className="flex justify-between text-[9px] text-slate-500 font-mono mb-1">
+              <div className="relative pt-2 pb-0.5">
+                <div className="flex justify-between text-[9px] text-zinc-500 font-mono mb-1">
                   <span>00</span>
                   <span>15</span>
                   <span>30</span>
@@ -246,38 +221,31 @@ export const FooterDock: React.FC<FooterDockProps> = ({
                   <span>60</span>
                 </div>
 
-                {/* Timeline bar track */}
                 <div
-                  className="relative h-6 bg-[#070b12] rounded border border-[#1a273e] cursor-pointer flex items-center px-1"
+                  className="relative h-5 bg-[#121418] border border-[#2a2e36] cursor-pointer flex items-center"
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                    const frame = Math.round(ratio * totalFrames);
-                    onScrubFrame(frame);
+                    onScrubFrame(Math.round(ratio * totalFrames));
                   }}
                 >
-                  {/* Progress fill */}
                   <div
-                    className="absolute left-0 top-0 bottom-0 bg-[#38bdf8]/15 rounded-l pointer-events-none"
+                    className="absolute left-0 top-0 bottom-0 bg-[#4da3ff]/15 pointer-events-none"
                     style={{ width: `${(currentFrame / totalFrames) * 100}%` }}
                   />
 
-                  {/* Keyframe diamonds */}
                   {Array.from(keyframeFrames).map((f) => (
                     <div
                       key={f}
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 bg-[#38bdf8] rotate-45 shadow-[0_0_6px_rgba(56,189,248,0.7)] pointer-events-none"
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 bg-[#4da3ff] rotate-45 pointer-events-none"
                       style={{ left: `${(f / totalFrames) * 100}%` }}
                     />
                   ))}
 
-                  {/* Scrubber Playhead cursor */}
                   <div
-                    className="absolute top-0 bottom-0 w-[2px] bg-white shadow-[0_0_8px_white] -translate-x-1/2 pointer-events-none z-10"
+                    className="absolute top-0 bottom-0 w-[2px] bg-white -translate-x-1/2 pointer-events-none z-10"
                     style={{ left: `${(currentFrame / totalFrames) * 100}%` }}
-                  >
-                    <div className="w-2.5 h-2 bg-white rounded-t-sm -translate-x-[4px] -top-2 absolute" />
-                  </div>
+                  />
                 </div>
               </div>
             </div>
