@@ -691,7 +691,7 @@ export function buildGltfBvhGpuData(
     const start = buildStack.pop()!;
     const nodeIdx = buildStack.pop()!;
 
-    if (count <= 4 || depth >= 26 || nodesUsed + 2 >= maxNodes) {
+    if (count <= 4 || (depth >= 26 && count <= 60) || nodesUsed + 2 >= maxNodes) {
       bLeftOrFirst[nodeIdx] = start;
       bRightOrNegCount[nodeIdx] = -count;
       continue;
@@ -839,20 +839,51 @@ export function buildGltfBvhGpuData(
   // Pack GPU Textures (RGBA32F, width = GLTF_BVH_TEX_WIDTH)
   const W = GLTF_BVH_TEX_WIDTH;
 
-  // 1) BVH Nodes: 2 texels per node
-  const nodeTexels = nodesUsed * 2;
+  // 1) BVH Nodes in DFS-Preorder Stackless Threaded (Miss-Link) GPU layout: 2 texels per node
+  //    t0: (minX, minY, minZ, missNext)  (-1 = end of traversal)
+  //    t1: (maxX, maxY, maxZ, 0.0 for internal -> hit goes to p+1 | -(firstTri*64 + count + 1) for leaf)
+  const dfsOrder: number[] = [];
+  const dfsStack: number[] = [0];
+  while (dfsStack.length > 0) {
+    const ni = dfsStack.pop()!;
+    dfsOrder.push(ni);
+    if (bRightOrNegCount[ni] >= 0) {
+      dfsStack.push(bRightOrNegCount[ni]);
+      dfsStack.push(bLeftOrFirst[ni]);
+    }
+  }
+  const subtreeSize = new Int32Array(nodesUsed);
+  for (let k = dfsOrder.length - 1; k >= 0; k--) {
+    const ni = dfsOrder[k];
+    if (bRightOrNegCount[ni] < 0) {
+      subtreeSize[ni] = 1;
+    } else {
+      subtreeSize[ni] = 1 + subtreeSize[bLeftOrFirst[ni]] + subtreeSize[bRightOrNegCount[ni]];
+    }
+  }
+
+  const nodeTexels = dfsOrder.length * 2;
   const nodeH = Math.max(1, Math.ceil(nodeTexels / W));
   const nodeBuf = new Float32Array(W * nodeH * 4);
-  for (let i = 0; i < nodesUsed; i++) {
-    const o0 = i * 8;
-    nodeBuf[o0 + 0] = bMinX[i];
-    nodeBuf[o0 + 1] = bMinY[i];
-    nodeBuf[o0 + 2] = bMinZ[i];
-    nodeBuf[o0 + 3] = bLeftOrFirst[i];
-    nodeBuf[o0 + 4] = bMaxX[i];
-    nodeBuf[o0 + 5] = bMaxY[i];
-    nodeBuf[o0 + 6] = bMaxZ[i];
-    nodeBuf[o0 + 7] = bRightOrNegCount[i];
+  for (let p = 0; p < dfsOrder.length; p++) {
+    const ni = dfsOrder[p];
+    const nextAfterSubtree = p + subtreeSize[ni];
+    const missNext = nextAfterSubtree < dfsOrder.length ? nextAfterSubtree : -1;
+    const o0 = p * 8;
+    nodeBuf[o0 + 0] = bMinX[ni];
+    nodeBuf[o0 + 1] = bMinY[ni];
+    nodeBuf[o0 + 2] = bMinZ[ni];
+    nodeBuf[o0 + 3] = missNext;
+    nodeBuf[o0 + 4] = bMaxX[ni];
+    nodeBuf[o0 + 5] = bMaxY[ni];
+    nodeBuf[o0 + 6] = bMaxZ[ni];
+    if (bRightOrNegCount[ni] < 0) {
+      const firstTri = bLeftOrFirst[ni];
+      const leafCnt = Math.min(63, -bRightOrNegCount[ni]);
+      nodeBuf[o0 + 7] = -(firstTri * 64 + leafCnt + 1);
+    } else {
+      nodeBuf[o0 + 7] = 0;
+    }
   }
 
   // 2) Triangle Positions (reordered by BVH leaf order): 3 texels per tri
@@ -971,13 +1002,12 @@ export function buildGltfBvhGpuData(
     let found = false;
 
     const hitAabb = (ni: number): number => {
-      const o = ni * 8;
-      const t0x = (nodeBuf[o + 0] - ox) * invX;
-      const t1x = (nodeBuf[o + 4] - ox) * invX;
-      const t0y = (nodeBuf[o + 1] - oy) * invY;
-      const t1y = (nodeBuf[o + 5] - oy) * invY;
-      const t0z = (nodeBuf[o + 2] - oz) * invZ;
-      const t1z = (nodeBuf[o + 6] - oz) * invZ;
+      const t0x = (bMinX[ni] - ox) * invX;
+      const t1x = (bMaxX[ni] - ox) * invX;
+      const t0y = (bMinY[ni] - oy) * invY;
+      const t1y = (bMaxY[ni] - oy) * invY;
+      const t0z = (bMinZ[ni] - oz) * invZ;
+      const t1z = (bMaxZ[ni] - oz) * invZ;
       const sX = t0x < t1x ? t0x : t1x;
       const bX = t0x > t1x ? t0x : t1x;
       const sY = t0y < t1y ? t0y : t1y;
@@ -997,11 +1027,10 @@ export function buildGltfBvhGpuData(
 
     while (sp > 0) {
       const ni = cpuStack[--sp];
-      const o = ni * 8;
-      const rightOrNeg = nodeBuf[o + 7];
+      const rightOrNeg = bRightOrNegCount[ni];
       if (rightOrNeg < 0) {
-        const first = nodeBuf[o + 3] | 0;
-        const count = (-rightOrNeg) | 0;
+        const first = bLeftOrFirst[ni];
+        const count = -rightOrNeg;
         for (let k = 0; k < count; k++) {
           const pOff = (first + k) * 12;
           const v0x = posBuf[pOff + 0], v0y = posBuf[pOff + 1], v0z = posBuf[pOff + 2];
@@ -1037,8 +1066,8 @@ export function buildGltfBvhGpuData(
           }
         }
       } else {
-        const leftIdx = nodeBuf[o + 3] | 0;
-        const rightIdx = rightOrNeg | 0;
+        const leftIdx = bLeftOrFirst[ni];
+        const rightIdx = rightOrNeg;
         const tL = hitAabb(leftIdx);
         const tR = hitAabb(rightIdx);
         if (tL >= 0 && tR >= 0) {

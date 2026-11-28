@@ -251,9 +251,7 @@ struct HitInfo {
   float gltfBaryV;
 };
 
-vec4 fetchBvhTexel(sampler2D tex, int idx) {
-  return texelFetch(tex, ivec2(idx & 2047, idx >> 11), 0);
-}
+#define FETCH_BVH(tex, idx) texelFetch(tex, ivec2((idx) & 2047, (idx) >> 11), 0)
 
 float intersectAabbFast(vec3 ro, vec3 invD, vec3 bMin, vec3 bMax, float maxT) {
   vec3 t0 = (bMin - ro) * invD;
@@ -266,26 +264,28 @@ float intersectAabbFast(vec3 ro, vec3 invD, vec3 bMin, vec3 bMax, float maxT) {
 }
 
 vec2 evalGltfTriUv(int triIdx, float u, float v) {
-  vec4 a0 = fetchBvhTexel(uGltfTriAttrTex, triIdx * 4);
-  vec4 a1 = fetchBvhTexel(uGltfTriAttrTex, triIdx * 4 + 1);
-  vec4 a2 = fetchBvhTexel(uGltfTriAttrTex, triIdx * 4 + 2);
-  vec4 a3 = fetchBvhTexel(uGltfTriAttrTex, triIdx * 4 + 3);
+  vec4 a0 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4);
+  vec4 a1 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 1);
+  vec4 a2 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 2);
+  vec4 a3 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 3);
   float w = 1.0 - u - v;
   return vec2(a0.w, a1.w) * w + vec2(a2.w, a3.x) * u + vec2(a3.y, a3.z) * v;
 }
 
-vec4 sampleGltfAlbedo(int matIdx, vec2 uv, vec4 mat0, vec4 mat3) {
-  vec4 col = mat0;
-  if (mat3.z > mat3.x && mat3.w > mat3.y) {
+vec4 sampleGltfAlbedo(int matIdx, vec2 uv, vec4 m0, vec4 m3) {
+  vec4 col = m0;
+  if (m3.z > m3.x && m3.w > m3.y) {
     vec2 wrapped = fract(uv);
-    vec2 atlasUv = mix(mat3.xy, mat3.zw, wrapped);
-    vec4 texC = texture(uGltfAlbedoAtlas, atlasUv);
+    vec2 atlasUv = mix(m3.xy, m3.zw, wrapped);
+    vec4 texC = textureLod(uGltfAlbedoAtlas, atlasUv, 0.0);
     col.rgb *= texC.rgb;
     col.a *= texC.a;
   }
   return col;
 }
 
+// Stackless Threaded (Miss-Link) GPU Triangle-BVH Traversal:
+// ZERO local arrays -> instant ANGLE/D3D11/Metal/Chromebook shader compile & zero register spills!
 void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
   if (uHasGltf < 0.5) return;
 
@@ -301,34 +301,33 @@ void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
     return;
   }
 
-  int stack[32];
-  int sp = 0;
-  stack[sp++] = 0;
-
+  int nodeIdx = 0;
   int hitTri = -1;
   int hitMat = 0;
   float hitU = 0.0;
   float hitV = 0.0;
 
   for (int iter = 0; iter < 512; iter++) {
-    if (sp <= 0) break;
-    int nodeIdx = stack[--sp];
-    vec4 n0 = fetchBvhTexel(uGltfBvhTex, nodeIdx * 2);
-    vec4 n1 = fetchBvhTexel(uGltfBvhTex, nodeIdx * 2 + 1);
+    if (nodeIdx < 0) break;
+    vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
+    vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
+    int missNext = int(floor(n0.w + 0.5));
 
     if (intersectAabbFast(lro, invD, n0.xyz, n1.xyz, bestLocalT) >= 1e29) {
+      nodeIdx = missNext;
       continue;
     }
 
     if (n1.w < 0.0) {
-      int firstTri = int(n0.w + 0.5);
-      int triCount = int(-n1.w + 0.5);
+      int packed = int(floor(-n1.w + 0.5)) - 1;
+      int firstTri = packed >> 6;
+      int triCount = packed & 63;
       for (int i = 0; i < 64; i++) {
         if (i >= triCount) break;
         int tIdx = firstTri + i;
-        vec4 p0 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3);
-        vec4 p1 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3 + 1);
-        vec4 p2 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3 + 2);
+        vec4 p0 = FETCH_BVH(uGltfTriPosTex, tIdx * 3);
+        vec4 p1 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 1);
+        vec4 p2 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 2);
 
         vec3 h = cross(lrd, p2.xyz);
         float a = dot(p1.xyz, h);
@@ -364,37 +363,16 @@ void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
         hitU = u;
         hitV = v;
       }
+      nodeIdx = missNext;
     } else {
-      int leftIdx = int(n0.w + 0.5);
-      int rightIdx = int(n1.w + 0.5);
-      vec4 l0 = fetchBvhTexel(uGltfBvhTex, leftIdx * 2);
-      vec4 l1 = fetchBvhTexel(uGltfBvhTex, leftIdx * 2 + 1);
-      vec4 r0 = fetchBvhTexel(uGltfBvhTex, rightIdx * 2);
-      vec4 r1 = fetchBvhTexel(uGltfBvhTex, rightIdx * 2 + 1);
-
-      float dL = intersectAabbFast(lro, invD, l0.xyz, l1.xyz, bestLocalT);
-      float dR = intersectAabbFast(lro, invD, r0.xyz, r1.xyz, bestLocalT);
-
-      if (dL < 1e29 && dR < 1e29) {
-        if (dL <= dR) {
-          if (sp < 31) stack[sp++] = rightIdx;
-          if (sp < 31) stack[sp++] = leftIdx;
-        } else {
-          if (sp < 31) stack[sp++] = leftIdx;
-          if (sp < 31) stack[sp++] = rightIdx;
-        }
-      } else if (dL < 1e29) {
-        if (sp < 31) stack[sp++] = leftIdx;
-      } else if (dR < 1e29) {
-        if (sp < 31) stack[sp++] = rightIdx;
-      }
+      nodeIdx = nodeIdx + 1;
     }
   }
 
   if (hitTri >= 0) {
-    vec4 a0 = fetchBvhTexel(uGltfTriAttrTex, hitTri * 4);
-    vec4 a1 = fetchBvhTexel(uGltfTriAttrTex, hitTri * 4 + 1);
-    vec4 a2 = fetchBvhTexel(uGltfTriAttrTex, hitTri * 4 + 2);
+    vec4 a0 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4);
+    vec4 a1 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4 + 1);
+    vec4 a2 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4 + 2);
     float w = 1.0 - hitU - hitV;
     vec3 localN = safeNormalize(a0.xyz * w + a1.xyz * hitU + a2.xyz * hitV, vec3(0.0, 1.0, 0.0));
     float tWorld = bestLocalT / rdLen;
@@ -429,29 +407,29 @@ vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 
     return trans;
   }
 
-  int stack[32];
-  int sp = 0;
-  stack[sp++] = 0;
+  int nodeIdx = 0;
 
   for (int iter = 0; iter < 384; iter++) {
-    if (sp <= 0) break;
-    int nodeIdx = stack[--sp];
-    vec4 n0 = fetchBvhTexel(uGltfBvhTex, nodeIdx * 2);
-    vec4 n1 = fetchBvhTexel(uGltfBvhTex, nodeIdx * 2 + 1);
+    if (nodeIdx < 0) break;
+    vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
+    vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
+    int missNext = int(floor(n0.w + 0.5));
 
     if (intersectAabbFast(lro, invD, n0.xyz, n1.xyz, maxLocalT) >= 1e29) {
+      nodeIdx = missNext;
       continue;
     }
 
     if (n1.w < 0.0) {
-      int firstTri = int(n0.w + 0.5);
-      int triCount = int(-n1.w + 0.5);
+      int packed = int(floor(-n1.w + 0.5)) - 1;
+      int firstTri = packed >> 6;
+      int triCount = packed & 63;
       for (int i = 0; i < 64; i++) {
         if (i >= triCount) break;
         int tIdx = firstTri + i;
-        vec4 p0 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3);
-        vec4 p1 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3 + 1);
-        vec4 p2 = fetchBvhTexel(uGltfTriPosTex, tIdx * 3 + 2);
+        vec4 p0 = FETCH_BVH(uGltfTriPosTex, tIdx * 3);
+        vec4 p1 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 1);
+        vec4 p2 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 2);
 
         vec3 h = cross(lrd, p2.xyz);
         float a = dot(p1.xyz, h);
@@ -490,20 +468,9 @@ vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 
           return vec3(0.0);
         }
       }
+      nodeIdx = missNext;
     } else {
-      int leftIdx = int(n0.w + 0.5);
-      int rightIdx = int(n1.w + 0.5);
-      vec4 l0 = fetchBvhTexel(uGltfBvhTex, leftIdx * 2);
-      vec4 l1 = fetchBvhTexel(uGltfBvhTex, leftIdx * 2 + 1);
-      vec4 r0 = fetchBvhTexel(uGltfBvhTex, rightIdx * 2);
-      vec4 r1 = fetchBvhTexel(uGltfBvhTex, rightIdx * 2 + 1);
-
-      if (intersectAabbFast(lro, invD, l0.xyz, l1.xyz, maxLocalT) < 1e29) {
-        if (sp < 31) stack[sp++] = leftIdx;
-      }
-      if (intersectAabbFast(lro, invD, r0.xyz, r1.xyz, maxLocalT) < 1e29) {
-        if (sp < 31) stack[sp++] = rightIdx;
-      }
+      nodeIdx = nodeIdx + 1;
     }
   }
 
@@ -1258,7 +1225,7 @@ vec3 evalPrimaryBackground(vec2 uv, vec3 rd) {
   vec3 linBg;
   if (uBackdropMode == 2 && uHasBackdropTex > 0.5) {
     // WebGL2 SRGB8_ALPHA8 CanvasTexture/Texture is hardware-decoded to linear on sample
-    linBg = texture(uBackdropTex, uv).rgb;
+    linBg = textureLod(uBackdropTex, uv, 0.0).rgb;
   } else if (uBackdropMode == 1) {
     if (uBackdropGradStyle == 1) {
       float d = length((uv - vec2(0.5, 0.52)) * vec2(1.4, 1.4));
