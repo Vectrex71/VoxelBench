@@ -1062,6 +1062,31 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     targetFov: null,
     active: false,
   });
+  const viewSnapAnimRef = useRef<{
+    active: boolean;
+    face: ViewCubeFace | null;
+    elapsed: number;
+    duration: number;
+    startDir: THREE.Vector3;
+    targetDir: THREE.Vector3;
+    target: THREE.Vector3;
+    dist: number;
+    tmpDir: THREE.Vector3;
+    tmpAxis: THREE.Vector3;
+    tmpQuat: THREE.Quaternion;
+  }>({
+    active: false,
+    face: null,
+    elapsed: 0,
+    duration: 0.28,
+    startDir: new THREE.Vector3(0, 0, 1),
+    targetDir: new THREE.Vector3(0, 0, 1),
+    target: new THREE.Vector3(),
+    dist: 30,
+    tmpDir: new THREE.Vector3(),
+    tmpAxis: new THREE.Vector3(),
+    tmpQuat: new THREE.Quaternion(),
+  });
 
   // Backdrop Canvas/Image Texture caches
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1615,8 +1640,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     controls.dampingFactor = 0.08;
     controls.rotateSpeed = 0.58;
     controls.panSpeed = 0.85;
-    controls.minPolarAngle = 0.01;
-    controls.maxPolarAngle = Math.PI - 0.01;
+    controls.minPolarAngle = 0.002;
+    controls.maxPolarAngle = Math.PI - 0.002;
     controls.enablePan = true;
     controls.screenSpacePanning = true;
     controls.target.set(0, 8, 0);
@@ -1629,6 +1654,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       ptOrbitDraggingRef.current = true;
       ptLastInteractTimeRef.current = performance.now();
       flyToAnimRef.current.active = false;
+      viewSnapAnimRef.current.active = false;
+      viewSnapAnimRef.current.face = null;
       if (isShowcaseModeRef.current && showcaseAutoOrbitRef.current) {
         onShowcaseUserInteractRef.current?.();
       }
@@ -4565,8 +4592,49 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (directorFadeOverlayRef.current && directorFadeOverlayRef.current.style.opacity !== '0') {
           directorFadeOverlayRef.current.style.opacity = '0';
         }
-        // PRES-1: Smooth Showcase Camera Bookmark fly-to interpolation
-        if (flyToAnimRef.current.active && perspCameraRef.current && orbitControlsRef.current) {
+        // Smooth spherical ViewCube face alignment ("einpendeln" onto exact FRONT/BACK/LEFT/RIGHT/TOP/DOWN)
+        if (viewSnapAnimRef.current.active && cameraRef.current && orbitControlsRef.current) {
+          const snap = viewSnapAnimRef.current;
+          const vCam = cameraRef.current;
+          const ctrl = orbitControlsRef.current;
+          snap.elapsed += Math.min(delta, 0.05);
+          const t = Math.min(1, snap.elapsed / Math.max(0.05, snap.duration));
+          // Smooth cubic ease-out settle
+          const ease = 1 - Math.pow(1 - t, 3);
+          const dot = THREE.MathUtils.clamp(snap.startDir.dot(snap.targetDir), -1, 1);
+          const angle = Math.acos(dot);
+
+          if (t >= 1 || angle < 0.0002) {
+            vCam.up.set(0, 1, 0);
+            vCam.position.copy(snap.target).addScaledVector(snap.targetDir, snap.dist);
+            ctrl.target.copy(snap.target);
+            vCam.lookAt(snap.target);
+            snap.active = false;
+            snap.face = null;
+          } else {
+            if (dot < -0.9995) {
+              // Deterministic 180-degree orbit arc (horizontal around Y for side-to-side, or via +Z/+X for top-to-bottom)
+              if (Math.abs(snap.startDir.y) < 0.9) {
+                snap.tmpAxis.set(0, 1, 0);
+              } else {
+                snap.tmpAxis.set(1, 0, 0);
+              }
+            } else {
+              snap.tmpAxis.crossVectors(snap.startDir, snap.targetDir).normalize();
+            }
+            snap.tmpQuat.setFromAxisAngle(snap.tmpAxis, angle * ease);
+            snap.tmpDir.copy(snap.startDir).applyQuaternion(snap.tmpQuat).normalize();
+            vCam.up.set(0, 1, 0);
+            vCam.position.copy(snap.target).addScaledVector(snap.tmpDir, snap.dist);
+            ctrl.target.copy(snap.target);
+            vCam.lookAt(snap.target);
+          }
+          const prevDamp = ctrl.enableDamping;
+          ctrl.enableDamping = false;
+          ctrl.update();
+          ctrl.enableDamping = prevDamp;
+        } else if (flyToAnimRef.current.active && perspCameraRef.current && orbitControlsRef.current) {
+          // PRES-1: Smooth Showcase Camera Bookmark fly-to interpolation
           const fCam = perspCameraRef.current;
           const ctrl = orbitControlsRef.current;
           const lambda = 7.5;
@@ -4592,24 +4660,29 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             }
             flyToAnimRef.current.active = false;
           }
-        } else if (
-          isShowcaseModeRef.current &&
-          showcaseAutoOrbitRef.current &&
-          !ptOrbitDraggingRef.current &&
-          cameraRef.current &&
-          orbitControlsRef.current
-        ) {
-          // PRES-1: Smooth Showcase Turntable Auto-Orbit around target
-          const camNow = cameraRef.current;
-          const ctrl = orbitControlsRef.current;
-          const angle = delta * 0.42 * Math.max(0.05, showcaseOrbitSpeedRef.current);
-          const off = camNow.position.clone().sub(ctrl.target);
-          off.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-          camNow.position.copy(ctrl.target).add(off);
-        }
+          if (orbitControlsRef.current) {
+            orbitControlsRef.current.update();
+          }
+        } else {
+          if (
+            isShowcaseModeRef.current &&
+            showcaseAutoOrbitRef.current &&
+            !ptOrbitDraggingRef.current &&
+            cameraRef.current &&
+            orbitControlsRef.current
+          ) {
+            // PRES-1: Smooth Showcase Turntable Auto-Orbit around target
+            const camNow = cameraRef.current;
+            const ctrl = orbitControlsRef.current;
+            const angle = delta * 0.42 * Math.max(0.05, showcaseOrbitSpeedRef.current);
+            const off = camNow.position.clone().sub(ctrl.target);
+            off.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+            camNow.position.copy(ctrl.target).add(off);
+          }
 
-        if (orbitControlsRef.current) {
-          orbitControlsRef.current.update();
+          if (orbitControlsRef.current) {
+            orbitControlsRef.current.update();
+          }
         }
       }
 
@@ -4781,6 +4854,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           isPlayingRef.current ||
           isCameraPlayingRef.current ||
           flyToAnimRef.current.active ||
+          viewSnapAnimRef.current.active ||
           (isShowcaseModeRef.current && showcaseAutoOrbitRef.current);
         const isLowPower =
           isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS/i.test(navigator.userAgent);
@@ -5235,8 +5309,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         }
       } else {
         // Free vertical orbit for Perspective & Orthographic modes
-        controls.minPolarAngle = 0.01;
-        controls.maxPolarAngle = Math.PI - 0.01;
+        controls.minPolarAngle = 0.002;
+        controls.maxPolarAngle = Math.PI - 0.002;
 
         // Snap to clean flat cardinal elevation ONLY on explicit ORTHO re-click,
         // or on very first ORTHO entry coming directly from ISO (when no prior ORTHO view exists).
@@ -6010,10 +6084,18 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     if (!cameraRef.current || !orbitControlsRef.current) return;
     const camera = cameraRef.current;
     const controls = orbitControlsRef.current;
-    const target = controls.target.clone();
-    const dist = Math.max(18, camera.position.distanceTo(target));
 
-    // If user clicks a flat ViewCube face (Front/Top/Side) while in locked ISO mode,
+    // If already smoothly gliding into this exact face (e.g. second click of a rapid 2x click),
+    // let the current settle animation finish cleanly without stuttering.
+    if (viewSnapAnimRef.current.active && viewSnapAnimRef.current.face === face) {
+      return;
+    }
+
+    flyToAnimRef.current.active = false;
+    const target = controls.target.clone();
+    const dist = Math.max(2, camera.position.distanceTo(target));
+
+    // If user clicks a flat ViewCube face (Front/Top/Down/Side) while in locked ISO mode,
     // save current ISO pose, unlock polar tilt and switch cleanly to free Orthographic mode.
     if (face !== 'iso' && activeProjectionRef.current === 'isometric') {
       savedModeCamerasRef.current.isometric = {
@@ -6023,62 +6105,70 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           camera instanceof THREE.OrthographicCamera ? orthoFrustumHeightRef.current : undefined,
         orthoZoom: camera instanceof THREE.OrthographicCamera ? camera.zoom : undefined,
       };
-      controls.minPolarAngle = 0.01;
-      controls.maxPolarAngle = Math.PI - 0.01;
+      controls.minPolarAngle = 0.002;
+      controls.maxPolarAngle = Math.PI - 0.002;
       activeProjectionRef.current = 'orthographic';
       onUpdateRenderSettingsRef.current?.({ cameraProjection: 'orthographic' });
     }
 
-    // OrbitControls always requires camera.up = (0, 1, 0); changing camera.up causes
-    // sideways barrel-rolls and inverted axes on Top/Bottom views.
-    camera.up.set(0, 1, 0);
-    // Tiny polar offset (~0.86 deg) safely inside [minPolarAngle, maxPolarAngle] avoids gimbal singularity
-    const poleEps = 0.015;
-
+    // OrbitControls always requires camera.up = (0, 1, 0); tiny polar offset (0.17 deg)
+    // safely inside [minPolarAngle, maxPolarAngle] yields exact Top/Down without gimbal lock.
+    const poleEps = 0.003;
+    const targetDir = new THREE.Vector3();
     switch (face) {
       case 'top':
-        camera.position.set(
-          target.x,
-          target.y + dist * Math.cos(poleEps),
-          target.z + dist * Math.sin(poleEps)
-        );
+        targetDir.set(0, Math.cos(poleEps), Math.sin(poleEps));
         break;
       case 'bottom':
-        camera.position.set(
-          target.x,
-          target.y - dist * Math.cos(poleEps),
-          target.z + dist * Math.sin(poleEps)
-        );
+        targetDir.set(0, -Math.cos(poleEps), Math.sin(poleEps));
         break;
       case 'front':
-        camera.position.set(target.x, target.y, target.z + dist);
+        targetDir.set(0, 0, 1);
         break;
       case 'back':
-        camera.position.set(target.x, target.y, target.z - dist);
+        targetDir.set(0, 0, -1);
         break;
       case 'left':
-        camera.position.set(target.x - dist, target.y, target.z);
+        targetDir.set(-1, 0, 0);
         break;
       case 'right':
-        camera.position.set(target.x + dist, target.y, target.z);
+        targetDir.set(1, 0, 0);
         break;
       case 'iso':
-      default: {
-        const isoDir = new THREE.Vector3(1, 1, 1).normalize();
-        camera.position.set(
-          target.x + isoDir.x * dist,
-          target.y + isoDir.y * dist,
-          target.z + isoDir.z * dist
-        );
+      default:
+        targetDir.set(1, 1, 1).normalize();
         break;
-      }
     }
-    camera.lookAt(target);
-    // Flush any leftover OrbitControls damping momentum so the snap lands cleanly
-    const prevDamping = controls.enableDamping;
-    controls.enableDamping = false;
-    controls.update();
-    controls.enableDamping = prevDamping;
+
+    const startDir = camera.position.clone().sub(target);
+    if (startDir.lengthSq() < 1e-6) {
+      startDir.copy(targetDir);
+    } else {
+      startDir.normalize();
+    }
+
+    if (startDir.dot(targetDir) > 0.999995) {
+      // Already dead-on this face — lock coordinates strictly and flush damping
+      viewSnapAnimRef.current.active = false;
+      viewSnapAnimRef.current.face = null;
+      camera.up.set(0, 1, 0);
+      camera.position.copy(target).addScaledVector(targetDir, dist);
+      camera.lookAt(target);
+      const prevDamping = controls.enableDamping;
+      controls.enableDamping = false;
+      controls.update();
+      controls.enableDamping = prevDamping;
+    } else {
+      const snap = viewSnapAnimRef.current;
+      snap.startDir.copy(startDir);
+      snap.targetDir.copy(targetDir);
+      snap.target.copy(target);
+      snap.dist = dist;
+      snap.elapsed = 0;
+      snap.duration = 0.28;
+      snap.face = face;
+      snap.active = true;
+    }
     sounds.playTick();
   }, []);
 
@@ -6086,17 +6176,29 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     if (!cameraRef.current || !orbitControlsRef.current) return;
     const camera = cameraRef.current;
     const controls = orbitControlsRef.current;
+    flyToAnimRef.current.active = false;
+
     const target = controls.target.clone();
-    const offset = camera.position.clone().sub(target);
+    const curDir = camera.position.clone().sub(target);
+    const dist = Math.max(2, curDir.length());
+    curDir.normalize();
+
+    // If a rotation animation is already running, chain from its target direction
+    const baseDir = viewSnapAnimRef.current.active
+      ? viewSnapAnimRef.current.targetDir.clone()
+      : curDir.clone();
     const rad = THREE.MathUtils.degToRad(angleDeg);
-    offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), rad);
-    camera.up.set(0, 1, 0);
-    camera.position.copy(target).add(offset);
-    camera.lookAt(target);
-    const prevDamping = controls.enableDamping;
-    controls.enableDamping = false;
-    controls.update();
-    controls.enableDamping = prevDamping;
+    const nextDir = baseDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), rad).normalize();
+
+    const snap = viewSnapAnimRef.current;
+    snap.startDir.copy(curDir);
+    snap.targetDir.copy(nextDir);
+    snap.target.copy(target);
+    snap.dist = dist;
+    snap.elapsed = 0;
+    snap.duration = 0.22;
+    snap.face = null;
+    snap.active = true;
     sounds.playTick();
   }, []);
 
@@ -6105,11 +6207,14 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const camera = cameraRef.current;
     const controls = orbitControlsRef.current;
     const target = controls.target;
+    viewSnapAnimRef.current.active = false;
+    viewSnapAnimRef.current.face = null;
+    flyToAnimRef.current.active = false;
 
     // If user drags vertically out of locked ISO mode, unlock polar angle cleanly into free Ortho
     if (activeProjectionRef.current === 'isometric' && Math.abs(deltaY) > 1.2) {
-      controls.minPolarAngle = 0.01;
-      controls.maxPolarAngle = Math.PI - 0.01;
+      controls.minPolarAngle = 0.002;
+      controls.maxPolarAngle = Math.PI - 0.002;
       activeProjectionRef.current = 'orthographic';
       onUpdateRenderSettingsRef.current?.({ cameraProjection: 'orthographic' });
     }
@@ -6118,8 +6223,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const sph = new THREE.Spherical().setFromVector3(offset);
     const sensitivity = 0.0125;
     sph.theta -= deltaX * sensitivity;
-    const minPhi = Math.max(0.02, controls.minPolarAngle || 0.02);
-    const maxPhi = Math.min(Math.PI - 0.02, controls.maxPolarAngle || Math.PI - 0.02);
+    const minPhi = Math.max(0.003, controls.minPolarAngle || 0.003);
+    const maxPhi = Math.min(Math.PI - 0.003, controls.maxPolarAngle || Math.PI - 0.003);
     sph.phi = Math.max(minPhi, Math.min(maxPhi, sph.phi - deltaY * sensitivity));
     offset.setFromSpherical(sph);
 

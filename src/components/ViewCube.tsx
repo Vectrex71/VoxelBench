@@ -32,13 +32,16 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
     lastX: 0,
     lastY: 0,
     moved: false,
+    pressedFace: null as ViewCubeFace | null,
   });
-  const suppressFaceClickRef = useRef(false);
+  const lastTapRef = useRef<{ face: ViewCubeFace; time: number } | null>(null);
 
   const handleCubePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || !onOrbitDrag) return;
+    if (e.button !== 0) return;
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const faceAttr = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-face]')?.dataset.face as
+      | ViewCubeFace
+      | undefined;
     dragRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -47,25 +50,31 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
       lastX: e.clientX,
       lastY: e.clientY,
       moved: false,
+      pressedFace: faceAttr ?? null,
     };
   };
 
   const handleCubePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
-    if (!d.active || d.pointerId !== e.pointerId) return;
+    if (!d.active || d.pointerId !== e.pointerId || !onOrbitDrag) return;
     e.stopPropagation();
     const dx = e.clientX - d.lastX;
     const dy = e.clientY - d.lastY;
     if (!d.moved) {
       if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return;
       d.moved = true;
-      suppressFaceClickRef.current = true;
+      // Only capture pointer once drag threshold is exceeded so face clicks/double-clicks are never swallowed
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer already released
+      }
       setIsDragging(true);
       onOrbitDragStateChange?.(true);
     }
     d.lastX = e.clientX;
     d.lastY = e.clientY;
-    onOrbitDrag?.(dx, dy);
+    onOrbitDrag(dx, dy);
   };
 
   const finishCubeDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -76,15 +85,32 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     const wasMoved = d.moved;
+    const pressedFace = d.pressedFace;
     d.active = false;
     d.pointerId = -1;
     d.moved = false;
+    d.pressedFace = null;
+
     if (wasMoved) {
       setIsDragging(false);
       onOrbitDragStateChange?.(false);
-      window.setTimeout(() => {
-        suppressFaceClickRef.current = false;
-      }, 0);
+      return;
+    }
+
+    // Reliable tap / double-click alignment onto the targeted cube face
+    if (e.type === 'pointerup') {
+      const now = performance.now();
+      const recentTap = lastTapRef.current;
+      // If user rapidly double-clicks while the cube has already started rotating toward click #1's face,
+      // lock onto that same intended face so click #2 never snaps to an adjacent face by accident.
+      const targetFace =
+        recentTap && now - recentTap.time < 420
+          ? recentTap.face
+          : pressedFace;
+      if (targetFace) {
+        lastTapRef.current = { face: targetFace, time: now };
+        onSnapView(targetFace);
+      }
     }
   };
 
@@ -144,6 +170,7 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
       {/* Container with 4 clickable directional quadrants around the draggable 3D cube */}
       <div className="relative w-24 h-24 flex items-center justify-center">
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onSnapView('top');
@@ -155,17 +182,19 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
         </button>
 
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onSnapView('bottom');
           }}
-          title="Bottom View (-Y)"
+          title="Down View (-Y)"
           className="absolute bottom-0 left-6 right-6 h-5 flex items-end justify-center pb-0.5 text-[9px] font-mono text-[#4ade80]/50 hover:text-[#86efac] transition-colors z-20 cursor-pointer"
         >
           ▼
         </button>
 
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onRotateCamera(-90);
@@ -177,6 +206,7 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
         </button>
 
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             onRotateCamera(90);
@@ -187,13 +217,13 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
           ▶
         </button>
 
-        {/* Interactive Orbit Halo + 3D Cube (Drag to orbit scene freely · Click face to snap) */}
+        {/* Interactive Orbit Halo + 3D Cube (Drag to orbit freely · Click or 2× click face to align) */}
         <div
           onPointerDown={handleCubePointerDown}
           onPointerMove={handleCubePointerMove}
           onPointerUp={finishCubeDrag}
           onPointerCancel={finishCubeDrag}
-          title="Drag to orbit 3D scene · Click face to snap view"
+          title="Drag to orbit · Click or 2× click face to align exact view"
           className={`w-16 h-16 flex items-center justify-center pointer-events-auto rounded-full border transition-colors touch-none ${
             isDragging
               ? 'cursor-grabbing border-[#4da3ff]/75 bg-[#121926]/55'
@@ -213,14 +243,17 @@ export const ViewCube = forwardRef<HTMLDivElement, ViewCubeProps>(({
               <button
                 key={f.id}
                 type="button"
+                data-face={f.id}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (suppressFaceClickRef.current) return;
-                  onSnapView(f.id);
+                  // Pointer clicks are handled in finishCubeDrag; keep keyboard activation working (detail === 0)
+                  if (e.detail === 0) {
+                    onSnapView(f.id);
+                  }
                 }}
-                title={`${f.name} View — Click to snap · Drag to orbit`}
+                title={`${f.name} — Click or 2× click to align · Drag to orbit`}
                 className={`absolute w-12 h-12 border flex items-center justify-center font-mono font-semibold text-xs transition-colors select-none ${
-                  isDragging ? 'cursor-grabbing' : 'cursor-grab'
+                  isDragging ? 'cursor-grabbing' : 'cursor-pointer'
                 } ${f.axisClasses}`}
                 style={{
                   transform: f.transform,
