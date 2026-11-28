@@ -31,6 +31,7 @@ import {
 import { sounds } from '../utils/audio';
 import { KEYFRAME_EASING_OPTIONS } from '../utils/easing';
 import { sortCameraWaypoints } from '../utils/cameraPath';
+import type { GltfStageSettings, LoadedGltfStageAsset } from '../utils/gltfStageLoader';
 
 interface FooterDockProps {
   persona: WorkspacePersona;
@@ -73,6 +74,11 @@ interface FooterDockProps {
   selectedCameraWaypointId?: string | null;
   onSelectCameraWaypoint?: (id: string | null) => void;
   director?: DirectorProject;
+  nativeGltfAsset?: LoadedGltfStageAsset | null;
+  nativeGltfSettings?: GltfStageSettings;
+  onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
+  gltfAnimTime?: number;
+  onScrubGltfTime?: (time: number) => void;
 }
 
 const formatTick = (sec: number): string => {
@@ -121,12 +127,19 @@ export const FooterDock: React.FC<FooterDockProps> = memo(({
   selectedCameraWaypointId = null,
   onSelectCameraWaypoint,
   director,
+  nativeGltfAsset = null,
+  nativeGltfSettings,
+  onUpdateNativeGltfSettings,
+  gltfAnimTime = 0,
+  onScrubGltfTime,
 }) => {
   const dockBodyRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const camTrackRef = useRef<HTMLDivElement>(null);
+  const gltfTrackRef = useRef<HTMLDivElement>(null);
   const isScrubbingRef = useRef(false);
   const isCamScrubbingRef = useRef(false);
+  const isGltfScrubbingRef = useRef(false);
   const draggingKfRef = useRef<{ time: number; startX: number; moved: boolean } | null>(null);
   const [draggingKfTime, setDraggingKfTime] = useState<number | null>(null);
   const prevCollapsedRef = useRef(isCollapsed);
@@ -287,7 +300,180 @@ export const FooterDock: React.FC<FooterDockProps> = memo(({
           }`}
         >
             {/* ANIMATE TIMELINE */}
-            {persona === 'animate' && (
+            {persona === 'animate' && nativeGltfAsset && !nativeGltfSettings?.showWithVoxels && nativeGltfSettings && onUpdateNativeGltfSettings ? (() => {
+              const metas = nativeGltfAsset.animationMetas;
+              const activeMeta =
+                metas.find((m) => m.index === nativeGltfSettings.activeClipIndex) || null;
+              const gltfDur = activeMeta ? Math.max(0.01, activeMeta.duration) : 0;
+              const isGltfPlayingNow = Boolean(
+                nativeGltfSettings.animPlaying && activeMeta
+              );
+              const gltfPct =
+                gltfDur > 0 ? Math.min(100, Math.max(0, (gltfAnimTime / gltfDur) * 100)) : 0;
+              const scrubGltfClientX = (clientX: number) => {
+                if (!gltfTrackRef.current || gltfDur <= 0 || !onScrubGltfTime) return;
+                const rect = gltfTrackRef.current.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+                onScrubGltfTime(Math.round(ratio * gltfDur * 100) / 100);
+              };
+
+              if (metas.length === 0) {
+                return (
+                  <div className="flex items-center justify-between gap-3 py-1 px-1 text-[11px]">
+                    <div className="flex items-center space-x-2 min-w-0">
+                      <Film className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      <span className="text-zinc-200 font-medium truncate">{nativeGltfAsset.name}</span>
+                      <span className="text-zinc-500">— No embedded glTF animations</span>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="flex flex-col space-y-2 w-full">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-1.5 shrink-0">
+                      <button
+                        onClick={() => {
+                          const willPlay = !isGltfPlayingNow;
+                          onUpdateNativeGltfSettings({
+                            animPlaying: willPlay,
+                            ...(willPlay && nativeGltfSettings.activeClipIndex < 0
+                              ? { activeClipIndex: metas[0].index }
+                              : {}),
+                          });
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center justify-center space-x-1.5 w-[78px] h-7 px-2 font-medium transition border ${
+                          isGltfPlayingNow
+                            ? 'border-red-500/70 bg-red-950/60 text-red-300 hover:bg-red-900/60'
+                            : 'border-emerald-600/70 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/60'
+                        }`}
+                      >
+                        {isGltfPlayingNow ? (
+                          <Pause className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Play className="w-3 h-3 fill-current" />
+                        )}
+                        <span>{isGltfPlayingNow ? 'Pause' : 'Play'}</span>
+                      </button>
+
+                      <button
+                        onClick={() => {
+                          onUpdateNativeGltfSettings({ animPlaying: false });
+                          onScrubGltfTime?.(0);
+                          sounds.playClick();
+                        }}
+                        className="w-7 h-7 flex items-center justify-center bg-[#121418] border border-[#2a2e36] text-zinc-400 hover:text-white"
+                        title="Stop (0.00s)"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center space-x-2 shrink-0 min-w-0">
+                      <div className="flex items-center bg-[#121418] border border-[#2a2e36] h-7 pl-2 pr-1 min-w-0">
+                        <Film className="w-3 h-3 text-[#4da3ff] mr-1.5 shrink-0" />
+                        <select
+                          value={nativeGltfSettings.activeClipIndex}
+                          onChange={(e) => {
+                            const nextIdx = parseInt(e.target.value, 10);
+                            onUpdateNativeGltfSettings({
+                              activeClipIndex: nextIdx,
+                              animPlaying: nextIdx >= 0,
+                            });
+                            sounds.playClick();
+                          }}
+                          className="bg-[#121418] text-[11px] text-zinc-200 font-medium outline-none cursor-pointer max-w-[180px] pr-1"
+                          title="Embedded glTF Animation Clip"
+                        >
+                          <option value={-1} className="bg-[#181a1f] text-zinc-400">
+                            Bind Pose (Static)
+                          </option>
+                          {metas.map((clip) => (
+                            <option
+                              key={clip.index}
+                              value={clip.index}
+                              className="bg-[#181a1f] text-zinc-200"
+                            >
+                              {clip.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-center bg-[#121418] border border-[#2a2e36] h-7 text-[10px] font-mono">
+                        {[0.5, 1, 1.5, 2].map((spd) => (
+                          <button
+                            key={spd}
+                            type="button"
+                            onClick={() => {
+                              onUpdateNativeGltfSettings({ animSpeed: spd });
+                              sounds.playTick();
+                            }}
+                            className={`px-1.5 h-full transition ${
+                              Math.abs((nativeGltfSettings.animSpeed ?? 1) - spd) < 0.05
+                                ? 'bg-[#253244] text-[#4da3ff] font-semibold'
+                                : 'text-zinc-500 hover:text-zinc-200'
+                            }`}
+                            title={`Playback speed ${spd}×`}
+                          >
+                            {spd}×
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="bg-[#121418] min-w-[96px] px-2 py-1 border border-[#2a2e36] font-mono tabular-nums text-[11px] text-[#4da3ff] font-semibold text-center whitespace-nowrap">
+                        {gltfAnimTime.toFixed(2)}s / {gltfDur.toFixed(2)}s
+                      </div>
+                    </div>
+                  </div>
+
+                  {activeMeta && (
+                    <div className="relative pt-1 pb-0.5">
+                      <div className="flex justify-between text-[9px] text-zinc-500 font-mono tabular-nums mb-1">
+                        {[0, 0.25, 0.5, 0.75, 1].map((pct) => (
+                          <span key={pct}>{formatTick(gltfDur * pct)}</span>
+                        ))}
+                      </div>
+                      <div
+                        ref={gltfTrackRef}
+                        className="relative h-5 bg-[#121418] border border-[#2a2e36] cursor-pointer flex items-center touch-none"
+                        onPointerDown={(e) => {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          isGltfScrubbingRef.current = true;
+                          scrubGltfClientX(e.clientX);
+                        }}
+                        onPointerMove={(e) => {
+                          if (!isGltfScrubbingRef.current) return;
+                          scrubGltfClientX(e.clientX);
+                        }}
+                        onPointerUp={(e) => {
+                          if (isGltfScrubbingRef.current) {
+                            isGltfScrubbingRef.current = false;
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                          }
+                        }}
+                        onPointerCancel={() => {
+                          isGltfScrubbingRef.current = false;
+                        }}
+                      >
+                        <div
+                          className="absolute left-0 top-0 bottom-0 bg-[#4da3ff]/20 pointer-events-none"
+                          style={{ width: `${gltfPct}%` }}
+                        />
+                        <div
+                          className="absolute top-0 bottom-0 w-[2px] bg-white -translate-x-1/2 pointer-events-none z-20"
+                          style={{ left: `${gltfPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })() : persona === 'animate' && (
               <div className="flex flex-col space-y-2 w-full">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center space-x-1.5 shrink-0">

@@ -307,7 +307,7 @@ void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
   float hitU = 0.0;
   float hitV = 0.0;
 
-  for (int iter = 0; iter < 512; iter++) {
+  for (int iter = 0; iter < 1024; iter++) {
     if (nodeIdx < 0) break;
     vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
     vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
@@ -342,7 +342,7 @@ void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
         float tHit = f * dot(p2.xyz, q);
         if (tHit <= 0.0004 || tHit >= bestLocalT) continue;
 
-        int mIdx = int(p0.w + 0.5);
+        int mIdx = max(0, int(p0.w + 0.5));
         if (skipDielectric) {
           vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
           vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
@@ -409,7 +409,7 @@ vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 
 
   int nodeIdx = 0;
 
-  for (int iter = 0; iter < 384; iter++) {
+  for (int iter = 0; iter < 768; iter++) {
     if (nodeIdx < 0) break;
     vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
     vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
@@ -444,7 +444,7 @@ vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 
         float tHit = f * dot(p2.xyz, q);
         if (tHit <= 0.0005 || tHit >= maxLocalT) continue;
 
-        int mIdx = int(p0.w + 0.5);
+        int mIdx = max(0, int(p0.w + 0.5));
         vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
         vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
         vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, mIdx), 0);
@@ -1036,11 +1036,12 @@ float hgPhase(float cosTheta, float g) {
 vec3 evalAtmosphericSky(vec3 dir, bool isPrimary) {
   vec3 d = safeNormalize(dir, vec3(0.0, 1.0, 0.0));
   float sunY = uSkySunDir.y;
-  float dayF = smoothstep(-0.08, 0.22, sunY);
-  float sunsetF = smoothstep(-0.14, 0.04, sunY) * (1.0 - smoothstep(0.08, 0.36, sunY));
-  float nightF = 1.0 - smoothstep(-0.16, 0.07, sunY);
+  float dayF = smoothstep(-0.06, 0.22, sunY);
+  float sunsetF = smoothstep(-0.08, 0.04, sunY) * (1.0 - smoothstep(0.09, 0.36, sunY));
+  float duskF = smoothstep(-0.32, -0.13, sunY) * (1.0 - smoothstep(-0.09, 0.04, sunY));
+  float nightF = 1.0 - smoothstep(-0.30, -0.04, sunY);
 
-  // Sky zenith / horizon / ground physical gradient
+  // Sky zenith / horizon / ground physical gradient (distinct Day / Golden / Dusk / Night)
   vec3 dayZenith = vec3(0.09, 0.26, 0.68);
   vec3 dayHorizon = vec3(0.62, 0.79, 0.96);
   vec3 dayGround = vec3(0.14, 0.18, 0.24);
@@ -1049,25 +1050,35 @@ vec3 evalAtmosphericSky(vec3 dir, bool isPrimary) {
   vec3 setHorizon = vec3(1.18, 0.42, 0.16);
   vec3 setGround = vec3(0.11, 0.08, 0.09);
 
-  vec3 nightZenith = vec3(0.006, 0.011, 0.032);
-  vec3 nightHorizon = vec3(0.025, 0.042, 0.092);
-  vec3 nightGround = vec3(0.008, 0.010, 0.018);
+  vec3 duskZenith = vec3(0.028, 0.036, 0.135);
+  vec3 duskHorizon = vec3(0.58, 0.18, 0.34);
+  vec3 duskGround = vec3(0.055, 0.032, 0.070);
 
-  vec3 zenith = mix(mix(dayZenith, setZenith, sunsetF), nightZenith, nightF);
-  vec3 horizon = mix(mix(dayHorizon, setHorizon, sunsetF), nightHorizon, nightF);
-  vec3 ground = mix(mix(dayGround, setGround, sunsetF), nightGround, nightF);
+  vec3 nightZenith = vec3(0.004, 0.008, 0.024);
+  vec3 nightHorizon = vec3(0.018, 0.032, 0.072);
+  vec3 nightGround = vec3(0.006, 0.008, 0.014);
+
+  vec3 zenith = mix(mix(mix(dayZenith, setZenith, sunsetF), nightZenith, nightF), duskZenith, duskF);
+  vec3 horizon = mix(mix(mix(dayHorizon, setHorizon, sunsetF), nightHorizon, nightF), duskHorizon, duskF);
+  vec3 ground = mix(mix(mix(dayGround, setGround, sunsetF), nightGround, nightF), duskGround, duskF);
 
   float up = max(0.0, d.y);
   vec3 skyCol = d.y >= 0.0
     ? mix(horizon, zenith, pow(up, 0.56))
     : mix(horizon * 0.52, ground, pow(clamp(-d.y, 0.0, 1.0), 0.55));
 
-  // Mie forward horizon glow near sun
+  // Mie forward horizon glow near sun (plus twilight rose-magenta afterglow at Dusk)
   float sunCos = max(0.0, dot(d, uSkySunDir));
-  float sunVis = smoothstep(-0.10, 0.06, sunY);
+  float sunVis = smoothstep(-0.08, 0.06, sunY);
   vec3 sunGlowCol = mix(vec3(1.0, 0.94, 0.82), vec3(1.25, 0.48, 0.18), sunsetF);
   float horizonBand = exp(-abs(d.y) * 5.2);
   skyCol += sunGlowCol * (pow(sunCos, 6.0) * 0.42 + pow(sunCos, 36.0) * 0.85) * (0.55 + horizonBand * 0.75) * sunVis;
+  if (duskF > 0.01) {
+    vec2 sunHoriz = safeNormalize(vec3(uSkySunDir.x, 0.0, uSkySunDir.z), vec3(1.0, 0.0, 0.0)).xz;
+    vec2 dirHoriz = safeNormalize(vec3(d.x, 0.0, d.z), vec3(1.0, 0.0, 0.0)).xz;
+    float azGlow = pow(max(0.0, dot(dirHoriz, sunHoriz)), 3.0);
+    skyCol += vec3(0.68, 0.22, 0.42) * duskF * horizonBand * (0.28 + 0.72 * azGlow);
+  }
 
   // Crisp Sun Disc
   if (sunVis > 0.01 && d.y > -0.02) {
@@ -1118,12 +1129,14 @@ vec3 evalAtmosphericSky(vec3 dir, bool isPrimary) {
       vec3 dayShade = vec3(0.46, 0.56, 0.72);
       vec3 setLit = vec3(1.38, 0.64, 0.30);
       vec3 setShade = vec3(0.26, 0.19, 0.32);
+      vec3 duskLit = vec3(0.76, 0.34, 0.52);
+      vec3 duskShade = vec3(0.11, 0.09, 0.22);
       vec3 nightLit = vec3(0.14, 0.19, 0.30);
       vec3 nightShade = vec3(0.022, 0.032, 0.060);
 
-      vec3 cLit = mix(mix(dayLit, setLit, sunsetF), nightLit, nightF);
-      vec3 cShade = mix(mix(dayShade, setShade, sunsetF), nightShade, nightF);
-      vec3 cloudColor = mix(cShade, cLit, lightTrans) + cLit * silverLining * (0.35 + 0.65 * dayF + 0.85 * sunsetF);
+      vec3 cLit = mix(mix(mix(dayLit, setLit, sunsetF), nightLit, nightF), duskLit, duskF);
+      vec3 cShade = mix(mix(mix(dayShade, setShade, sunsetF), nightShade, nightF), duskShade, duskF);
+      vec3 cloudColor = mix(cShade, cLit, lightTrans) + cLit * silverLining * (0.35 + 0.65 * dayF + 0.85 * sunsetF + 0.45 * duskF);
 
       float horizonFade = smoothstep(0.018, 0.23, d.y);
       float alpha = clamp(cloudMask * uCloudDensity * 0.92 * horizonFade, 0.0, 0.94);

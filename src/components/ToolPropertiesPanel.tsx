@@ -398,6 +398,8 @@ interface ToolPropertiesPanelProps {
   // Interactive Renderer Focus / Tilt-Shift ("X" Target)
   isPickingFocus?: boolean;
   onTogglePickFocus?: (active: boolean) => void;
+  isPickingColor?: boolean;
+  onTogglePickColor?: (active: boolean) => void;
   // PRES-2: Native glTF Showcase Stage
   nativeGltfAsset?: LoadedGltfStageAsset | null;
   nativeGltfSettings?: GltfStageSettings;
@@ -530,6 +532,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   onChangeParticleEmitters,
   isPickingFocus = false,
   onTogglePickFocus,
+  isPickingColor = false,
+  onTogglePickColor,
   nativeGltfAsset = null,
   nativeGltfSettings = DEFAULT_GLTF_STAGE_SETTINGS,
   onLoadNativeGltfFiles,
@@ -2698,6 +2702,23 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         </button>
                       )}
                       <button
+                        type="button"
+                        onClick={() => {
+                          onTogglePickColor?.(!isPickingColor);
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center space-x-1 px-1.5 py-0.5 border text-[10px] font-medium transition cursor-pointer ${
+                          isPickingColor
+                            ? 'bg-[#253244] border-[#4da3ff] text-[#7cc0ff] shadow-[0_0_8px_rgba(77,163,255,0.28)]'
+                            : 'bg-[#121418] hover:bg-[#1f2229] border-[#2a2e36] hover:border-[#3c424e] text-zinc-300 hover:text-white'
+                        }`}
+                        title={isPickingColor ? 'Cancel model color pipette (Esc)' : 'Pick color directly from 3D model'}
+                      >
+                        <Pipette className="w-3 h-3" />
+                        <span>{isPickingColor ? 'Pick…' : 'Pick'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={handleAddSceneColor}
                         disabled={visiblePaletteSlots.length >= 255}
                         className="flex items-center space-x-0.5 px-1.5 py-0.5 bg-[#253244] hover:bg-[#2d3d52] border border-[#3b5272] text-[10px] text-white font-medium transition disabled:opacity-40"
@@ -2729,6 +2750,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                             type="button"
                             onClick={() => {
                               pendingColorSlotRef.current = null;
+                              if (isPickingColor) onTogglePickColor?.(false);
                               if (isDitherMode) {
                                 toggleNoiseSwatch(slotIdx);
                               } else {
@@ -2822,6 +2844,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
             {persona === 'animate' && (() => {
               const currentClip = clips.find(c => c.id === activeClipId) || clips[0];
+              const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
               const commitRename = () => {
                 if (editingClipId && editingClipName.trim()) {
                   onRenameClip(editingClipId, editingClipName.trim());
@@ -2831,7 +2854,142 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
               return (
                 <div className="space-y-3.5">
-                  {/* Animation Clips Manager */}
+                  {/* Native glTF Embedded Animations Manager */}
+                  {nativeGltfAsset && onUpdateNativeGltfSettings && (
+                    <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold flex items-center space-x-1 min-w-0">
+                          <FileBox className="w-3 h-3 text-[#4da3ff] shrink-0" />
+                          <span className="truncate">glTF Animations</span>
+                        </span>
+                        <span className="font-mono text-[9px] text-emerald-400 shrink-0">
+                          {nativeGltfAsset.animationMetas.length}{' '}
+                          {nativeGltfAsset.animationMetas.length === 1 ? 'clip' : 'clips'}
+                        </span>
+                      </div>
+
+                      <div className="text-[10px] text-zinc-400 truncate bg-[#121418] border border-[#2a2e36] px-2 py-1">
+                        {nativeGltfAsset.name}
+                      </div>
+
+                      {nativeGltfAsset.animationMetas.length === 0 ? (
+                        <div className="px-2 py-2 bg-[#121418] border border-[#2a2e36] text-[10px] text-zinc-400">
+                          No embedded animations in this glTF model.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUpdateNativeGltfSettings({
+                                  activeClipIndex: -1,
+                                  animPlaying: false,
+                                });
+                                sounds.playClick();
+                              }}
+                              className={`w-full flex items-center justify-between px-2 py-1.5 border text-[11px] text-left transition ${
+                                nativeGltfSettings.activeClipIndex < 0
+                                  ? 'bg-[#253244] border-[#4da3ff] text-white'
+                                  : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:border-[#3c424e] hover:text-zinc-100'
+                              }`}
+                            >
+                              <span className="truncate font-medium">Bind Pose (Static)</span>
+                              <span className="text-[9px] font-mono text-zinc-500 shrink-0">0s</span>
+                            </button>
+                            {nativeGltfAsset.animationMetas.map((clip) => {
+                              const isSelected = nativeGltfSettings.activeClipIndex === clip.index;
+                              return (
+                                <button
+                                  key={clip.index}
+                                  type="button"
+                                  onClick={() => {
+                                    onUpdateNativeGltfSettings({
+                                      activeClipIndex: clip.index,
+                                      animPlaying: true,
+                                    });
+                                    sounds.playClick();
+                                  }}
+                                  className={`w-full flex items-center justify-between px-2 py-1.5 border text-[11px] text-left transition ${
+                                    isSelected
+                                      ? 'bg-[#253244] border-[#4da3ff] text-white'
+                                      : 'bg-[#121418] border-[#2a2e36] text-zinc-300 hover:border-[#3c424e] hover:text-zinc-100'
+                                  }`}
+                                >
+                                  <span className="truncate font-medium pr-2">{clip.name}</span>
+                                  <span className="text-[9px] font-mono text-zinc-400 shrink-0">
+                                    {clip.duration.toFixed(2)}s
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const willPlay = !(
+                                  nativeGltfSettings.animPlaying &&
+                                  nativeGltfSettings.activeClipIndex >= 0
+                                );
+                                onUpdateNativeGltfSettings({
+                                  animPlaying: willPlay,
+                                  ...(willPlay && nativeGltfSettings.activeClipIndex < 0
+                                    ? { activeClipIndex: nativeGltfAsset.animationMetas[0].index }
+                                    : {}),
+                                });
+                                sounds.playClick();
+                              }}
+                              className={`flex-1 flex items-center justify-center space-x-1.5 py-1.5 border text-[11px] font-medium transition ${
+                                nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0
+                                  ? 'border-red-500/70 bg-red-950/60 text-red-200 hover:bg-red-900/60'
+                                  : 'border-emerald-600/70 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/60'
+                              }`}
+                            >
+                              {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? (
+                                <>
+                                  <Pause className="w-3 h-3 fill-current" />
+                                  <span>Pause</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3 h-3 fill-current" />
+                                  <span>Play Clip</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-zinc-400">Playback Speed</span>
+                              <span className="font-mono text-zinc-200">
+                                {(nativeGltfSettings.animSpeed ?? 1).toFixed(2)}×
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.25}
+                              max={2.5}
+                              step={0.05}
+                              value={nativeGltfSettings.animSpeed ?? 1}
+                              onChange={(e) =>
+                                onUpdateNativeGltfSettings({
+                                  animSpeed: parseFloat(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Voxel Rig Animation Clips Manager (hidden when a solo glTF model is loaded) */}
+                  {!isSoloGltf && (
+                  <>
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
@@ -3241,6 +3399,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </>
                     );
                   })()}
+                  </>
+                  )}
 
                   {/* CAM-1 & CAM-2: Collapsible Camera Path Studio inside Animate Mode */}
                   {cameraPath &&
@@ -3381,7 +3541,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                             {nativeGltfAsset.triangleCount.toLocaleString()} tris
                           </span>
                         ) : (
-                          <span className="font-mono text-[9px] text-zinc-500">Unvoxelized PBR</span>
+                          <span className="font-mono text-[9px] text-zinc-500">PBR + GI Trace</span>
                         )}
                       </div>
 
@@ -3999,7 +4159,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       <div className="space-y-2 bg-[#121418] p-2 border border-[#2a2e36]">
                         <div className="grid grid-cols-5 gap-1">
                           {TIME_OF_DAY_PRESETS.map((p) => {
-                            const active = Math.abs((renderSettings.skyTimeOfDay ?? 15.5) - p.hours) < 0.7;
+                            const active = Math.abs((renderSettings.skyTimeOfDay ?? 15.5) - p.hours) < 0.48;
                             return (
                               <button
                                 key={p.id}
@@ -4760,8 +4920,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         {/* ================= TAB 2: MATTER (Single Scene Palette + Physical Materials) ================= */}
         {activeTab === 'matter' && (
           <div className="space-y-3">
-            {/* Active Swatch + Color Picker */}
-            <div className="flex items-center space-x-2.5 bg-[#121418] p-2 border border-[#2a2e36]">
+            {/* Active Swatch + Color Picker + Model Pipette */}
+            <div className="flex items-center space-x-2 bg-[#121418] p-2 border border-[#2a2e36]">
               <label className="relative w-8 h-8 border border-white/25 shrink-0 cursor-pointer overflow-hidden" title="Click to change color">
                 <div className="w-full h-full" style={{ backgroundColor: activeColor.hex }} />
                 <input
@@ -4777,17 +4937,33 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 />
               </label>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold text-zinc-100">{activeColor.hex.toUpperCase()}</span>
-                  <span className="font-mono text-[10px] text-zinc-500">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-mono text-xs font-semibold text-zinc-100 truncate">{activeColor.hex.toUpperCase()}</span>
+                  <span className="font-mono text-[10px] text-zinc-500 shrink-0">
                     {activeColorVoxelCount > 0 ? `${activeColorVoxelCount.toLocaleString()} vx` : 'Unused'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                  <span className="capitalize">{activeMaterialType}</span>
-                  <span className="text-[9px] text-zinc-500">Click swatch to edit</span>
+                  <span className="capitalize truncate">{activeMaterialType}</span>
+                  <span className="text-[9px] text-zinc-500 shrink-0">#{activeColorIndex}</span>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePickColor?.(!isPickingColor);
+                  sounds.playClick();
+                }}
+                className={`h-8 px-2 flex items-center space-x-1 border text-[10px] font-medium shrink-0 transition cursor-pointer ${
+                  isPickingColor
+                    ? 'bg-[#253244] border-[#4da3ff] text-[#7cc0ff] shadow-[0_0_8px_rgba(77,163,255,0.28)]'
+                    : 'bg-[#181a1f] hover:bg-[#222630] border-[#2a2e36] hover:border-[#3c424e] text-zinc-300 hover:text-white'
+                }`}
+                title={isPickingColor ? 'Cancel color pipette (Esc)' : 'Pick color directly from 3D model'}
+              >
+                <Pipette className="w-3.5 h-3.5" />
+                <span>{isPickingColor ? 'Pick…' : 'Pick'}</span>
+              </button>
             </div>
 
             {/* Single Clean Scene Palette (Model Colors + Add Color) */}
@@ -4832,6 +5008,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         type="button"
                         onClick={() => {
                           pendingColorSlotRef.current = null;
+                          if (isPickingColor) onTogglePickColor?.(false);
                           onSelectColor(slotIdx);
                           sounds.playClick();
                         }}

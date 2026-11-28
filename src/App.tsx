@@ -252,6 +252,8 @@ export default function App() {
   const [nativeGltfSettings, setNativeGltfSettings] = useState<GltfStageSettings>({
     ...DEFAULT_GLTF_STAGE_SETTINGS,
   });
+  const [gltfAnimTime, setGltfAnimTime] = useState<number>(0);
+  const gltfScrubRef = useRef<((time: number) => void) | null>(null);
   const nativeGltfAssetRef = useRef<LoadedGltfStageAsset | null>(null);
   nativeGltfAssetRef.current = nativeGltfAsset;
 
@@ -489,6 +491,7 @@ export default function App() {
     () => initialData.particleEmitters || []
   );
   const [isPickingFocus, setIsPickingFocus] = useState<boolean>(false);
+  const [isPickingColor, setIsPickingColor] = useState<boolean>(false);
 
   const [ptStatus, setPtStatus] = useState<{ samples: number; targetSamples: number; converged: boolean }>({
     samples: 0,
@@ -3652,6 +3655,12 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape' && !isPlayMode) {
+        if (isPickingColor) {
+          e.preventDefault();
+          setIsPickingColor(false);
+          sounds.playClick();
+          return;
+        }
         if (isCameraPreview) {
           e.preventDefault();
           setIsCameraPreview(false);
@@ -3695,7 +3704,7 @@ export default function App() {
       window.removeEventListener('keydown', handleUndoRedoKeyDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showLanding, isShowcaseMode, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
+  }, [showLanding, isShowcaseMode, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, isPickingColor, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
 
   // PRES-1: Showcase & Camera Bookmark Handlers
   const handleEnterShowcase = useCallback(() => {
@@ -3779,6 +3788,33 @@ export default function App() {
     };
   }, []);
 
+  const handleUpdateRenderSettings = useCallback((updates: Partial<RenderSettings>) => {
+    setRenderSettings((prev) => {
+      const next = { ...prev, ...updates };
+      if (updates.aspectRatio !== undefined) {
+        if (updates.aspectRatio === '1:1') {
+          setCameraExportConfig((cfg) => ({ ...cfg, resolution: '1:1' }));
+        } else if (updates.aspectRatio === '9:16') {
+          setCameraExportConfig((cfg) => ({ ...cfg, resolution: '9:16' }));
+        } else if (updates.aspectRatio === '16:9') {
+          const targetRes = next.resolutionPreset === '720p' ? '720p' : '1080p';
+          setCameraExportConfig((cfg) => ({ ...cfg, resolution: targetRes }));
+        }
+      } else if (updates.resolutionPreset !== undefined && (next.aspectRatio === '16:9' || next.aspectRatio === 'free')) {
+        const targetRes = updates.resolutionPreset === '720p' ? '720p' : '1080p';
+        setCameraExportConfig((cfg) =>
+          cfg.resolution === '720p' || cfg.resolution === '1080p'
+            ? { ...cfg, resolution: targetRes }
+            : cfg
+        );
+      }
+      return next;
+    });
+    if (updates.renderEngine === 'pathtracer' && nativeGltfAssetRef.current) {
+      setNativeGltfSettings((prev) => (prev.animPlaying ? { ...prev, animPlaying: false } : prev));
+    }
+  }, []);
+
   const handleLoadNativeGltfStage = useCallback(
     (asset: LoadedGltfStageAsset, enterShowcase: boolean = false) => {
       const prev = nativeGltfAssetRef.current;
@@ -3786,13 +3822,16 @@ export default function App() {
         prev.dispose();
       }
       setNativeGltfAsset(asset);
+      setGltfAnimTime(0);
       setNativeGltfSettings({
         ...DEFAULT_GLTF_STAGE_SETTINGS,
         activeClipIndex: asset.animations.length > 0 ? 0 : -1,
         animPlaying: asset.animations.length > 0,
       });
       setIsPlayMode(false);
-      setRenderSettings((r) => ({ ...r, renderEngine: 'pbr' }));
+      if (asset.animations.length > 0) {
+        setRenderSettings((r) => ({ ...r, renderEngine: 'pbr' }));
+      }
       if (enterShowcase) {
         preShowcasePersonaRef.current = persona;
         setPersona('render');
@@ -3834,12 +3873,22 @@ export default function App() {
 
   const handleUpdateNativeGltfSettings = useCallback((patch: Partial<GltfStageSettings>) => {
     setNativeGltfSettings((prev) => ({ ...prev, ...patch }));
+    if (patch.activeClipIndex !== undefined) {
+      setGltfAnimTime(0);
+    }
+  }, []);
+
+  const handleScrubGltfTime = useCallback((time: number) => {
+    setNativeGltfSettings((prev) => (prev.animPlaying ? { ...prev, animPlaying: false } : prev));
+    setGltfAnimTime(time);
+    gltfScrubRef.current?.(time);
   }, []);
 
   const handleClearNativeGltfStage = useCallback(() => {
     const prev = nativeGltfAssetRef.current;
     if (prev) prev.dispose();
     setNativeGltfAsset(null);
+    setGltfAnimTime(0);
     setNativeGltfSettings({ ...DEFAULT_GLTF_STAGE_SETTINGS });
   }, []);
 
@@ -4338,11 +4387,11 @@ export default function App() {
             mirrorY={mirrorY}
             mirrorZ={mirrorZ}
             renderSettings={effectiveRenderSettings}
-            onUpdateRenderSettings={(updates) =>
-              setRenderSettings(prev => ({ ...prev, ...updates }))
-            }
+            onUpdateRenderSettings={handleUpdateRenderSettings}
             isPickingFocus={isPickingFocus}
             onTogglePickFocus={setIsPickingFocus}
+            isPickingColor={isPickingColor}
+            onTogglePickColor={setIsPickingColor}
             currentTime={currentTime}
             isPlaying={isPlaying}
             leftInsetPx={isPlayMode || isShowcaseMode ? 0 : leftInsetPx}
@@ -4355,6 +4404,9 @@ export default function App() {
             onShowcaseUserInteract={() => setShowcaseAutoOrbit(false)}
             nativeGltfAsset={nativeGltfAsset}
             nativeGltfSettings={nativeGltfSettings}
+            onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
+            onGltfAnimTimeChange={setGltfAnimTime}
+            gltfScrubRef={gltfScrubRef}
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onModifyNodeVoxels={handleModifyNodeVoxels}
             onFitPartBounds={handleFitPartBounds}
@@ -4468,6 +4520,11 @@ export default function App() {
               selectedCameraWaypointId={selectedCameraWaypointId}
               onSelectCameraWaypoint={(id) => handleSelectCameraWaypoint(id)}
               director={director}
+              nativeGltfAsset={nativeGltfAsset}
+              nativeGltfSettings={nativeGltfSettings}
+              onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
+              gltfAnimTime={gltfAnimTime}
+              onScrubGltfTime={handleScrubGltfTime}
             />
           )}
 
@@ -4475,9 +4532,7 @@ export default function App() {
             <ShowcaseOverlay
               projectName={activeNode?.name || 'VoxelBench Studio'}
               renderSettings={renderSettings}
-              onUpdateRenderSettings={(updates) =>
-                setRenderSettings((prev) => ({ ...prev, ...updates }))
-              }
+              onUpdateRenderSettings={handleUpdateRenderSettings}
               bookmarks={cameraBookmarks}
               activeBookmarkId={activeBookmarkId}
               onSelectBookmark={handleSelectBookmark}
@@ -4705,11 +4760,11 @@ export default function App() {
             onDeleteClip={handleDeleteClip}
             onUpdateClipSettings={handleUpdateClipSettings}
             renderSettings={renderSettings}
-            onUpdateRenderSettings={(updates) =>
-              setRenderSettings(prev => ({ ...prev, ...updates }))
-            }
+            onUpdateRenderSettings={handleUpdateRenderSettings}
             isPickingFocus={isPickingFocus}
             onTogglePickFocus={setIsPickingFocus}
+            isPickingColor={isPickingColor}
+            onTogglePickColor={setIsPickingColor}
             ptStatus={ptStatus}
             onResetPathTracer={() => setPtResetNonce(n => n + 1)}
             onCaptureSnapshot={handleCaptureSnapshot}

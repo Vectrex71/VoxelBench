@@ -65,7 +65,7 @@ export const TIME_OF_DAY_PRESETS: TimeOfDayPreset[] = [
   {
     id: 'dusk',
     label: 'Dusk',
-    hours: 19.35,
+    hours: 18.75,
     cloudCoverage: 0.38,
     cloudDensity: 0.58,
     swatch: 'linear-gradient(to bottom, #141938, #9c4a6b)',
@@ -136,8 +136,8 @@ export function getTimeOfDayPhaseLabel(hoursRaw: number): string {
   const h = ((hoursRaw % 24) + 24) % 24;
   if (h >= 5.2 && h < 7.5) return 'Dawn';
   if (h >= 7.5 && h < 16.4) return 'Day';
-  if (h >= 16.4 && h < 18.7) return 'Golden Hour';
-  if (h >= 18.7 && h < 20.4) return 'Twilight';
+  if (h >= 16.4 && h < 18.2) return 'Golden Hour';
+  if (h >= 18.2 && h < 20.4) return 'Dusk';
   return 'Night';
 }
 
@@ -187,11 +187,12 @@ export function evaluateAtmosphereState(rs: RenderSettings): AtmosphereSunMoonSt
   ).normalize();
 
   const sunY = trueSunDir.y;
-  const nightFactor = 1.0 - smoothstep(-0.14, 0.08, sunY);
-  const sunsetFactor = smoothstep(-0.12, 0.03, sunY) * (1.0 - smoothstep(0.08, 0.36, sunY));
-  const moonIntensity = smoothstep(-0.02, -0.22, sunY) * 0.85 + nightFactor * 0.2;
+  const nightFactor = 1.0 - smoothstep(-0.30, -0.04, sunY);
+  const sunsetFactor = smoothstep(-0.08, 0.04, sunY) * (1.0 - smoothstep(0.09, 0.36, sunY));
+  const duskFactor = smoothstep(-0.32, -0.13, sunY) * (1.0 - smoothstep(-0.09, 0.04, sunY));
+  const moonIntensity = smoothstep(-0.10, -0.34, sunY) * 0.85 + nightFactor * 0.15;
 
-  // Color ramp for PBR sky dome & fog synchronization
+  // Color ramp for PBR sky dome & fog synchronization (distinct Dawn / Day / Golden / Dusk / Night)
   const dayZenith = new THREE.Color('#1d4ed8');
   const dayHorizon = new THREE.Color('#9bc7f5');
   const dayGround = new THREE.Color('#3b4a5e');
@@ -200,15 +201,31 @@ export function evaluateAtmosphereState(rs: RenderSettings): AtmosphereSunMoonSt
   const sunsetHorizon = new THREE.Color('#f07d42');
   const sunsetGround = new THREE.Color('#2b2024');
 
-  const nightZenith = new THREE.Color('#070c1c');
-  const nightHorizon = new THREE.Color('#182747');
-  const nightGround = new THREE.Color('#090d16');
+  const duskZenith = new THREE.Color('#161b40');
+  const duskHorizon = new THREE.Color('#a44b72');
+  const duskGround = new THREE.Color('#1e1528');
 
-  const zenith = dayZenith.clone().lerp(sunsetZenith, sunsetFactor).lerp(nightZenith, nightFactor);
-  const horizon = dayHorizon.clone().lerp(sunsetHorizon, sunsetFactor).lerp(nightHorizon, nightFactor);
-  const ground = dayGround.clone().lerp(sunsetGround, sunsetFactor).lerp(nightGround, nightFactor);
+  const nightZenith = new THREE.Color('#050916');
+  const nightHorizon = new THREE.Color('#12203d');
+  const nightGround = new THREE.Color('#070a12');
 
-  // Active key light: smooth physical sun color by day/sunset, silver-blue moon at night
+  const zenith = dayZenith
+    .clone()
+    .lerp(sunsetZenith, sunsetFactor)
+    .lerp(nightZenith, nightFactor)
+    .lerp(duskZenith, duskFactor);
+  const horizon = dayHorizon
+    .clone()
+    .lerp(sunsetHorizon, sunsetFactor)
+    .lerp(nightHorizon, nightFactor)
+    .lerp(duskHorizon, duskFactor);
+  const ground = dayGround
+    .clone()
+    .lerp(sunsetGround, sunsetFactor)
+    .lerp(nightGround, nightFactor)
+    .lerp(duskGround, duskFactor);
+
+  // Active key light: smooth physical sun color by day/sunset, rose-violet twilight at dusk, silver-blue moon at night
   const activeLightDir = trueSunDir.clone();
   let activeLightColor = new THREE.Color(rs.keyLightColor || '#ffffff');
   let activeLightIntensityScale = 1.0;
@@ -216,15 +233,19 @@ export function evaluateAtmosphereState(rs: RenderSettings): AtmosphereSunMoonSt
   if (syncSun) {
     const noonSunCol = new THREE.Color('#fff9f0');
     const goldenSunCol = new THREE.Color('#ff9d52');
-    const moonCol = new THREE.Color('#9bc2ff');
+    const duskCol = new THREE.Color('#cf84b0');
+    const moonCol = new THREE.Color('#8fbaff');
 
     if (sunY < -0.02) {
-      // Night: cast crisp silver moonlight from moonDir!
+      // Blend from rose-lavender twilight rim light at Dusk into crisp silver-blue moonlight at Night
       activeLightDir.copy(moonDir);
-      activeLightColor = moonCol;
-      activeLightIntensityScale = 0.42;
+      activeLightColor = moonCol.clone().lerp(duskCol, duskFactor);
+      activeLightIntensityScale = 0.38 + duskFactor * 0.22;
     } else {
-      activeLightColor = noonSunCol.clone().lerp(goldenSunCol, Math.min(1, sunsetFactor * 1.15));
+      activeLightColor = noonSunCol
+        .clone()
+        .lerp(goldenSunCol, Math.min(1, sunsetFactor * 1.15))
+        .lerp(duskCol, duskFactor * 0.6);
       // Blend toward warm low-sun dip near horizon
       const horizonDim = smoothstep(-0.02, 0.16, sunY);
       activeLightIntensityScale = 0.48 + horizonDim * 0.62;

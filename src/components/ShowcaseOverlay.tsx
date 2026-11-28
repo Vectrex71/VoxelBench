@@ -238,43 +238,36 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
             {nativeGltfAsset ? nativeGltfAsset.name : projectName}
           </span>
           <span className="w-px h-3.5 bg-[#2a2f3a]" />
-          {nativeGltfAsset ? (
-            <div className="flex items-center space-x-1.5 px-2 py-0.5 bg-[#0f1116] border border-[#262b35] text-[10px] font-medium text-emerald-300">
+          <div className="flex items-center bg-[#0f1116] border border-[#262b35]">
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateRenderSettings({ renderEngine: 'pathtracer' });
+                sounds.playClick();
+              }}
+              className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                isPathTracer ? 'bg-[#23344a] text-white' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="GPU 3-Bounce Global Illumination Path Tracer"
+            >
+              <Sparkles className="w-3 h-3 text-[#4da3ff]" />
+              <span>GI Trace</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateRenderSettings({ renderEngine: 'pbr' });
+                sounds.playClick();
+              }}
+              className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                !isPathTracer ? 'bg-[#23344a] text-white' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Realtime 60 FPS PBR Viewport"
+            >
               <Cpu className="w-3 h-3 text-emerald-400" />
-              <span>Native PBR</span>
-            </div>
-          ) : (
-            <div className="flex items-center bg-[#0f1116] border border-[#262b35]">
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateRenderSettings({ renderEngine: 'pathtracer' });
-                  sounds.playClick();
-                }}
-                className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  isPathTracer ? 'bg-[#23344a] text-white' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-                title="GPU 3-Bounce Global Illumination Path Tracer"
-              >
-                <Sparkles className="w-3 h-3 text-[#4da3ff]" />
-                <span>GI Trace</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateRenderSettings({ renderEngine: 'pbr' });
-                  sounds.playClick();
-                }}
-                className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  !isPathTracer ? 'bg-[#23344a] text-white' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-                title="Realtime 60 FPS PBR Viewport"
-              >
-                <Cpu className="w-3 h-3 text-emerald-400" />
-                <span>PBR</span>
-              </button>
-            </div>
-          )}
+              <span>PBR</span>
+            </button>
+          </div>
         </div>
 
         {/* Top-Right: Portfolio Shot & Exit */}
@@ -673,7 +666,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                     {renderSettings.backdropMode === 'sky' && (
                       <div className="flex items-center space-x-1">
                         {TIME_OF_DAY_PRESETS.map((p) => {
-                          const active = Math.abs((renderSettings.skyTimeOfDay ?? 15.5) - p.hours) < 0.7;
+                          const active = Math.abs((renderSettings.skyTimeOfDay ?? 15.5) - p.hours) < 0.48;
                           return (
                             <button
                               key={p.id}

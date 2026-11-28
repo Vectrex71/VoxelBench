@@ -15,7 +15,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ViewCube, ViewCubeFace } from './ViewCube';
-import { X, FlipHorizontal2, Move, RotateCw, Eye, EyeOff, Ruler, Crosshair, Play, Pause, Sparkles, Camera, Crop } from 'lucide-react';
+import { X, FlipHorizontal2, Move, RotateCw, Eye, EyeOff, Ruler, Crosshair, Play, Pause, Sparkles, Camera, Crop, Pipette } from 'lucide-react';
+import { resolveMaterialType } from '../utils/palette';
 import { VoxelPathTracer, PathTracerStatus } from '../utils/voxelPathTracer';
 import { evaluateAtmosphereState } from '../utils/atmosphere';
 import {
@@ -741,9 +742,14 @@ interface VoxelViewportProps {
   // PRES-2: Native glTF Showcase Stage (unvoxelized PBR + Textures + Animations)
   nativeGltfAsset?: LoadedGltfStageAsset | null;
   nativeGltfSettings?: GltfStageSettings;
+  onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
+  onGltfAnimTimeChange?: (time: number) => void;
+  gltfScrubRef?: React.MutableRefObject<((time: number) => void) | null>;
   // Interactive Renderer Focus / Tilt-Shift ("X" Target)
   isPickingFocus?: boolean;
   onTogglePickFocus?: (active: boolean) => void;
+  isPickingColor?: boolean;
+  onTogglePickColor?: (active: boolean) => void;
 }
 
 const DEFAULT_PAINT_SETTINGS: PaintBrushSettings = {
@@ -828,8 +834,13 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   particleEmitters = [],
   nativeGltfAsset = null,
   nativeGltfSettings = DEFAULT_GLTF_STAGE_SETTINGS,
+  onUpdateNativeGltfSettings,
+  onGltfAnimTimeChange,
+  gltfScrubRef,
   isPickingFocus = false,
   onTogglePickFocus,
+  isPickingColor = false,
+  onTogglePickColor,
 }) => {
   const outerStageRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -862,17 +873,78 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Cancel Focus X pick mode cleanly with Escape
+  // Cancel Focus X or Model Color Pipette mode cleanly with Escape
   useEffect(() => {
-    if (!isPickingFocus) return;
+    if (!isPickingFocus && !isPickingColor) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onTogglePickFocus?.(false);
+        if (isPickingColor) onTogglePickColor?.(false);
+        if (isPickingFocus) onTogglePickFocus?.(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isPickingFocus, onTogglePickFocus]);
+  }, [isPickingFocus, onTogglePickFocus, isPickingColor, onTogglePickColor]);
+
+  // DOM refs for zero-rerender 60fps floating Color Pipette swatch loupe
+  const pipetteTipRef = useRef<HTMLDivElement | null>(null);
+  const pipetteSwatchRef = useRef<HTMLDivElement | null>(null);
+  const pipetteHexRef = useRef<HTMLSpanElement | null>(null);
+  const pipetteMetaRef = useRef<HTMLSpanElement | null>(null);
+
+  const updatePipettePreview = useCallback(
+    (clientX: number, clientY: number, colorIdx: number | null) => {
+      const tip = pipetteTipRef.current;
+      if (!tip) return;
+      if (colorIdx === null || colorIdx <= 0) {
+        tip.style.display = 'none';
+        return;
+      }
+      const pal = paletteRef.current[colorIdx];
+      if (!pal) {
+        tip.style.display = 'none';
+        return;
+      }
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) {
+        tip.style.display = 'none';
+        return;
+      }
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      const placeLeft = localX > rect.width - 170;
+      const placeAbove = localY > rect.height - 64;
+      const x = placeLeft ? Math.max(8, localX - 156) : Math.min(rect.width - 156, localX + 16);
+      const y = placeAbove ? Math.max(8, localY - 46) : Math.min(rect.height - 46, localY + 16);
+      tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+      tip.style.display = 'flex';
+      if (pipetteSwatchRef.current) {
+        pipetteSwatchRef.current.style.backgroundColor = pal.hex;
+      }
+      if (pipetteHexRef.current) {
+        pipetteHexRef.current.textContent = pal.hex.toUpperCase();
+      }
+      if (pipetteMetaRef.current) {
+        const mType = resolveMaterialType(pal);
+        const mLabel = mType === 'diffuse' ? 'Matte' : mType.charAt(0).toUpperCase() + mType.slice(1);
+        pipetteMetaRef.current.textContent = `#${colorIdx} · ${mLabel}`;
+      }
+    },
+    []
+  );
+
+  // Hide pipette preview & adjust OrbitControls left-button when entering/leaving Color Pick mode
+  useEffect(() => {
+    if (!isPickingColor && !(persona === 'paint' && paintTool === 'eyedropper')) {
+      updatePipettePreview(0, 0, null);
+    }
+    if (orbitControlsRef.current && !isPlayMode) {
+      orbitControlsRef.current.mouseButtons.LEFT =
+        persona === 'render' && !isPickingColor
+          ? THREE.MOUSE.ROTATE
+          : (null as unknown as THREE.MOUSE);
+    }
+  }, [isPickingColor, persona, paintTool, isPlayMode, updatePipettePreview]);
 
   const currentActiveNode = useMemo(
     () => nodes.find(n => n.id === activeNodeId) || null,
@@ -1016,6 +1088,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const gltfBvhVersionRef = useRef<number>(0);
   const gltfAnimWasPlayingRef = useRef<boolean>(false);
   const gltfPlayInvMatRef = useRef<THREE.Matrix4>(new THREE.Matrix4());
+  const onGltfAnimTimeChangeRef = useRef(onGltfAnimTimeChange);
+  onGltfAnimTimeChangeRef.current = onGltfAnimTimeChange;
+  const gltfLastReportedTimeRef = useRef<number>(-1);
 
   const rebuildGltfBvhNow = useCallback((asset: LoadedGltfStageAsset | null) => {
     if (gltfBvhRef.current) {
@@ -1029,6 +1104,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     }
     const isLowPower =
       isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS/i.test(navigator.userAgent);
+    nativeGltfMountRef.current?.updateMatrixWorld(true);
     asset.scene.updateMatrixWorld(true);
     const bvh = buildGltfBvhGpuData(asset.scene, {
       maxTriangles: isLowPower ? 65000 : 150000,
@@ -1041,6 +1117,45 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       pathTracerRef.current?.syncGltfTransform(nativeGltfMountRef.current);
     }
   }, []);
+
+  // Wire external glTF timeline scrubbing into the active AnimationMixer + BVH
+  useEffect(() => {
+    if (!gltfScrubRef) return;
+    gltfScrubRef.current = (time: number) => {
+      const asset = nativeGltfAssetRef.current;
+      const mixer = nativeGltfMixerRef.current;
+      const settings = nativeGltfSettingsRef.current;
+      if (!asset || !mixer || asset.animations.length === 0) return;
+
+      const idx = settings.activeClipIndex >= 0 ? settings.activeClipIndex : 0;
+      const clip = asset.animations[idx];
+      if (!clip) return;
+
+      let action = nativeGltfActionRef.current;
+      if (!action || action.getClip() !== clip) {
+        mixer.stopAllAction();
+        action = mixer.clipAction(clip);
+        action.reset();
+        action.setLoop(THREE.LoopRepeat, Infinity);
+        action.play();
+        nativeGltfActionRef.current = action;
+      }
+      const dur = Math.max(0, clip.duration || 0);
+      const clamped = dur > 0 ? Math.max(0, Math.min(dur, time)) : 0;
+      action.time = clamped;
+      mixer.update(0);
+      nativeGltfMountRef.current?.updateMatrixWorld(true);
+      asset.scene.updateMatrixWorld(true);
+      gltfLastReportedTimeRef.current = clamped;
+      onGltfAnimTimeChangeRef.current?.(clamped);
+      if (!settings.animPlaying) {
+        rebuildGltfBvhNow(asset);
+      }
+    };
+    return () => {
+      gltfScrubRef.current = null;
+    };
+  }, [gltfScrubRef, rebuildGltfBvhNow]);
 
   // PRES-1 Showcase refs (smooth bookmark fly-to + auto-orbit turntable)
   const isShowcaseModeRef = useRef<boolean>(isShowcaseMode);
@@ -2996,6 +3111,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevCamPos = c.position.clone();
         const prevTarget = ctrl.target.clone();
         const prevControlsEnabled = ctrl.enabled;
+        const prevPixelRatio = r.getPixelRatio();
+        const prevSize = new THREE.Vector2();
+        r.getSize(prevSize);
+        const isPerspTt = c instanceof THREE.PerspectiveCamera;
+        const prevAspect = isPerspTt ? c.aspect : 1;
+        const prevOrthoBounds = !isPerspTt
+          ? { left: c.left, right: c.right, top: c.top, bottom: c.bottom }
+          : null;
+        const prevView = c.view ? { ...c.view } : null;
 
         // Snapshot current node transforms so any animation playback restores cleanly afterwards
         const savedNodeTransforms = new Map<
@@ -3046,6 +3170,45 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           c.position.copy(prevCamPos);
           ctrl.target.copy(prevTarget);
           c.lookAt(prevTarget);
+          if (c instanceof THREE.PerspectiveCamera) {
+            c.aspect = prevAspect;
+          } else if (prevOrthoBounds) {
+            c.left = prevOrthoBounds.left;
+            c.right = prevOrthoBounds.right;
+            c.top = prevOrthoBounds.top;
+            c.bottom = prevOrthoBounds.bottom;
+          }
+          if (prevView && prevView.enabled) {
+            c.setViewOffset(
+              prevView.fullWidth,
+              prevView.fullHeight,
+              prevView.offsetX,
+              prevView.offsetY,
+              prevView.width,
+              prevView.height
+            );
+          } else {
+            c.clearViewOffset();
+            c.updateProjectionMatrix();
+          }
+
+          r.setPixelRatio(prevPixelRatio);
+          r.setSize(prevSize.x, prevSize.y, false);
+          if (composerRef.current) {
+            composerRef.current.setPixelRatio(prevPixelRatio);
+            composerRef.current.setSize(prevSize.x, prevSize.y);
+          }
+          if (bloomPassRef.current) {
+            bloomPassRef.current.resolution.set(prevSize.x, prevSize.y);
+          }
+          if (focusPassRef.current) {
+            focusPassRef.current.uniforms.uInvResolution.value.set(
+              1 / Math.max(1, prevSize.x),
+              1 / Math.max(1, prevSize.y)
+            );
+          }
+          applyBackdropToScene(prevSize.x, prevSize.y);
+
           ctrl.enabled = prevControlsEnabled;
           ctrl.update();
 
@@ -3102,12 +3265,18 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const startAngle = Math.atan2(offset.x, offset.z);
         const yOffset = offset.y;
 
-        // Codec-friendly even output dimensions matching viewport aspect (capped at 1280px wide for smooth Chromebook encoding)
-        const srcW = Math.max(64, r.domElement.width);
-        const srcH = Math.max(64, r.domElement.height);
-        const capScale = Math.min(1, 1280 / Math.max(srcW, srcH));
-        const outW = Math.max(64, Math.floor((srcW * capScale) / 2) * 2);
-        const outH = Math.max(64, Math.floor((srcH * capScale) / 2) * 2);
+        const rs = renderSettingsRef.current;
+
+        // Respect Render Frame & Aspect Ratio (1:1, 9:16, 16:9, or Free) with codec-safe even dimensions (max 1280px edge)
+        const { width: rawOutW, height: rawOutH } = getRenderExportDimensions(
+          rs.aspectRatio || 'free',
+          rs.resolutionPreset || '1080p',
+          Math.max(64, prevSize.x),
+          Math.max(64, prevSize.y)
+        );
+        const capScale = Math.min(1, 1280 / Math.max(rawOutW, rawOutH));
+        const outW = Math.max(64, Math.floor((rawOutW * capScale) / 2) * 2);
+        const outH = Math.max(64, Math.floor((rawOutH * capScale) / 2) * 2);
 
         const compCanvas = document.createElement('canvas');
         compCanvas.width = outW;
@@ -3118,7 +3287,39 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           return null;
         }
 
-        const rs = renderSettingsRef.current;
+        // Configure renderer, composer, backdrop, and camera projection to exact output aspect ratio
+        c.clearViewOffset();
+        if (c instanceof THREE.PerspectiveCamera) {
+          c.aspect = outW / outH;
+        } else {
+          const halfH = (c.top - c.bottom) * 0.5;
+          const halfW = halfH * (outW / outH);
+          c.left = -halfW;
+          c.right = halfW;
+          c.top = halfH;
+          c.bottom = -halfH;
+        }
+        c.updateProjectionMatrix();
+
+        r.setPixelRatio(1);
+        r.setSize(outW, outH, false);
+        if (composerRef.current) {
+          composerRef.current.setPixelRatio(1);
+          composerRef.current.setSize(outW, outH);
+        }
+        if (bloomPassRef.current) {
+          bloomPassRef.current.resolution.set(outW, outH);
+        }
+        if (focusPassRef.current) {
+          focusPassRef.current.uniforms.uInvResolution.value.set(
+            1 / Math.max(1, outW),
+            1 / Math.max(1, outH)
+          );
+        }
+        if (rs.backdropMode === 'image') {
+          applyBackdropToScene(outW, outH, true);
+        }
+
         const usePtVideo = Boolean(
           personaRef.current === 'render' &&
           (rs.renderEngine || 'pathtracer') === 'pathtracer' &&
@@ -4715,6 +4916,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const speed = Math.max(0.05, Math.min(4, gltfSetLive.animSpeed ?? 1));
         nativeGltfMixerRef.current.update(delta * speed);
         gltfAnimWasPlayingRef.current = true;
+        const activeAction = nativeGltfActionRef.current;
+        if (activeAction && onGltfAnimTimeChangeRef.current) {
+          const clipDur = activeAction.getClip()?.duration || 0;
+          const tNow = clipDur > 0 ? ((activeAction.time % clipDur) + clipDur) % clipDur : 0;
+          if (Math.abs(tNow - gltfLastReportedTimeRef.current) > 0.03) {
+            gltfLastReportedTimeRef.current = tNow;
+            onGltfAnimTimeChangeRef.current(tNow);
+          }
+        }
       } else if (gltfAnimWasPlayingRef.current) {
         gltfAnimWasPlayingRef.current = false;
         if (gltfAssetLive) {
@@ -4755,6 +4965,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           pt.resetAccumulation(renderer);
         }
 
+        if (gltfAssetLive && !gltfBvhRef.current) {
+          rebuildGltfBvhNow(gltfAssetLive);
+        }
         const ptNodes =
           gltfAssetLive && !gltfSetLive.showWithVoxels ? [] : nodesRef.current;
         pt.setGltfBvh(gltfAssetLive ? gltfBvhRef.current : null);
@@ -5534,9 +5747,10 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     }
 
     if (orbitControlsRef.current && !isPlayMode) {
-      orbitControlsRef.current.mouseButtons.LEFT = isRenderMode
-        ? THREE.MOUSE.ROTATE
-        : (null as unknown as THREE.MOUSE);
+      orbitControlsRef.current.mouseButtons.LEFT =
+        isRenderMode && !isPickingColor
+          ? THREE.MOUSE.ROTATE
+          : (null as unknown as THREE.MOUSE);
     }
 
     if (isRenderMode) {
@@ -5650,7 +5864,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     };
   }, [nativeGltfAsset, rebuildGltfBvhNow]);
 
-  // Sync Native glTF Stage scale, rotation, HDRI reflection intensity, active AnimationClip, and voxel visibility
+  // Sync Native glTF Stage scale, rotation, HDRI reflection intensity, and voxel visibility (never resets active AnimationClip)
   useEffect(() => {
     const mount = nativeGltfMountRef.current;
     if (mount && nativeGltfAsset) {
@@ -5681,23 +5895,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         }
       });
 
-      const mixer = nativeGltfMixerRef.current;
-      if (mixer) {
-        mixer.stopAllAction();
-        nativeGltfActionRef.current = null;
-        const idx = nativeGltfSettings.activeClipIndex;
-        if (idx >= 0 && idx < nativeGltfAsset.animations.length) {
-          const action = mixer.clipAction(nativeGltfAsset.animations[idx]);
-          action.reset();
-          action.setLoop(THREE.LoopRepeat, Infinity);
-          action.play();
-          mixer.update(0);
-          nativeGltfActionRef.current = action;
-        }
-        if (idx < 0 || !nativeGltfSettingsRef.current.animPlaying) {
-          rebuildGltfBvhNow(nativeGltfAsset);
-        }
-      }
       pathTracerRef.current?.syncGltfTransform(mount);
     }
 
@@ -5718,11 +5915,32 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     nativeGltfSettings.scale,
     nativeGltfSettings.rotationY,
     nativeGltfSettings.envReflectionBoost,
-    nativeGltfSettings.activeClipIndex,
     nativeGltfSettings.showWithVoxels,
     isolatedNodeId,
-    rebuildGltfBvhNow,
   ]);
+
+  // Sync Native glTF Stage active AnimationClip selection cleanly without being reset by transform sliders
+  useEffect(() => {
+    const mixer = nativeGltfMixerRef.current;
+    if (!nativeGltfAsset || !mixer) return;
+
+    mixer.stopAllAction();
+    nativeGltfActionRef.current = null;
+    const idx = nativeGltfSettings.activeClipIndex;
+    if (idx >= 0 && idx < nativeGltfAsset.animations.length) {
+      const action = mixer.clipAction(nativeGltfAsset.animations[idx]);
+      action.reset();
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.play();
+      mixer.update(0);
+      nativeGltfActionRef.current = action;
+    }
+    gltfLastReportedTimeRef.current = 0;
+    onGltfAnimTimeChangeRef.current?.(0);
+    if (idx < 0 || !nativeGltfSettingsRef.current.animPlaying) {
+      rebuildGltfBvhNow(nativeGltfAsset);
+    }
+  }, [nativeGltfAsset, nativeGltfSettings.activeClipIndex, rebuildGltfBvhNow]);
 
   // WORLD-1: Configurable World Tile-Grid Overlay (16 / 32 / 64 / 128 / 256 vx)
   useEffect(() => {
@@ -8276,7 +8494,51 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
   // 6. Pointer Move
   const handlePointerMove = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
-    if (persona === 'render' || isPlayMode) return;
+    if (isPlayMode) return;
+
+    const isPipetteMode = isPickingColor || (persona === 'paint' && paintTool === 'eyedropper');
+
+    // Universal 3D Model Color Pipette hover preview (works in Edit, Paint, Animate & Render modes)
+    if (isPipetteMode) {
+      if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
+      if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
+      const hit = performRaycast(e.clientX, e.clientY);
+      if (hit && hit.type === 'mesh') {
+        const [W, H, D] = hit.targetNode.size;
+        const { x, y, z } = hit.hitVoxel;
+        const inBounds = x >= 0 && x < W && y >= 0 && y < H && z >= 0 && z < D;
+        const hoveredColor = inBounds ? hit.targetNode.voxels[x + y * W + z * W * H] : 0;
+        if (hoveredColor > 0) {
+          updatePipettePreview(e.clientX, e.clientY, hoveredColor);
+          updateHudCoord(hit.hitVoxel);
+          const targetNode = hit.targetNode;
+          if (cursorGroupRef.current && cursorPreviewMeshRef.current && cursorWireMeshRef.current) {
+            const worldTarget = hit.hitMesh.localToWorld(
+              new THREE.Vector3(
+                x - targetNode.pivot[0] + 0.5,
+                y - targetNode.pivot[1] + 0.5,
+                z - targetNode.pivot[2] + 0.5
+              )
+            );
+            cursorGroupRef.current.quaternion.copy(hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()));
+            cursorGroupRef.current.position.copy(worldTarget);
+            cursorGroupRef.current.visible = true;
+            const prevMat = cursorPreviewMeshRef.current.material as THREE.MeshBasicMaterial;
+            const wireMat = cursorWireMeshRef.current.material as THREE.LineBasicMaterial;
+            prevMat.color.setHex(0xffffff);
+            prevMat.opacity = 0.14;
+            wireMat.color.setHex(0xffffff);
+          }
+          return;
+        }
+      }
+      updatePipettePreview(0, 0, null);
+      if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      updateHudCoord(null);
+      return;
+    }
+
+    if (persona === 'render') return;
 
     if (isGizmoDraggingRef.current || isPointerOverGizmo(e.clientX, e.clientY)) {
       isDrawingRef.current = false;
@@ -8771,7 +9033,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       const strokeId = paintStrokeIdRef.current || `paint-${Date.now()}`;
       applyPaintDab(hit.targetNode, hit.hitVoxel, strokeId, false);
     }
-  }, [persona, isPlayMode, nodes, performRaycast, editTool, selectionMode, activeStamp, stampRotation, paintTool, activeColorIndex, palette, updateHudCoord, commitVoxelBatch, applyPaintDab, collectPaintSurfaceVoxels, paintSettings, terrainSettings, boxSettings, sphereSettings, updateMultiPreview, raycastNodeShapePlane, raycastNodeNormalDelta, renderShapeDragPreview, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
+  }, [persona, isPlayMode, isPickingColor, nodes, performRaycast, editTool, selectionMode, activeStamp, stampRotation, paintTool, activeColorIndex, palette, updateHudCoord, updatePipettePreview, commitVoxelBatch, applyPaintDab, collectPaintSurfaceVoxels, paintSettings, terrainSettings, boxSettings, sphereSettings, updateMultiPreview, raycastNodeShapePlane, raycastNodeNormalDelta, renderShapeDragPreview, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
 
   // 7. Pointer Down
   const handlePointerDown = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
@@ -8822,6 +9084,33 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           }
         }
       }
+    }
+
+    // Universal One-Shot Model Color Pipette (samples exact voxel palette slot in any mode!)
+    if (isPickingColor && !isPlayMode) {
+      if (e.button === 0) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        const hit = performRaycast(e.clientX, e.clientY);
+        if (hit && hit.type === 'mesh') {
+          const [W, H, D] = hit.targetNode.size;
+          const { x, y, z } = hit.hitVoxel;
+          if (x >= 0 && x < W && y >= 0 && y < H && z >= 0 && z < D) {
+            const pickedColor = hit.targetNode.voxels[x + y * W + z * W * H];
+            if (pickedColor > 0) {
+              onSelectColor(pickedColor);
+              updatePipettePreview(0, 0, null);
+              if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+              onTogglePickColor?.(false);
+              sounds.playClick();
+              return;
+            }
+          }
+        }
+        return;
+      }
+      // Allow right-click drag / middle-click pan to orbit freely while picking
+      return;
     }
 
     if (persona === 'render') return;
@@ -9135,7 +9424,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         }
       }
     }
-  }, [persona, isPlayMode, performRaycast, activeNodeId, onSelectNode, editTool, selectionMode, selection, onChangeSelection, activeStamp, stampRotation, activeColorIndex, palette, commitVoxelAction, commitVoxelBatch, commitStampVoxels, applyPaintDab, onModifyNodeVoxels, paintTool, onSelectColor, terrainSettings, boxSettings, sphereSettings, renderShapeDragPreview, clearShapeDrag, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
+  }, [persona, isPlayMode, isPickingColor, onTogglePickColor, updatePipettePreview, performRaycast, activeNodeId, onSelectNode, editTool, selectionMode, selection, onChangeSelection, activeStamp, stampRotation, activeColorIndex, palette, commitVoxelAction, commitVoxelBatch, commitStampVoxels, applyPaintDab, onModifyNodeVoxels, paintTool, onSelectColor, terrainSettings, boxSettings, sphereSettings, renderShapeDragPreview, clearShapeDrag, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
 
   const handlePointerUp = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
     isDrawingRef.current = false;
@@ -9259,8 +9548,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     currentHoverCoordRef.current = null;
     if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
     if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
+    updatePipettePreview(0, 0, null);
     updateHudCoord(null);
-  }, [updateHudCoord]);
+  }, [updateHudCoord, updatePipettePreview]);
 
   useEffect(() => {
     handlePointerMoveRef.current = handlePointerMove;
@@ -9593,12 +9883,46 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             ? isPointerLocked
               ? 'cursor-none'
               : 'cursor-grab active:cursor-grabbing'
-            : persona === 'render'
-              ? 'cursor-grab active:cursor-grabbing'
-              : 'cursor-crosshair'
+            : isPickingColor
+              ? 'cursor-crosshair'
+              : persona === 'render'
+                ? 'cursor-grab active:cursor-grabbing'
+                : 'cursor-crosshair'
         }`}
         onContextMenu={(e) => e.preventDefault()}
       />
+
+      {/* Active Color Pipette Banner & Live Cursor Swatch Loupe */}
+      {isPickingColor && !isPlayMode && !isShowcaseMode && (
+        <div className="absolute top-12 left-1/2 -translate-x-1/2 z-20 flex items-center space-x-2 bg-[#12151b]/95 border border-[#4da3ff] px-3 py-1 text-[11px] text-zinc-100 shadow-lg select-none pointer-events-auto">
+          <Pipette className="w-3.5 h-3.5 text-[#4da3ff] shrink-0" />
+          <span>Click any voxel on the model to pick its color</span>
+          <button
+            type="button"
+            onClick={() => {
+              onTogglePickColor?.(false);
+              sounds.playClick();
+            }}
+            className="ml-1 px-1.5 py-0.5 bg-[#1e232d] hover:bg-[#2a3140] border border-[#3a4252] text-[10px] text-zinc-300 hover:text-white transition cursor-pointer"
+          >
+            Esc
+          </button>
+        </div>
+      )}
+      <div
+        ref={pipetteTipRef}
+        className="pointer-events-none absolute top-0 left-0 z-30 items-center space-x-2 bg-[#12151b]/95 border border-[#4da3ff]/80 px-2 py-1 shadow-xl select-none will-change-transform"
+        style={{ display: 'none' }}
+      >
+        <div
+          ref={pipetteSwatchRef}
+          className="w-5 h-5 border border-white/30 shrink-0"
+        />
+        <div className="flex flex-col leading-tight">
+          <span ref={pipetteHexRef} className="font-mono text-[11px] font-semibold text-zinc-100" />
+          <span ref={pipetteMetaRef} className="font-mono text-[9px] text-zinc-400" />
+        </div>
+      </div>
 
       {/* Interactive Renderer Focus / Tilt-Shift ("X" Target & Live Sharp-Zone Guide) */}
       {persona === 'render' &&
@@ -10050,22 +10374,52 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 </button>
               </div>
             )}
-            {hasAnyKeyframes && onTogglePlay && (
-              <button
-                onClick={() => {
-                  onTogglePlay();
-                  sounds.playClick();
-                }}
-                className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
-                  isPlaying
-                    ? 'bg-[#253244] border-[#4da3ff] text-white'
-                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-                }`}
-                title={isPlaying ? 'Pause Animation' : 'Play Animation in Render'}
-              >
-                {isPlaying ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
-                <span>{isPlaying ? 'Pause' : 'Play'}</span>
-              </button>
+            {nativeGltfAsset && !nativeGltfSettings.showWithVoxels ? (
+              nativeGltfAsset.animationMetas.length > 0 && onUpdateNativeGltfSettings && (
+                <button
+                  onClick={() => {
+                    const willPlay = !nativeGltfSettings.animPlaying;
+                    onUpdateNativeGltfSettings({
+                      animPlaying: willPlay,
+                      ...(willPlay && nativeGltfSettings.activeClipIndex < 0 ? { activeClipIndex: 0 } : {}),
+                    });
+                    sounds.playClick();
+                  }}
+                  className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
+                    nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0
+                      ? 'bg-[#253244] border-[#4da3ff] text-white'
+                      : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+                  }`}
+                  title={nativeGltfSettings.animPlaying ? 'Pause glTF Animation (enables GI Path Tracing)' : 'Play glTF Animation'}
+                >
+                  {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? (
+                    <Pause className="w-2.5 h-2.5" />
+                  ) : (
+                    <Play className="w-2.5 h-2.5" />
+                  )}
+                  <span>
+                    {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? 'Pause' : 'Play'}
+                  </span>
+                </button>
+              )
+            ) : (
+              hasAnyKeyframes && onTogglePlay && (
+                <button
+                  onClick={() => {
+                    onTogglePlay();
+                    sounds.playClick();
+                  }}
+                  className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
+                    isPlaying
+                      ? 'bg-[#253244] border-[#4da3ff] text-white'
+                      : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+                  }`}
+                  title={isPlaying ? 'Pause Animation' : 'Play Animation in Render'}
+                >
+                  {isPlaying ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+                  <span>{isPlaying ? 'Pause' : 'Play'}</span>
+                </button>
+              )
             )}
             <button
               onClick={() => fitCameraToNodes(nodesRef.current)}

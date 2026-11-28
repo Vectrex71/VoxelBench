@@ -452,6 +452,10 @@ export function buildGltfBvhGpuData(
     const colAttr = geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
     const index = geometry.getIndex();
     const isSkinned = Boolean((mesh as THREE.SkinnedMesh).isSkinnedMesh);
+    if (isSkinned) {
+      const skinned = mesh as THREE.SkinnedMesh;
+      skinned.skeleton?.update();
+    }
     const hasMorphs = Boolean(
       mesh.morphTargetInfluences &&
       mesh.morphTargetInfluences.some((w) => Math.abs(w) > 1e-4)
@@ -516,7 +520,7 @@ export function buildGltfBvhGpuData(
         e2.subVectors(p2, p0);
         faceN.crossVectors(e1, e2);
         const areaSq = faceN.lengthSq();
-        if (areaSq < 1e-14 || !Number.isFinite(areaSq)) continue;
+        if (areaSq < 1e-20 || !Number.isFinite(areaSq)) continue;
         faceN.multiplyScalar(1 / Math.sqrt(areaSq));
 
         readVertexNorm(i0, faceN, vn0);
