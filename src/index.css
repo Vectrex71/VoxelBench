@@ -39,3 +39,196 @@ body {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes vbDockSpringIn {
+  0% {
+    transform: translate3d(0, var(--dock-hide-y, 110px), 0);
+  }
+  42% {
+    transform: translate3d(0, -14px, 0);
+  }
+  66% {
+    transform: translate3d(0, 6px, 0);
+  }
+  84% {
+    transform: translate3d(0, -2.5px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vbDockSpringOut {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(0, -8px, 0);
+  }
+  68% {
+    transform: translate3d(0, calc(var(--dock-hide-y, 110px) + 6px), 0);
+  }
+  86% {
+    transform: translate3d(0, calc(var(--dock-hide-y, 110px) - 2.5px), 0);
+  }
+  100% {
+    transform: translate3d(0, var(--dock-hide-y, 110px), 0);
+  }
+}
+
+.vb-dock-spring-in {
+  will-change: transform;
+  animation: vbDockSpringIn 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vb-dock-spring-out {
+  will-change: transform;
+  animation: vbDockSpringOut 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Left Panel (256px) pure horizontal bounce */
+@keyframes vbPanelLeftIn {
+  0% {
+    transform: translate3d(-256px, 0, 0);
+  }
+  44% {
+    transform: translate3d(14px, 0, 0);
+  }
+  68% {
+    transform: translate3d(-5px, 0, 0);
+  }
+  85% {
+    transform: translate3d(2px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vbPanelLeftOut {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(8px, 0, 0);
+  }
+  74% {
+    transform: translate3d(-264px, 0, 0);
+  }
+  100% {
+    transform: translate3d(-256px, 0, 0);
+  }
+}
+
+@keyframes vbRailLeftIn {
+  0% {
+    transform: translate3d(-32px, 0, 0);
+  }
+  52% {
+    transform: translate3d(5px, 0, 0);
+  }
+  78% {
+    transform: translate3d(-1.5px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.vb-panel-left-in {
+  will-change: transform;
+  animation: vbPanelLeftIn 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vb-panel-left-out {
+  will-change: transform;
+  animation: vbPanelLeftOut 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vb-rail-left-in {
+  will-change: transform;
+  animation: vbRailLeftIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Right Panel (288px) pure horizontal bounce */
+@keyframes vbPanelRightIn {
+  0% {
+    transform: translate3d(288px, 0, 0);
+  }
+  44% {
+    transform: translate3d(-14px, 0, 0);
+  }
+  68% {
+    transform: translate3d(5px, 0, 0);
+  }
+  85% {
+    transform: translate3d(-2px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vbPanelRightOut {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-8px, 0, 0);
+  }
+  74% {
+    transform: translate3d(296px, 0, 0);
+  }
+  100% {
+    transform: translate3d(288px, 0, 0);
+  }
+}
+
+@keyframes vbRailRightIn {
+  0% {
+    transform: translate3d(32px, 0, 0);
+  }
+  52% {
+    transform: translate3d(-5px, 0, 0);
+  }
+  78% {
+    transform: translate3d(1.5px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.vb-panel-right-in {
+  will-change: transform;
+  animation: vbPanelRightIn 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vb-panel-right-out {
+  will-change: transform;
+  animation: vbPanelRightOut 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.vb-rail-right-in {
+  will-change: transform;
+  animation: vbRailRightIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vbFlyoutRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(-8px, -50%, 0) scaleX(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0) scaleX(1);
+  }
+}
+
+.vb-flyout-right {
+  transform-origin: left center;
+  will-change: transform, opacity;
+  animation: vbFlyoutRight 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+

@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TerrainToolSettings, VoxelCoord } from '../types/voxel';
+import {
+  BoxToolSettings,
+  PrimitiveAction,
+  SphereToolSettings,
+  TerrainToolSettings,
+  VoxelCoord,
+} from '../types/voxel';
 
 /**
  * 3D Bresenham line algorithm connecting p0 to p1
@@ -40,9 +46,10 @@ export function bresenham3D(p0: VoxelCoord, p1: VoxelCoord): VoxelCoord[] {
 }
 
 /**
- * 3D Box generator connecting corner p0 to corner p1
+ * 3D Box / 2D Rectangle generator connecting corner p0 to corner p1.
+ * Supports hollow 3D box shells AND hollow 2D 1-voxel rectangular outlines.
  */
-export function getBoxVoxels(p0: VoxelCoord, p1: VoxelCoord): VoxelCoord[] {
+export function getBoxVoxels(p0: VoxelCoord, p1: VoxelCoord, hollow: boolean = false): VoxelCoord[] {
   const points: VoxelCoord[] = [];
   const minX = Math.min(p0.x, p1.x);
   const maxX = Math.max(p0.x, p1.x);
@@ -51,15 +58,186 @@ export function getBoxVoxels(p0: VoxelCoord, p1: VoxelCoord): VoxelCoord[] {
   const minZ = Math.min(p0.z, p1.z);
   const maxZ = Math.max(p0.z, p1.z);
 
+  const nonFlatAxes =
+    (maxX - minX >= 2 ? 1 : 0) +
+    (maxY - minY >= 2 ? 1 : 0) +
+    (maxZ - minZ >= 2 ? 1 : 0);
+  const canHollow = hollow && nonFlatAxes >= 2;
+
   for (let z = minZ; z <= maxZ; z++) {
+    const inZ = minZ === maxZ ? true : z > minZ && z < maxZ;
     for (let y = minY; y <= maxY; y++) {
+      const inY = minY === maxY ? true : y > minY && y < maxY;
       for (let x = minX; x <= maxX; x++) {
+        if (canHollow) {
+          const inX = minX === maxX ? true : x > minX && x < maxX;
+          if (inX && inY && inZ) continue;
+        }
         points.push({ x, y, z });
       }
     }
   }
 
   return points;
+}
+
+/**
+ * 3D Sphere / Ellipsoid & 2D Circle / Ellipse generator bounded by corners p0..p1.
+ * Automatically produces:
+ *  - 1 single voxel when p0 === p1
+ *  - Perfect symmetric 3D Sphere when W === H === D
+ *  - 3D Ellipsoid / Dome when dimensions differ
+ *  - Flat 1-voxel 2D Circle / Ellipse when any axis has thickness 1 (with 1-voxel ring when hollow=true)
+ */
+export function getEllipsoidVoxels(
+  p0: VoxelCoord,
+  p1: VoxelCoord,
+  hollow: boolean = false
+): VoxelCoord[] {
+  const minX = Math.min(p0.x, p1.x);
+  const maxX = Math.max(p0.x, p1.x);
+  const minY = Math.min(p0.y, p1.y);
+  const maxY = Math.max(p0.y, p1.y);
+  const minZ = Math.min(p0.z, p1.z);
+  const maxZ = Math.max(p0.z, p1.z);
+
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  const d = maxZ - minZ + 1;
+
+  if (w === 1 && h === 1 && d === 1) {
+    return [{ x: minX, y: minY, z: minZ }];
+  }
+
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+
+  const rx = w * 0.5;
+  const ry = h * 0.5;
+  const rz = d * 0.5;
+
+  const invRx2 = w > 1 ? 1 / (rx * rx) : 0;
+  const invRy2 = h > 1 ? 1 / (ry * ry) : 0;
+  const invRz2 = d > 1 ? 1 / (rz * rz) : 0;
+
+  const isInside = (x: number, y: number, z: number): boolean => {
+    if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ) {
+      return false;
+    }
+    const dx = x - cx;
+    const dy = y - cy;
+    const dz = z - cz;
+    return dx * dx * invRx2 + dy * dy * invRy2 + dz * dz * invRz2 <= 1.0001;
+  };
+
+  const checkX = w > 1;
+  const checkY = h > 1;
+  const checkZ = d > 1;
+  const nonFlatAxes = (w >= 3 ? 1 : 0) + (h >= 3 ? 1 : 0) + (d >= 3 ? 1 : 0);
+  const canHollow = hollow && nonFlatAxes >= 2;
+
+  const points: VoxelCoord[] = [];
+  for (let z = minZ; z <= maxZ; z++) {
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        if (!isInside(x, y, z)) continue;
+        if (canHollow) {
+          const allNeighborsInside =
+            (!checkX || (isInside(x + 1, y, z) && isInside(x - 1, y, z))) &&
+            (!checkY || (isInside(x, y + 1, z) && isInside(x, y - 1, z))) &&
+            (!checkZ || (isInside(x, y, z + 1) && isInside(x, y, z - 1)));
+          if (allNeighborsInside) continue;
+        }
+        points.push({ x, y, z });
+      }
+    }
+  }
+
+  return points;
+}
+
+function getAlignedSpan(anchor: number, length: number, normalAxis: number, centered: boolean): [number, number] {
+  if (centered || normalAxis === 0) {
+    const min = anchor - Math.floor((length - 1) / 2);
+    return [min, min + length - 1];
+  }
+  if (normalAxis > 0) {
+    return [anchor, anchor + length - 1];
+  }
+  return [anchor - length + 1, anchor];
+}
+
+/**
+ * 1-Click Box / Rectangle Stamp generator: flush-aligned to hovered face on Add, centered on Carve.
+ */
+export function getBoxStampVoxels(
+  anchor: VoxelCoord,
+  normal: [number, number, number],
+  settings: BoxToolSettings,
+  overrideAction?: PrimitiveAction
+): VoxelCoord[] {
+  const action = overrideAction ?? settings.action;
+  const isCarve = action === 'carve';
+  const isFlat = settings.shape === 'rectangle';
+
+  const rawW = Math.max(1, Math.min(64, Math.round(settings.width)));
+  const rawH = Math.max(1, Math.min(64, Math.round(settings.height)));
+  const rawD = Math.max(1, Math.min(64, Math.round(settings.depth)));
+
+  const hasNormal = normal[0] !== 0 || normal[1] !== 0 || normal[2] !== 0;
+  const nx = hasNormal ? normal[0] : 0;
+  const ny = hasNormal ? normal[1] : 1;
+  const nz = hasNormal ? normal[2] : 0;
+
+  const w = isFlat && nx !== 0 ? 1 : rawW;
+  const h = isFlat && ny !== 0 ? 1 : rawH;
+  const d = isFlat && nz !== 0 ? 1 : rawD;
+
+  const [minX, maxX] = getAlignedSpan(anchor.x, w, nx, isCarve);
+  const [minY, maxY] = getAlignedSpan(anchor.y, h, ny, isCarve);
+  const [minZ, maxZ] = getAlignedSpan(anchor.z, d, nz, isCarve);
+
+  return getBoxVoxels(
+    { x: minX, y: minY, z: minZ },
+    { x: maxX, y: maxY, z: maxZ },
+    settings.hollow
+  );
+}
+
+/**
+ * 1-Click Sphere / Circle Stamp generator: exact symmetric voxel sphere or 1-voxel-thick circle
+ * for diameters 1..64, flush-aligned to hovered face on Add, centered on Carve.
+ */
+export function getSphereVoxels(
+  anchor: VoxelCoord,
+  normal: [number, number, number],
+  settings: SphereToolSettings,
+  overrideAction?: PrimitiveAction
+): VoxelCoord[] {
+  const action = overrideAction ?? settings.action;
+  const isCarve = action === 'carve';
+  const isCircle = settings.shape === 'circle';
+  const diameter = Math.max(1, Math.min(64, Math.round(settings.diameter)));
+
+  const hasNormal = normal[0] !== 0 || normal[1] !== 0 || normal[2] !== 0;
+  const nx = hasNormal ? normal[0] : 0;
+  const ny = hasNormal ? normal[1] : 1;
+  const nz = hasNormal ? normal[2] : 0;
+
+  const w = isCircle && nx !== 0 ? 1 : diameter;
+  const h = isCircle && ny !== 0 ? 1 : diameter;
+  const d = isCircle && nz !== 0 ? 1 : diameter;
+
+  const [minX, maxX] = getAlignedSpan(anchor.x, w, nx, isCarve);
+  const [minY, maxY] = getAlignedSpan(anchor.y, h, ny, isCarve);
+  const [minZ, maxZ] = getAlignedSpan(anchor.z, d, nz, isCarve);
+
+  return getEllipsoidVoxels(
+    { x: minX, y: minY, z: minZ },
+    { x: maxX, y: maxY, z: maxZ },
+    settings.hollow
+  );
 }
 
 /**
@@ -259,9 +437,10 @@ export function computeTerrainSculpt(
         if (steps <= 0) continue;
 
         const baseY = topY >= 0 ? topY + 1 : Math.max(0, center.y);
+        const maxTerrainY = Math.max(256, H);
         for (let s = 0; s < steps; s++) {
           const ty = baseY + s;
-          if (ty >= 0 && ty < 128) {
+          if (ty >= 0 && ty < maxTerrainY) {
             addCoords.push({ x: wx, y: ty, z: wz });
           }
         }
@@ -282,11 +461,12 @@ export function computeTerrainSculpt(
         const diff = targetY - curY;
         if (diff === 0) continue;
         const stepLimit = Math.max(1, Math.round(maxStep * weight));
+        const maxTerrainY = Math.max(256, H);
         if (diff > 0) {
           const fillCount = Math.min(diff, stepLimit);
           for (let s = 1; s <= fillCount; s++) {
             const ty = curY + s;
-            if (ty >= 0 && ty < 128) {
+            if (ty >= 0 && ty < maxTerrainY) {
               addCoords.push({ x: wx, y: ty, z: wz });
             }
           }

@@ -166,6 +166,77 @@ class SoundEngine {
       // ignore
     }
   }
+
+  /**
+   * Realistic two-stage mechanical DSLR camera shutter click
+   */
+  public playShutter() {
+    if (!this.enabled) return;
+    this.initContext();
+    if (!this.ctx) return;
+
+    try {
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+
+      const triggerCurtain = (startTime: number, freq: number, duration: number, gainAmt: number, bodyFreq: number) => {
+        const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * duration));
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          const env = Math.pow(1 - i / bufferSize, 2.4);
+          data[i] = (Math.random() * 2 - 1) * env;
+        }
+
+        const noise = ctx.createBufferSource();
+        noise.buffer = buffer;
+
+        const bandpass = ctx.createBiquadFilter();
+        bandpass.type = 'bandpass';
+        bandpass.frequency.setValueAtTime(freq, startTime);
+        bandpass.Q.setValueAtTime(1.4, startTime);
+
+        const highshelf = ctx.createBiquadFilter();
+        highshelf.type = 'highpass';
+        highshelf.frequency.setValueAtTime(900, startTime);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(this.volume * gainAmt, startTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+
+        noise.connect(bandpass);
+        bandpass.connect(highshelf);
+        highshelf.connect(gain);
+        gain.connect(ctx.destination);
+
+        noise.start(startTime);
+        noise.stop(startTime + duration);
+
+        // Mechanical mirror/body thump
+        const osc = ctx.createOscillator();
+        const oscGain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(bodyFreq, startTime);
+        osc.frequency.exponentialRampToValueAtTime(bodyFreq * 0.32, startTime + 0.028);
+
+        oscGain.gain.setValueAtTime(this.volume * gainAmt * 0.42, startTime);
+        oscGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.028);
+
+        osc.connect(oscGain);
+        oscGain.connect(ctx.destination);
+
+        osc.start(startTime);
+        osc.stop(startTime + 0.03);
+      };
+
+      // Stage 1: Mirror flip & first shutter curtain snap
+      triggerCurtain(now, 3200, 0.036, 0.85, 290);
+      // Stage 2: Second curtain close (48ms later)
+      triggerCurtain(now + 0.048, 2200, 0.045, 0.68, 195);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export const sounds = new SoundEngine();

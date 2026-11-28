@@ -3,7 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RenderAspectRatio, RenderResolutionPreset } from '../types/voxel';
+import { PanoramaResolutionPreset, RenderAspectRatio, RenderResolutionPreset } from '../types/voxel';
+
+export function getPanoramaDimensions(
+  preset: PanoramaResolutionPreset = '4k'
+): { width: number; height: number } {
+  if (preset === '2k') return { width: 2048, height: 1024 };
+  if (preset === '8k') return { width: 8192, height: 4096 };
+  return { width: 4096, height: 2048 };
+}
 
 export function getRenderExportDimensions(
   aspectRatio: RenderAspectRatio = '16:9',
@@ -16,6 +24,7 @@ export function getRenderExportDimensions(
     '1080p': 1080,
     '1440p': 1440,
     '4k': 2160,
+    '8k': 4320,
   };
   const base = heightMap[resolutionPreset] || 1080;
 
@@ -43,8 +52,8 @@ export function getRenderExportDimensions(
   const safeH = Math.max(1, viewportHeight);
   const aspect = safeW / safeH;
   return {
-    width: Math.min(4096, Math.max(256, Math.round(base * aspect))),
-    height: Math.min(4096, Math.max(256, base)),
+    width: Math.min(8192, Math.max(256, Math.round(base * aspect))),
+    height: Math.min(8192, Math.max(256, base)),
   };
 }
 

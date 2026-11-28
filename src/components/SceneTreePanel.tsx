@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
-import { SceneNode } from '../types/voxel';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SceneNode, UnitScalePreset, WorkspacePersona } from '../types/voxel';
 import {
   Plus,
   Eye,
@@ -12,21 +12,38 @@ import {
   Trash2,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   FolderTree,
   Box,
   RotateCw,
+  RotateCcw,
   Move,
-  CornerDownRight,
   SlidersHorizontal,
   Link,
   GripVertical,
   CornerUpLeft,
   ArrowDownToDot,
   Focus,
+  Ruler,
+  Crosshair,
+  Link2,
+  Crop,
+  Check,
+  Pencil,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
+import {
+  computeOccupiedVoxelBounds,
+  formatMetersFixed,
+  formatMetricDimensions,
+  getUnitScaleConfig,
+} from '../utils/units';
+import { computePivotWithCompensation } from '../utils/volumeOperations';
 
 interface SceneTreePanelProps {
+  persona?: WorkspacePersona;
   nodes: SceneNode[];
   activeNodeId: string;
   isolatedNodeId?: string | null;
@@ -36,6 +53,7 @@ interface SceneTreePanelProps {
   onAddChildNode: (parentId: string) => void;
   onAddRootNode: () => void;
   onAddControllerNode?: () => void;
+  onDuplicateLinkedNode?: (id: string) => void;
   onSetNodeParent?: (nodeId: string, parentId: string | null) => void;
   onDeleteNode: (id: string) => void;
   onToggleNodeVisibility: (id: string) => void;
@@ -45,9 +63,15 @@ interface SceneTreePanelProps {
     rot: [number, number, number],
     pivot?: [number, number, number]
   ) => void;
+  onFitPartBounds?: (nodeId?: string) => void;
+  onFitAllPartsBounds?: () => void;
+  unitScale?: UnitScalePreset;
+  isCollapsed?: boolean;
+  onToggleCollapsed?: (collapsed: boolean) => void;
 }
 
-export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
+export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
+  persona = 'edit',
   nodes,
   activeNodeId,
   isolatedNodeId,
@@ -57,24 +81,207 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
   onAddChildNode,
   onAddRootNode,
   onAddControllerNode,
+  onDuplicateLinkedNode,
   onSetNodeParent,
   onDeleteNode,
   onToggleNodeVisibility,
   onUpdateNodeTransform,
+  onFitPartBounds,
+  onFitAllPartsBounds,
+  unitScale = 'none',
+  isCollapsed: controlledCollapsed,
+  onToggleCollapsed,
 }) => {
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const isCollapsed = controlledCollapsed ?? internalCollapsed;
+  const prevCollapsedRef = useRef(isCollapsed);
+  const [animMode, setAnimMode] = useState<'none' | 'in' | 'out'>('none');
+
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [isOverRootDropZone, setIsOverRootDropZone] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [rotStep, setRotStep] = useState<number>(15);
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
+  const [showTransformDetails, setShowTransformDetails] = useState(false);
+  const [openActionMenu, setOpenActionMenu] = useState<{
+    nodeId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
 
   const activeNode = nodes.find(n => n.id === activeNodeId) || nodes[0];
+  const activeOccupiedBounds = useMemo(() => {
+    if (!activeNode || activeNode.isController || activeNode.voxels.length === 0) return null;
+    return computeOccupiedVoxelBounds(activeNode.voxels, activeNode.size);
+  }, [activeNode?.id, activeNode?.voxels, activeNode?.voxelVersion, activeNode?.size, activeNode?.isController]);
 
-  const toggleCollapse = (collapsed: boolean) => {
-    setIsCollapsed(collapsed);
+  const activeHasEmptyPadding = Boolean(
+    activeNode &&
+    !activeNode.isController &&
+    activeOccupiedBounds &&
+    (activeOccupiedBounds.width < activeNode.size[0] ||
+      activeOccupiedBounds.height < activeNode.size[1] ||
+      activeOccupiedBounds.depth < activeNode.size[2])
+  );
+
+  const solidPartCount = useMemo(
+    () => nodes.reduce((acc, n) => acc + (!n.isController && n.voxels.length > 0 ? 1 : 0), 0),
+    [nodes]
+  );
+
+  // Direct children map & total descendant count per node for folding UI
+  const { directChildrenMap, descendantCountMap, foldableGroupIds } = useMemo(() => {
+    const childrenMap = new Map<string, SceneNode[]>();
+    for (const n of nodes) {
+      if (n.parentId) {
+        const list = childrenMap.get(n.parentId);
+        if (list) list.push(n);
+        else childrenMap.set(n.parentId, [n]);
+      }
+    }
+
+    const descMap = new Map<string, number>();
+    const countDesc = (id: string, stack = new Set<string>()): number => {
+      if (descMap.has(id)) return descMap.get(id)!;
+      if (stack.has(id)) return 0;
+      stack.add(id);
+      const kids = childrenMap.get(id) || [];
+      let total = kids.length;
+      for (const k of kids) {
+        total += countDesc(k.id, stack);
+      }
+      descMap.set(id, total);
+      return total;
+    };
+
+    const foldable: string[] = [];
+    for (const n of nodes) {
+      if ((childrenMap.get(n.id)?.length || 0) > 0) {
+        foldable.push(n.id);
+        countDesc(n.id);
+      }
+    }
+
+    return {
+      directChildrenMap: childrenMap,
+      descendantCountMap: descMap,
+      foldableGroupIds: foldable,
+    };
+  }, [nodes]);
+
+  const toggleGroupFold = (id: string) => {
+    setCollapsedGroupIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
     sounds.playClick();
   };
+
+  const expandNodeAncestors = (id: string) => {
+    const toExpand: string[] = [];
+    let cur = nodes.find(n => n.id === id)?.parentId || null;
+    const guard = new Set<string>();
+    while (cur && !guard.has(cur)) {
+      guard.add(cur);
+      toExpand.push(cur);
+      cur = nodes.find(n => n.id === cur)?.parentId || null;
+    }
+    if (toExpand.length === 0) return;
+    setCollapsedGroupIds(prev => {
+      if (!toExpand.some(pid => prev.has(pid))) return prev;
+      const next = new Set(prev);
+      toExpand.forEach(pid => next.delete(pid));
+      return next;
+    });
+  };
+
+  // Auto-unfold ancestors if a hidden child node gets selected from the 3D viewport
+  useEffect(() => {
+    if (activeNodeId) {
+      expandNodeAncestors(activeNodeId);
+    }
+  }, [activeNodeId]);
+
+  const allFolded =
+    foldableGroupIds.length > 0 && foldableGroupIds.every(id => collapsedGroupIds.has(id));
+
+  const handleToggleFoldAll = () => {
+    if (allFolded) {
+      setCollapsedGroupIds(new Set());
+    } else {
+      setCollapsedGroupIds(new Set(foldableGroupIds));
+    }
+    sounds.playClick();
+  };
+
+  useLayoutEffect(() => {
+    if (prevCollapsedRef.current !== isCollapsed) {
+      setAnimMode(isCollapsed ? 'out' : 'in');
+      prevCollapsedRef.current = isCollapsed;
+    }
+  }, [isCollapsed]);
+
+  const toggleCollapse = (collapsed: boolean) => {
+    if (collapsed) setOpenActionMenu(null);
+    if (onToggleCollapsed) {
+      onToggleCollapsed(collapsed);
+    } else {
+      setInternalCollapsed(collapsed);
+    }
+    sounds.playClick();
+  };
+
+  // Close rightward row action flyout on outside click, Escape, or panel collapse
+  useEffect(() => {
+    if (!openActionMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (flyoutRef.current?.contains(target)) return;
+      if (target?.closest('[data-outliner-flyout-trigger="true"]')) return;
+      setOpenActionMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenActionMenu(null);
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openActionMenu]);
+
+  useEffect(() => {
+    if (isCollapsed && openActionMenu) {
+      setOpenActionMenu(null);
+    }
+  }, [isCollapsed, openActionMenu]);
+
+  const openRowActionMenu = (nodeId: string, anchorEl: HTMLElement) => {
+    setOpenActionMenu(prev => {
+      if (prev && prev.nodeId === nodeId) {
+        return null;
+      }
+      const rowRect = anchorEl.getBoundingClientRect();
+      const panelRect = panelRef.current?.getBoundingClientRect();
+      const left = (panelRect ? panelRect.right : rowRect.right) + 4;
+      const rawTop = rowRect.top + rowRect.height * 0.5;
+      const top = Math.max(24, Math.min(window.innerHeight - 24, rawTop));
+      return { nodeId, top, left };
+    });
+    sounds.playTick();
+  };
+
+  const flyoutNode = useMemo(
+    () => (openActionMenu ? nodes.find(n => n.id === openActionMenu.nodeId) || null : null),
+    [openActionMenu, nodes]
+  );
 
   const isDescendant = (allNodes: SceneNode[], targetId: string, ancestorId: string): boolean => {
     if (targetId === ancestorId) return true;
@@ -90,28 +297,49 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
     return false;
   };
 
+  const markDescendantsVisited = (parentId: string, visited: Set<string>) => {
+    const kids = directChildrenMap.get(parentId) || [];
+    for (const k of kids) {
+      if (visited.has(k.id)) continue;
+      visited.add(k.id);
+      markDescendantsVisited(k.id, visited);
+    }
+  };
+
   const flattenTree = (
     allNodes: SceneNode[],
     parentId: string | null = null,
     depth: number = 0,
     visited: Set<string> = new Set()
-  ): { node: SceneNode; depth: number }[] => {
+  ): { node: SceneNode; depth: number; hasChildren: boolean; descendantCount: number }[] => {
     const directChildren = allNodes.filter(n => n.parentId === parentId);
-    let result: { node: SceneNode; depth: number }[] = [];
+    let result: { node: SceneNode; depth: number; hasChildren: boolean; descendantCount: number }[] = [];
 
     directChildren.forEach(child => {
       if (visited.has(child.id)) return;
       visited.add(child.id);
-      result.push({ node: child, depth });
-      result = result.concat(flattenTree(allNodes, child.id, depth + 1, visited));
+      const hasChildren = (directChildrenMap.get(child.id)?.length || 0) > 0;
+      const descendantCount = descendantCountMap.get(child.id) || 0;
+      result.push({ node: child, depth, hasChildren, descendantCount });
+      if (hasChildren && collapsedGroupIds.has(child.id)) {
+        markDescendantsVisited(child.id, visited);
+      } else {
+        result = result.concat(flattenTree(allNodes, child.id, depth + 1, visited));
+      }
     });
 
     if (parentId === null) {
       allNodes.forEach(orphan => {
         if (!visited.has(orphan.id)) {
           visited.add(orphan.id);
-          result.push({ node: orphan, depth: 0 });
-          result = result.concat(flattenTree(allNodes, orphan.id, 1, visited));
+          const hasChildren = (directChildrenMap.get(orphan.id)?.length || 0) > 0;
+          const descendantCount = descendantCountMap.get(orphan.id) || 0;
+          result.push({ node: orphan, depth: 0, hasChildren, descendantCount });
+          if (hasChildren && collapsedGroupIds.has(orphan.id)) {
+            markDescendantsVisited(orphan.id, visited);
+          } else {
+            result = result.concat(flattenTree(allNodes, orphan.id, 1, visited));
+          }
         }
       });
     }
@@ -151,6 +379,12 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
     e.preventDefault();
     if (!draggedNodeId || draggedNodeId === targetId || isDescendant(nodes, targetId, draggedNodeId)) return;
     onSetNodeParent?.(draggedNodeId, targetId);
+    setCollapsedGroupIds(prev => {
+      if (!prev.has(targetId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetId);
+      return next;
+    });
     onSelectNode(draggedNodeId);
     sounds.playClick();
     handleDragEnd();
@@ -182,20 +416,24 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
 
   const draggedNode = nodes.find(n => n.id === draggedNodeId);
 
+  const panelAnimClass =
+    animMode === 'in'
+      ? 'vb-panel-left-in'
+      : animMode === 'out'
+        ? 'vb-panel-left-out'
+        : '';
+
   return (
-    <aside
-      className={`relative shrink-0 bg-[#181a1f] border-r border-[#2a2e36] overflow-hidden text-xs text-zinc-300 select-none transition-[width] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-        isCollapsed ? 'w-8' : 'w-64'
-      }`}
-    >
-      {/* Collapsed Rail Overlay */}
+    <aside className="absolute top-0 bottom-0 left-0 z-20 pointer-events-none text-xs text-zinc-300 select-none">
+      {/* Collapsed Rail Overlay (bounces cleanly from left edge when collapsed) */}
       <div
         onClick={() => isCollapsed && toggleCollapse(false)}
-        className={`absolute inset-0 z-10 flex flex-col items-center py-2 space-y-3 bg-[#181a1f] cursor-pointer transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`absolute top-0 bottom-0 left-0 w-8 z-10 flex flex-col items-center py-2 space-y-3 bg-[#181a1f] border-r border-[#2a2e36] cursor-pointer ${
           isCollapsed
-            ? 'opacity-100 translate-x-0 pointer-events-auto delay-75'
-            : 'opacity-0 -translate-x-2 pointer-events-none'
+            ? `pointer-events-auto ${animMode === 'out' ? 'vb-rail-left-in' : ''}`
+            : 'pointer-events-none opacity-0'
         }`}
+        style={isCollapsed && animMode === 'out' ? { animationDelay: '120ms' } : undefined}
         title="Open Outliner"
       >
         <button
@@ -213,13 +451,18 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
         </span>
       </div>
 
-      {/* Fixed-width Inner Sheet (slides without text reflow) */}
+      {/* Fixed-width GPU-Sliding Panel (zero width/layout reflow) */}
       <div
-        className={`w-64 h-full flex flex-col transition-[transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          isCollapsed
-            ? '-translate-x-6 opacity-0 pointer-events-none'
-            : 'translate-x-0 opacity-100 pointer-events-auto'
+        ref={panelRef}
+        aria-hidden={isCollapsed}
+        className={`relative z-20 w-64 h-full bg-[#181a1f] border-r border-[#2a2e36] flex flex-col ${panelAnimClass} ${
+          isCollapsed ? 'pointer-events-none' : 'pointer-events-auto'
         }`}
+        style={
+          animMode === 'none' && isCollapsed
+            ? { transform: 'translate3d(-256px, 0, 0)' }
+            : undefined
+        }
       >
         {/* Header */}
         <div className="h-9 px-2.5 border-b border-[#2a2e36] flex items-center justify-between bg-[#14161a] shrink-0">
@@ -231,6 +474,19 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
             <span className="text-[10px] font-mono text-zinc-500">
               {nodes.length}
             </span>
+            {foldableGroupIds.length > 0 && (
+              <button
+                onClick={handleToggleFoldAll}
+                className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
+                title={allFolded ? 'Expand All Groups' : 'Collapse All Groups'}
+              >
+                {allFolded ? (
+                  <ChevronsUpDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronsDownUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center space-x-1">
@@ -292,18 +548,29 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
       )}
 
       {/* Scene Graph List */}
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-        {treeItems.map(({ node, depth }) => {
+      <div
+        onScroll={() => {
+          if (openActionMenu) setOpenActionMenu(null);
+        }}
+        className="flex-1 overflow-y-auto p-1.5 space-y-0.5"
+      >
+        {treeItems.map(({ node, depth, hasChildren, descendantCount }) => {
           const isSelected = node.id === activeNodeId;
           const isController = !!node.isController;
           const isDragging = node.id === draggedNodeId;
           const isDropTarget = node.id === dropTargetId && draggedNodeId !== node.id;
+          const isFolded = hasChildren && collapsedGroupIds.has(node.id);
+          const isMenuOpen = openActionMenu?.nodeId === node.id;
+          const isIsolated = isolatedNodeId === node.id;
 
           return (
             <div
               key={node.id}
               draggable={editingNodeId !== node.id}
-              onDragStart={(e) => handleDragStart(e, node.id)}
+              onDragStart={(e) => {
+                if (openActionMenu) setOpenActionMenu(null);
+                handleDragStart(e, node.id);
+              }}
               onDragEnd={handleDragEnd}
               onDragOver={(e) => handleDragOverItem(e, node.id)}
               onDragLeave={() => handleDragLeaveItem(node.id)}
@@ -312,40 +579,90 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                 onSelectNode(node.id);
                 sounds.playClick();
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                onSelectNode(node.id);
+                openRowActionMenu(node.id, e.currentTarget);
+              }}
               onDoubleClick={() => {
                 if (onRenameNode) {
+                  setOpenActionMenu(null);
                   setEditingNodeId(node.id);
                   setEditingName(node.name);
                 }
               }}
-              style={{ paddingLeft: `${Math.max(4, depth * 12 + 4)}px` }}
-              className={`group relative flex flex-col pr-1.5 py-1 cursor-pointer transition-colors select-none border ${
+              style={{ paddingLeft: `${Math.max(4, depth * 10 + 4)}px` }}
+              className={`group relative flex flex-col pr-1 py-1 cursor-pointer transition-colors select-none border ${
                 isDropTarget
                   ? 'border-[#4da3ff] bg-[#253244] text-white'
                   : isDragging
                   ? 'opacity-40 border-dashed border-zinc-500 bg-[#121418]'
                   : isSelected
                   ? 'bg-[#253244] border-[#3b5272] text-white font-medium'
+                  : isMenuOpen
+                  ? 'bg-[#1f2633] border-[#3b5272]/70 text-zinc-100'
                   : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
               }`}
             >
-              <div className="flex items-center justify-between w-full">
+              {/* Subtle vertical hierarchy guide lines for nested nodes */}
+              {depth > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#2a2e36]/80"
+                  style={{ left: `${depth * 10 - 2}px` }}
+                />
+              )}
+
+              <div className="flex items-center justify-between w-full gap-1">
                 <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
                   <div
-                    className="p-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
+                    className="p-0.5 -ml-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
                     title="Drag to reparent"
                   >
                     <GripVertical className="w-3 h-3" />
                   </div>
 
-                  {depth > 0 && (
-                    <CornerDownRight className="w-3 h-3 text-zinc-600 shrink-0" />
+                  {hasChildren ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleGroupFold(node.id);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className="p-0.5 -ml-0.5 text-zinc-400 hover:text-white transition shrink-0"
+                      title={isFolded ? 'Expand group' : 'Collapse group'}
+                    >
+                      {isFolded ? (
+                        <ChevronRight className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                  ) : (
+                    <span className="w-2.5 shrink-0" />
                   )}
 
                   {isController ? (
-                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                    <SlidersHorizontal
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        !node.visible ? 'text-amber-400/40' : 'text-amber-400'
+                      }`}
+                    />
                   ) : (
-                    <Box className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-[#4da3ff]' : 'text-zinc-500'}`} />
+                    <Box
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        !node.visible
+                          ? 'text-zinc-600'
+                          : isIsolated
+                          ? 'text-amber-400'
+                          : node.linkedGroupId
+                          ? 'text-cyan-400'
+                          : isSelected
+                          ? 'text-[#4da3ff]'
+                          : 'text-zinc-500'
+                      }`}
+                    />
                   )}
 
                   {editingNodeId === node.id ? (
@@ -362,80 +679,52 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
                       className="bg-[#121418] border border-[#4da3ff] text-zinc-100 text-[11px] px-1 py-0 outline-none flex-1 min-w-0"
                     />
                   ) : (
-                    <span className="truncate text-[11px] leading-tight" title="Double-click to rename">
+                    <span
+                      className={`truncate text-[11px] leading-tight ${
+                        !node.visible ? 'opacity-45 line-through decoration-zinc-500' : ''
+                      }`}
+                      title={`${node.name}${isController ? ' (Controller)' : ''}${node.linkedGroupId ? ' (Linked)' : ''}${!node.visible ? ' — Hidden' : ''} • Double-click to rename, drag to reparent`}
+                    >
                       {node.name}
                     </span>
                   )}
 
-                  {isController && (
-                    <span className="text-[9px] font-mono text-amber-400/80 uppercase shrink-0">
-                      [CTRL]
+                  {isFolded && (
+                    <span
+                      className="px-1 py-0 bg-[#121418] border border-[#2a2e36] text-[9px] font-mono text-zinc-400 shrink-0"
+                      title={`${descendantCount} nested ${descendantCount === 1 ? 'part' : 'parts'}`}
+                    >
+                      {descendantCount}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center space-x-0.5 shrink-0 opacity-75 group-hover:opacity-100 ml-1">
-                  {node.parentId && onSetNodeParent && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSetNodeParent(node.id, null);
-                        sounds.playClick();
-                      }}
-                      className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
-                      title="Unparent to Root"
-                    >
-                      <CornerUpLeft className="w-3 h-3" />
-                    </button>
+                {/* Single compact trigger icon — unfolds full action bar to the right */}
+                <button
+                  type="button"
+                  data-outliner-flyout-trigger="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openRowActionMenu(node.id, e.currentTarget);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className={`p-0.5 shrink-0 border transition ${
+                    isMenuOpen
+                      ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                      : isIsolated
+                      ? 'border-amber-500/50 bg-amber-950/60 text-amber-300'
+                      : !node.visible
+                      ? 'border-transparent text-zinc-600 hover:text-zinc-200 hover:bg-[#252a34]'
+                      : 'border-transparent text-zinc-500 opacity-70 group-hover:opacity-100 hover:text-zinc-100 hover:bg-[#252a34]'
+                  }`}
+                  title={isMenuOpen ? 'Close Actions' : 'Open Node Actions →'}
+                >
+                  {isMenuOpen ? (
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
                   )}
-
-                  {onToggleIsolateNode && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleIsolateNode(node.id);
-                      }}
-                      className={`p-0.5 transition ${
-                        isolatedNodeId === node.id
-                          ? 'text-amber-300 bg-amber-950/80'
-                          : 'text-zinc-500 hover:text-[#4da3ff]'
-                      }`}
-                      title={isolatedNodeId === node.id ? 'Exit Solo (Esc)' : 'Solo Edit Part (I)'}
-                    >
-                      <Focus className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleNodeVisibility(node.id);
-                      sounds.playClick();
-                    }}
-                    className="p-0.5 text-zinc-400 hover:text-zinc-100 transition"
-                    title={node.visible ? 'Hide' : 'Show'}
-                  >
-                    {node.visible ? (
-                      <Eye className="w-3.5 h-3.5" />
-                    ) : (
-                      <EyeOff className="w-3.5 h-3.5 text-zinc-600" />
-                    )}
-                  </button>
-
-                  {nodes.length > 1 && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteNode(node.id);
-                        sounds.playClick();
-                      }}
-                      className="p-0.5 text-zinc-500 hover:text-red-400 transition"
-                      title="Delete Node"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+                </button>
               </div>
 
               {isDropTarget && (
@@ -449,32 +738,74 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
         })}
       </div>
 
-      {/* Active Node Transform Inspector */}
+      {/* Active Node Transform Inspector (Collapsible so Outliner Tree stays spacious) */}
       {activeNode && (
-        <div className="p-2.5 border-t border-[#2a2e36] bg-[#14161a] flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-1.5 truncate max-w-[145px]">
+        <div className="p-2 border-t border-[#2a2e36] bg-[#14161a] flex flex-col gap-2 shrink-0">
+          <div className="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setShowTransformDetails(v => !v);
+                sounds.playClick();
+              }}
+              className="flex items-center space-x-1.5 min-w-0 flex-1 text-left group py-0.5"
+              title={showTransformDetails ? 'Hide Transform & Size' : 'Show Transform & Size'}
+            >
+              {showTransformDetails ? (
+                <ChevronDown className="w-3 h-3 text-zinc-500 group-hover:text-zinc-200 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 text-zinc-500 group-hover:text-zinc-200 shrink-0" />
+              )}
               {activeNode.isController ? (
                 <SlidersHorizontal className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               ) : (
                 <Box className="w-3.5 h-3.5 text-[#4da3ff] shrink-0" />
               )}
-              <span className="text-[11px] text-zinc-200 font-medium truncate">
+              <span className="text-[11px] text-zinc-200 group-hover:text-white font-medium truncate">
                 {activeNode.name}
               </span>
-            </div>
+            </button>
+
+            {onFitPartBounds && !activeNode.isController && activeOccupiedBounds && (
+              <button
+                type="button"
+                onClick={() => onFitPartBounds(activeNode.id)}
+                className={`flex items-center space-x-1 px-1.5 py-0.5 border text-[10px] shrink-0 transition ${
+                  activeHasEmptyPadding
+                    ? 'bg-[#1c2838] hover:bg-[#25354a] border-[#4da3ff]/70 text-[#4da3ff]'
+                    : 'bg-[#1f2229] hover:bg-[#282c35] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                }`}
+                title={
+                  activeHasEmptyPadding
+                    ? `Fit Bounds to Voxels (${activeNode.size[0]}×${activeNode.size[1]}×${activeNode.size[2]} → ${activeOccupiedBounds.width}×${activeOccupiedBounds.height}×${activeOccupiedBounds.depth}) — trims empty air & keeps world position`
+                    : `Bounds Already Tight (${activeNode.size[0]}×${activeNode.size[1]}×${activeNode.size[2]})`
+                }
+              >
+                <Crop className="w-3 h-3" />
+                <span>Fit</span>
+              </button>
+            )}
 
             <button
               onClick={() => {
+                setCollapsedGroupIds(prev => {
+                  if (!prev.has(activeNode.id)) return prev;
+                  const next = new Set(prev);
+                  next.delete(activeNode.id);
+                  return next;
+                });
                 onAddChildNode(activeNode.id);
                 sounds.playClick();
               }}
-              className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] text-[10px] text-zinc-300 hover:text-white"
+              className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] text-[10px] text-zinc-300 hover:text-white shrink-0"
               title="Add Child Part"
             >
               + Child
             </button>
           </div>
+
+          {showTransformDetails && (
+            <div className="flex flex-col gap-2 pt-0.5">
 
           {onSetNodeParent && (
             <div className="flex items-center space-x-1.5 bg-[#121418] px-2 py-1 border border-[#2a2e36]">
@@ -502,63 +833,482 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = ({
             </div>
           )}
 
-          {/* Numeric Transform */}
+          {/* Dimensions & Optional Unit Scale */}
+          {!activeNode.isController && (() => {
+            const scaleCfg = getUnitScaleConfig(unitScale);
+            const vpm = scaleCfg.voxelsPerMeter;
+            return (
+              <div className="bg-[#121418] border border-[#2a2e36] px-2 py-1.5 space-y-1 text-[10px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-500 flex items-center space-x-1">
+                    <Ruler className="w-3 h-3 text-[#4da3ff]" />
+                    <span>Size</span>
+                  </span>
+                  <span className="font-mono text-[9px] text-zinc-500">
+                    {vpm ? scaleCfg.shortLabel : 'Voxels'}
+                  </span>
+                </div>
+                {activeOccupiedBounds && (
+                  <div className="flex items-center justify-between font-mono">
+                    <span className="text-zinc-400">Model</span>
+                    {vpm ? (
+                      <span className="text-[#4da3ff] font-semibold">
+                        {formatMetricDimensions(
+                          [
+                            activeOccupiedBounds.width,
+                            activeOccupiedBounds.height,
+                            activeOccupiedBounds.depth,
+                          ],
+                          vpm
+                        )}
+                        <span className="text-zinc-500 font-normal ml-1">
+                          ({activeOccupiedBounds.width}×{activeOccupiedBounds.height}×{activeOccupiedBounds.depth})
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-[#4da3ff] font-semibold">
+                        {activeOccupiedBounds.width}×{activeOccupiedBounds.height}×{activeOccupiedBounds.depth} vx
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center justify-between font-mono">
+                  <span className="text-zinc-500">Grid</span>
+                  {vpm ? (
+                    <span className="text-zinc-300">
+                      {formatMetricDimensions(activeNode.size, vpm)}
+                      <span className="text-zinc-500 ml-1">
+                        ({activeNode.size[0]}×{activeNode.size[1]}×{activeNode.size[2]})
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-zinc-300">
+                      {activeNode.size[0]}×{activeNode.size[1]}×{activeNode.size[2]} vx
+                    </span>
+                  )}
+                </div>
+                {onFitPartBounds && activeOccupiedBounds && (
+                  <div className="pt-1 mt-1 border-t border-[#232730] flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onFitPartBounds(activeNode.id)}
+                      className={`flex-1 flex items-center justify-center space-x-1.5 py-1 px-2 border text-[10px] font-medium transition ${
+                        activeHasEmptyPadding
+                          ? 'bg-[#1c2838] hover:bg-[#25354a] border-[#4da3ff]/70 text-[#4da3ff]'
+                          : 'bg-[#181b21] hover:bg-[#1f232b] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Auto-trim empty padding so the part grid matches its exact voxel bounds while locking world position"
+                    >
+                      {activeHasEmptyPadding ? (
+                        <>
+                          <Crop className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            Fit Bounds ({activeOccupiedBounds.width}×{activeOccupiedBounds.height}×{activeOccupiedBounds.depth})
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-3 h-3 shrink-0 text-emerald-400" />
+                          <span>Bounds Tight</span>
+                        </>
+                      )}
+                    </button>
+                    {onFitAllPartsBounds && solidPartCount > 1 && (
+                      <button
+                        type="button"
+                        onClick={onFitAllPartsBounds}
+                        className="px-2 py-1 bg-[#181b21] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff]/70 text-[10px] text-zinc-300 hover:text-[#4da3ff] shrink-0 transition"
+                        title="Auto-trim empty padding on every part in the scene (single Undo step)"
+                      >
+                        Fit All
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Numeric Transform (hidden in Animate mode where the right Animate Inspector owns Position & Pitch/Yaw/Roll) */}
+          {persona !== 'animate' && (
           <div className="space-y-1.5 pt-1 border-t border-[#2a2e36]">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="text-zinc-400 flex items-center space-x-1">
-                <Move className="w-3 h-3 text-zinc-500" />
-                <span>Pos</span>
-              </span>
-              <div className="flex items-center space-x-1">
-                {['X', 'Y', 'Z'].map((axis, i) => (
-                  <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
-                    <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={activeNode.position[i]}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        const pos = [...activeNode.position] as [number, number, number];
-                        pos[i] = val;
-                        onUpdateNodeTransform(activeNode.id, pos, activeNode.rotation, activeNode.pivot);
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-zinc-400 flex items-center space-x-1">
+                  <Move className="w-3 h-3 text-zinc-500" />
+                  <span>Pos</span>
+                </span>
+                <div className="flex items-center space-x-1">
+                  {['X', 'Y', 'Z'].map((axis, i) => (
+                    <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
+                      <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={activeNode.position[i]}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          const pos = [...activeNode.position] as [number, number, number];
+                          pos[i] = val;
+                          onUpdateNodeTransform(activeNode.id, pos, activeNode.rotation, activeNode.pivot);
+                        }}
+                        className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {(() => {
+                const vpm = getUnitScaleConfig(unitScale).voxelsPerMeter;
+                if (!vpm) return null;
+                return (
+                  <div className="text-right font-mono text-[9px] text-zinc-500">
+                    {formatMetersFixed(activeNode.position[0], vpm)}, {formatMetersFixed(activeNode.position[1], vpm)}, {formatMetersFixed(activeNode.position[2], vpm)}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="space-y-1.5 pt-1 border-t border-[#2a2e36]/60">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="text-zinc-400 flex items-center space-x-1">
+                  <RotateCw className="w-3 h-3 text-zinc-500" />
+                  <span>Rot</span>
+                </span>
+                <div className="flex items-center space-x-1">
+                  {[15, 45, 90].map(step => (
+                    <button
+                      key={step}
+                      onClick={() => {
+                        setRotStep(step);
+                        sounds.playClick();
                       }}
-                      className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
-                    />
+                      className={`px-1 py-0 text-[9px] font-mono border transition ${
+                        rotStep === step
+                          ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                          : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-200'
+                      }`}
+                      title={`Rotation Step ${step}°`}
+                    >
+                      {step}°
+                    </button>
+                  ))}
+                  <button
+                    onClick={() => {
+                      onUpdateNodeTransform(activeNode.id, activeNode.position, [0, 0, 0], activeNode.pivot);
+                      sounds.playClick();
+                    }}
+                    className="px-1 py-0 text-[9px] bg-[#121418] border border-[#2a2e36] text-zinc-500 hover:text-zinc-200 transition"
+                    title="Reset Rotation to 0°"
+                  >
+                    0°
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  { axis: 'X', color: 'text-red-400' },
+                  { axis: 'Y', color: 'text-emerald-400' },
+                  { axis: 'Z', color: 'text-sky-400' },
+                ] as const).map(({ axis, color }, i) => (
+                  <div
+                    key={axis}
+                    className="flex flex-col bg-[#121418] border border-[#2a2e36] p-1 space-y-1"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[9px] font-mono font-semibold ${color}`}>{axis}</span>
+                      <input
+                        type="number"
+                        step={rotStep}
+                        value={activeNode.rotation[i]}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value) || 0;
+                          const rot = [...activeNode.rotation] as [number, number, number];
+                          rot[i] = val;
+                          onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
+                        }}
+                        className="w-10 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-0.5">
+                      <button
+                        onClick={() => {
+                          const rot = [...activeNode.rotation] as [number, number, number];
+                          rot[i] = Math.round(rot[i] - rotStep);
+                          onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
+                          sounds.playClick();
+                        }}
+                        className="flex items-center justify-center py-0.5 bg-[#1a1d24] hover:bg-[#253244] border border-[#2a2e36] text-zinc-400 hover:text-white transition"
+                        title={`Rotate ${axis} -${rotStep}°`}
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          const rot = [...activeNode.rotation] as [number, number, number];
+                          rot[i] = Math.round(rot[i] + rotStep);
+                          onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
+                          sounds.playClick();
+                        }}
+                        className="flex items-center justify-center py-0.5 bg-[#1a1d24] hover:bg-[#253244] border border-[#2a2e36] text-zinc-400 hover:text-white transition"
+                        title={`Rotate ${axis} +${rotStep}°`}
+                      >
+                        <RotateCw className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="text-zinc-400 flex items-center space-x-1">
-                <RotateCw className="w-3 h-3 text-zinc-500" />
-                <span>Rot</span>
-              </span>
-              <div className="flex items-center space-x-1">
-                {['X', 'Y', 'Z'].map((axis, i) => (
-                  <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
-                    <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
-                    <input
-                      type="number"
-                      step="5"
-                      value={activeNode.rotation[i]}
-                      onChange={(e) => {
-                        const val = parseFloat(e.target.value) || 0;
-                        const rot = [...activeNode.rotation] as [number, number, number];
-                        rot[i] = val;
-                        onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
-                      }}
-                      className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
-                    />
+            {/* VE-2 Pivot Point Presets & Numeric Offset (mesh stays locked in place) */}
+            {!activeNode.isController && (
+              <div className="space-y-1.5 pt-1 border-t border-[#2a2e36]/60">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-zinc-400 flex items-center space-x-1">
+                    <Crosshair className="w-3 h-3 text-amber-400" />
+                    <span>Pivot</span>
+                  </span>
+                  <div className="flex items-center space-x-1">
+                    {(
+                      [
+                        { id: 'center', label: 'Center' },
+                        { id: 'bottom', label: 'Bottom' },
+                        { id: 'top', label: 'Top' },
+                      ] as const
+                    ).map(preset => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          const bounds = activeOccupiedBounds;
+                          const cx = bounds
+                            ? (bounds.minX + bounds.maxX + 1) * 0.5
+                            : activeNode.size[0] * 0.5;
+                          const cz = bounds
+                            ? (bounds.minZ + bounds.maxZ + 1) * 0.5
+                            : activeNode.size[2] * 0.5;
+                          const cy =
+                            preset.id === 'bottom'
+                              ? bounds
+                                ? bounds.minY
+                                : 0
+                              : preset.id === 'top'
+                                ? bounds
+                                  ? bounds.maxY + 1
+                                  : activeNode.size[1]
+                                : bounds
+                                  ? (bounds.minY + bounds.maxY + 1) * 0.5
+                                  : activeNode.size[1] * 0.5;
+
+                          const comp = computePivotWithCompensation(
+                            activeNode.position,
+                            activeNode.rotation,
+                            activeNode.pivot,
+                            [cx, cy, cz]
+                          );
+                          onUpdateNodeTransform(
+                            activeNode.id,
+                            comp.position,
+                            activeNode.rotation,
+                            comp.pivot
+                          );
+                          sounds.playClick();
+                        }}
+                        className="px-1.5 py-0 text-[9px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-400 hover:text-[#4da3ff] transition"
+                        title={`Set Pivot to ${preset.label} (keeps voxels stationary)`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
                   </div>
-                ))}
+                </div>
+                <div className="flex items-center justify-end space-x-1">
+                  {['X', 'Y', 'Z'].map((axis, i) => (
+                    <div
+                      key={axis}
+                      className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]"
+                    >
+                      <span className="text-[9px] font-mono text-amber-400/80 mr-1">{axis}</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={activeNode.pivot[i]}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          if (!Number.isFinite(val)) return;
+                          const nextPiv = [...activeNode.pivot] as [number, number, number];
+                          nextPiv[i] = val;
+                          const comp = computePivotWithCompensation(
+                            activeNode.position,
+                            activeNode.rotation,
+                            activeNode.pivot,
+                            nextPiv
+                          );
+                          onUpdateNodeTransform(
+                            activeNode.id,
+                            comp.position,
+                            activeNode.rotation,
+                            comp.pivot
+                          );
+                        }}
+                        className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
+          )}
+            </div>
+          )}
         </div>
       )}
       </div>
+
+      {/* Horizontal Rightward-Unfolding Node Action Flyout */}
+      {openActionMenu && flyoutNode && !isCollapsed && (
+        <div
+          ref={flyoutRef}
+          style={{ top: `${openActionMenu.top}px`, left: `${openActionMenu.left}px` }}
+          className="fixed z-50 pointer-events-auto vb-flyout-right flex items-center space-x-0.5 px-1.5 py-1 bg-[#16191f] border border-[#3b5272] shadow-2xl"
+        >
+          {/* Left connector notch pointing back to the active row */}
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-[5px] top-1/2 -translate-y-1/2 w-2 h-2 rotate-45 bg-[#16191f] border-l border-b border-[#3b5272]"
+          />
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleNodeVisibility(flyoutNode.id);
+              sounds.playClick();
+            }}
+            className={`p-1 transition ${
+              flyoutNode.visible
+                ? 'text-zinc-200 hover:text-white hover:bg-[#253244]'
+                : 'text-zinc-500 bg-[#101216] hover:text-zinc-200'
+            }`}
+            title={flyoutNode.visible ? 'Hide Part' : 'Show Part'}
+          >
+            {flyoutNode.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          </button>
+
+          {onToggleIsolateNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleIsolateNode(flyoutNode.id);
+              }}
+              className={`p-1 transition ${
+                isolatedNodeId === flyoutNode.id
+                  ? 'text-amber-300 bg-amber-950/80'
+                  : 'text-zinc-400 hover:text-[#4da3ff] hover:bg-[#253244]'
+              }`}
+              title={isolatedNodeId === flyoutNode.id ? 'Exit Solo (Esc)' : 'Solo Edit Part (I)'}
+            >
+              <Focus className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {!flyoutNode.isController && onDuplicateLinkedNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDuplicateLinkedNode(flyoutNode.id);
+                setOpenActionMenu(null);
+                sounds.playClick();
+              }}
+              className={`p-1 transition ${
+                flyoutNode.linkedGroupId
+                  ? 'text-cyan-400 hover:text-cyan-200 hover:bg-[#253244]'
+                  : 'text-zinc-400 hover:text-cyan-300 hover:bg-[#253244]'
+              }`}
+              title="Duplicate Linked Instance (edits sync live)"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCollapsedGroupIds(prev => {
+                if (!prev.has(flyoutNode.id)) return prev;
+                const next = new Set(prev);
+                next.delete(flyoutNode.id);
+                return next;
+              });
+              onAddChildNode(flyoutNode.id);
+              setOpenActionMenu(null);
+              sounds.playClick();
+            }}
+            className="p-1 text-zinc-400 hover:text-[#4da3ff] hover:bg-[#253244] transition"
+            title="Add Child Part"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+
+          {onRenameNode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenActionMenu(null);
+                setEditingNodeId(flyoutNode.id);
+                setEditingName(flyoutNode.name);
+                sounds.playClick();
+              }}
+              className="p-1 text-zinc-400 hover:text-zinc-100 hover:bg-[#253244] transition"
+              title="Rename Part"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {flyoutNode.parentId && onSetNodeParent && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSetNodeParent(flyoutNode.id, null);
+                setOpenActionMenu(null);
+                sounds.playClick();
+              }}
+              className="p-1 text-zinc-400 hover:text-zinc-100 hover:bg-[#253244] transition"
+              title="Unparent to Root"
+            >
+              <CornerUpLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {nodes.length > 1 && (
+            <>
+              <span className="w-px h-4 bg-[#2a2e36] mx-0.5" />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenActionMenu(null);
+                  onDeleteNode(flyoutNode.id);
+                  sounds.playClick();
+                }}
+                className="p-1 text-zinc-400 hover:text-red-400 hover:bg-red-950/50 transition"
+                title="Delete Part"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </aside>
   );
-};
+});

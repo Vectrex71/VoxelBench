@@ -3,8 +3,43 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PaletteColor, SceneNode } from '../types/voxel';
+import { AnimationClip, PaletteColor, SceneNode } from '../types/voxel';
 import { generateDefaultPalette } from './palette';
+import { createArmoredScoutPreset } from './heroPresets';
+import { createCyberHoundPreset } from './cyberHoundPreset';
+export {
+  createArmoredScoutPreset,
+  createLighthouseHarborPreset,
+  createMechHangarPreset,
+  createModularHovercraftPreset,
+} from './heroPresets';
+
+/**
+ * Helper to create a clean default animation clip from optional existing node keyframes
+ */
+export function createDefaultClip(
+  nodes: SceneNode[] = [],
+  name: string = 'Animation 1',
+  duration: number = 2
+): AnimationClip {
+  const tracks: AnimationClip['tracks'] = {};
+  nodes.forEach(n => {
+    if (n.keyframes && n.keyframes.length > 0) {
+      tracks[n.id] = n.keyframes.map(k => ({
+        time: k.time,
+        position: [...k.position] as [number, number, number],
+        rotation: [...k.rotation] as [number, number, number],
+        ...(k.scale ? { scale: [...k.scale] as [number, number, number] } : {}),
+      }));
+    }
+  });
+  return {
+    id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    duration,
+    tracks,
+  };
+}
 
 /**
  * Creates an empty scene with a single 32x32x32 node
@@ -12,6 +47,7 @@ import { generateDefaultPalette } from './palette';
 export function createEmptyModel(size: [number, number, number] = [32, 32, 32]): {
   nodes: SceneNode[];
   palette: PaletteColor[];
+  clips: AnimationClip[];
 } {
   const palette = generateDefaultPalette();
   const voxels = new Uint8Array(size[0] * size[1] * size[2]);
@@ -43,17 +79,26 @@ export function createEmptyModel(size: [number, number, number] = [32, 32, 32]):
   return {
     nodes: [rootNode],
     palette,
+    clips: [
+      {
+        id: 'clip-default',
+        name: 'Animation 1',
+        duration: 2,
+        tracks: {},
+      },
+    ],
   };
 }
 
 /**
  * Preset 1: Fully Rigged Animated Cyber Mech / Robot
  * Complete with Torso, Head, Left Arm, Right Arm, Left Leg, Right Leg,
- * custom pivot joints, and a 60-frame walking/idle animation!
+ * custom pivot joints, and editable Walk, Idle & Wave animation clips!
  */
 export function createRiggedRobotPreset(): {
   nodes: SceneNode[];
   palette: PaletteColor[];
+  clips: AnimationClip[];
 } {
   const palette = generateDefaultPalette();
 
@@ -239,11 +284,11 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [0, 16, 0], rotation: [0, 0, 0] },
-      { frame: 15, position: [0, 16.5, 0], rotation: [1.5, 0, 0] },
-      { frame: 30, position: [0, 16, 0], rotation: [0, 0, 0] },
-      { frame: 45, position: [0, 16.5, 0], rotation: [1.5, 0, 0] },
-      { frame: 60, position: [0, 16, 0], rotation: [0, 0, 0] },
+      { time: 0, position: [0, 16, 0], rotation: [0, 0, 0] },
+      { time: 0.5, position: [0, 16.5, 0], rotation: [1.5, 0, 0] },
+      { time: 1.0, position: [0, 16, 0], rotation: [0, 0, 0] },
+      { time: 1.5, position: [0, 16.5, 0], rotation: [1.5, 0, 0] },
+      { time: 2.0, position: [0, 16, 0], rotation: [0, 0, 0] },
     ],
   };
 
@@ -260,9 +305,9 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [0, 8, 0], rotation: [0, 0, 0] },
-      { frame: 30, position: [0, 8, 0], rotation: [-3, 6, 0] },
-      { frame: 60, position: [0, 8, 0], rotation: [0, 0, 0] },
+      { time: 0, position: [0, 8, 0], rotation: [0, 0, 0] },
+      { time: 1.0, position: [0, 8, 0], rotation: [-3, 6, 0] },
+      { time: 2.0, position: [0, 8, 0], rotation: [0, 0, 0] },
     ],
   };
 
@@ -279,9 +324,9 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [8, 6, 0], rotation: [-22, 0, 0] },
-      { frame: 30, position: [8, 6, 0], rotation: [22, 0, 0] },
-      { frame: 60, position: [8, 6, 0], rotation: [-22, 0, 0] },
+      { time: 0, position: [8, 6, 0], rotation: [-22, 0, 0] },
+      { time: 1.0, position: [8, 6, 0], rotation: [22, 0, 0] },
+      { time: 2.0, position: [8, 6, 0], rotation: [-22, 0, 0] },
     ],
   };
 
@@ -298,9 +343,9 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [-8, 6, 0], rotation: [22, 0, 0] },
-      { frame: 30, position: [-8, 6, 0], rotation: [-22, 0, 0] },
-      { frame: 60, position: [-8, 6, 0], rotation: [22, 0, 0] },
+      { time: 0, position: [-8, 6, 0], rotation: [22, 0, 0] },
+      { time: 1.0, position: [-8, 6, 0], rotation: [-22, 0, 0] },
+      { time: 2.0, position: [-8, 6, 0], rotation: [22, 0, 0] },
     ],
   };
 
@@ -317,9 +362,9 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [3.5, 14, 0], rotation: [20, 0, 0] },
-      { frame: 30, position: [3.5, 14, 0], rotation: [-20, 0, 0] },
-      { frame: 60, position: [3.5, 14, 0], rotation: [20, 0, 0] },
+      { time: 0, position: [3.5, 14, 0], rotation: [20, 0, 0] },
+      { time: 1.0, position: [3.5, 14, 0], rotation: [-20, 0, 0] },
+      { time: 2.0, position: [3.5, 14, 0], rotation: [20, 0, 0] },
     ],
   };
 
@@ -336,15 +381,84 @@ export function createRiggedRobotPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [-3.5, 14, 0], rotation: [-20, 0, 0] },
-      { frame: 30, position: [-3.5, 14, 0], rotation: [20, 0, 0] },
-      { frame: 60, position: [-3.5, 14, 0], rotation: [-20, 0, 0] },
+      { time: 0, position: [-3.5, 14, 0], rotation: [-20, 0, 0] },
+      { time: 1.0, position: [-3.5, 14, 0], rotation: [20, 0, 0] },
+      { time: 2.0, position: [-3.5, 14, 0], rotation: [-20, 0, 0] },
     ],
+  };
+
+  const walkClip: AnimationClip = {
+    id: 'clip-walk',
+    name: 'Walk',
+    duration: 2,
+    tracks: {
+      'node-torso': torsoNode.keyframes,
+      'node-head': headNode.keyframes,
+      'node-arm-l': armLNode.keyframes,
+      'node-arm-r': armRNode.keyframes,
+      'node-leg-l': legLNode.keyframes,
+      'node-leg-r': legRNode.keyframes,
+    },
+  };
+
+  const idleClip: AnimationClip = {
+    id: 'clip-idle',
+    name: 'Idle',
+    duration: 2,
+    tracks: {
+      'node-torso': [
+        { time: 0, position: [0, 16, 0], rotation: [0, 0, 0] },
+        { time: 1.0, position: [0, 16.6, 0], rotation: [-1, 0, 0] },
+        { time: 2.0, position: [0, 16, 0], rotation: [0, 0, 0] },
+      ],
+      'node-head': [
+        { time: 0, position: [0, 8, 0], rotation: [0, 0, 0] },
+        { time: 0.65, position: [0, 8, 0], rotation: [-2, 8, 0] },
+        { time: 1.5, position: [0, 8, 0], rotation: [1, -6, 0] },
+        { time: 2.0, position: [0, 8, 0], rotation: [0, 0, 0] },
+      ],
+      'node-arm-l': [
+        { time: 0, position: [8, 6, 0], rotation: [0, 0, 0] },
+        { time: 1.0, position: [8, 6, 0], rotation: [4, 0, 3] },
+        { time: 2.0, position: [8, 6, 0], rotation: [0, 0, 0] },
+      ],
+      'node-arm-r': [
+        { time: 0, position: [-8, 6, 0], rotation: [0, 0, 0] },
+        { time: 1.0, position: [-8, 6, 0], rotation: [4, 0, -3] },
+        { time: 2.0, position: [-8, 6, 0], rotation: [0, 0, 0] },
+      ],
+    },
+  };
+
+  const waveClip: AnimationClip = {
+    id: 'clip-wave',
+    name: 'Wave',
+    duration: 2,
+    tracks: {
+      'node-torso': [
+        { time: 0, position: [0, 16, 0], rotation: [0, 0, 0] },
+        { time: 1.0, position: [0, 16.3, 0], rotation: [0, -6, -3] },
+        { time: 2.0, position: [0, 16, 0], rotation: [0, 0, 0] },
+      ],
+      'node-head': [
+        { time: 0, position: [0, 8, 0], rotation: [0, 0, 0] },
+        { time: 1.0, position: [0, 8, 0], rotation: [-4, 8, 6] },
+        { time: 2.0, position: [0, 8, 0], rotation: [0, 0, 0] },
+      ],
+      'node-arm-r': [
+        { time: 0, position: [-8, 6, 0], rotation: [0, 0, 0] },
+        { time: 0.5, position: [-8, 6, 0], rotation: [-140, 0, -20] },
+        { time: 1.0, position: [-8, 6, 0], rotation: [-140, 0, 20] },
+        { time: 1.5, position: [-8, 6, 0], rotation: [-140, 0, -20] },
+        { time: 2.0, position: [-8, 6, 0], rotation: [0, 0, 0] },
+      ],
+    },
   };
 
   return {
     nodes: [robotControllerNode, torsoNode, headNode, armLNode, armRNode, legLNode, legRNode, platNode],
     palette,
+    clips: [walkClip, idleClip, waveClip],
   };
 }
 
@@ -354,6 +468,7 @@ export function createRiggedRobotPreset(): {
 export function createSkyIslandPreset(): {
   nodes: SceneNode[];
   palette: PaletteColor[];
+  clips: AnimationClip[];
 } {
   const palette = generateDefaultPalette();
   const size: [number, number, number] = [32, 32, 32];
@@ -463,6 +578,14 @@ export function createSkyIslandPreset(): {
   return {
     nodes: [islandNode],
     palette,
+    clips: [
+      {
+        id: 'clip-default',
+        name: 'Animation 1',
+        duration: 2,
+        tracks: {},
+      },
+    ],
   };
 }
 
@@ -472,6 +595,7 @@ export function createSkyIslandPreset(): {
 export function createStarfighterPreset(): {
   nodes: SceneNode[];
   palette: PaletteColor[];
+  clips: AnimationClip[];
 } {
   const palette = generateDefaultPalette();
   const size: [number, number, number] = [32, 16, 32];
@@ -545,14 +669,78 @@ export function createStarfighterPreset(): {
     visible: true,
     locked: false,
     keyframes: [
-      { frame: 0, position: [0, 6, 0], rotation: [0, 0, 0] },
-      { frame: 30, position: [0, 7.5, 0], rotation: [2, 0, -8] },
-      { frame: 60, position: [0, 6, 0], rotation: [0, 0, 0] },
+      { time: 0, position: [0, 6, 0], rotation: [0, 0, 0] },
+      { time: 1.0, position: [0, 7.5, 0], rotation: [2, 0, -8] },
+      { time: 2.0, position: [0, 6, 0], rotation: [0, 0, 0] },
     ],
   };
 
   return {
     nodes: [shipNode],
     palette,
+    clips: [
+      {
+        id: 'clip-flight',
+        name: 'Flight Bank',
+        duration: 2,
+        tracks: {
+          'node-starfighter': shipNode.keyframes,
+        },
+      },
+    ],
   };
+}
+
+function fillVoxelBox(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  color: number
+): void {
+  const [W, H, D] = size;
+  const WH = W * H;
+  const minX = Math.max(0, x0);
+  const maxX = Math.min(W - 1, x1);
+  const minY = Math.max(0, y0);
+  const maxY = Math.min(H - 1, y1);
+  const minZ = Math.max(0, z0);
+  const maxZ = Math.min(D - 1, z1);
+  for (let z = minZ; z <= maxZ; z++) {
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        voxels[x + y * W + z * WH] = color;
+      }
+    }
+  }
+}
+
+/**
+ * Rig Template 1: Human Template (Articulated Armored Scout Base Rig)
+ * Clean articulated humanoid rig without head side antenna, ready to customize & animate
+ * with 6 game-ready clips: Idle, Walk, Run, Attack, Hit, Death.
+ */
+export function createHumanTemplatePreset(): {
+  nodes: SceneNode[];
+  palette: PaletteColor[];
+  clips: AnimationClip[];
+} {
+  return createArmoredScoutPreset('Human Template (Controller)');
+}
+
+/**
+ * Rig Template 2: Armored Cyber-Hound / Mech-K9 Quadruped Rig
+ * High-detail 15-part cybernetic canine quadruped rig with 6 game-ready clips:
+ * Idle, Walk, Run, Attack, Hit, Death.
+ */
+export function createAnimalTemplatePreset(): {
+  nodes: SceneNode[];
+  palette: PaletteColor[];
+  clips: AnimationClip[];
+} {
+  return createCyberHoundPreset();
 }

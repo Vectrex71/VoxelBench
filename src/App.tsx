@@ -3,51 +3,361 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
+  AnimationClip,
+  ArrayCloneConfig,
+  BlueprintOverlaySettings,
+  BoxToolSettings,
+  CameraBookmark,
+  CameraExportConfig,
+  CameraExportProgress,
+  CameraPath,
+  CameraWaypoint,
+  DEFAULT_BLUEPRINT_SETTINGS,
+  DEFAULT_CAMERA_EXPORT_CONFIG,
+  DEFAULT_CAMERA_PATH,
+  DEFAULT_DIRECTOR_PROJECT,
+  DEFAULT_WORLD_BUILDER_SETTINGS,
+  DirectorProject,
   EditTool,
+  HistoryFullSceneNode,
+  HistoryNodeSnapshot,
   HistoryState,
+  KeyframeEasing,
+  NodeBooleanOp,
+  NodeKeyframe,
+  PaintBrushSettings,
   PaintTool,
   PaletteColor,
+  ProceduralGeneratorParams,
   RenderSettings,
   SceneNode,
+  SelectionMode,
+  SliceSettings,
+  SnapshotCaptureOptions,
+  SnapshotRenderProgress,
+  SphereToolSettings,
   TerrainToolSettings,
-  VoxelCoord,
+  TurntableExportConfig,
+  VolumeOpType,
+  VoxelClipboard,
+  VoxelDelta,
+  VoxelParticleEmitter,
+  VoxelSelection,
+  VoxelStamp,
+  WorldBuilderSettings,
+  WorkspaceModules,
+  DEFAULT_WORKSPACE_MODULES,
   WorkspacePersona,
 } from './types/voxel';
-import { createRiggedRobotPreset } from './utils/presets';
+import { Camera, Check } from 'lucide-react';
+import {
+  autoSplitNodeIntoTiles,
+  collectSubtreeIds,
+  computeGroundedPosition,
+  computeSnapAdjacentPosition,
+  generateArrayCloneNodes,
+  groupNodesIntoController,
+  mergeSceneAssetsIntoCurrent,
+  smartMergeNodesIntoVolume,
+} from './utils/worldBuilder';
+import { createArmoredScoutPreset, createDefaultClip, createRiggedRobotPreset } from './utils/presets';
 import { Header } from './components/Header';
 import { SceneTreePanel } from './components/SceneTreePanel';
 import { ToolPropertiesPanel } from './components/ToolPropertiesPanel';
 import { FooterDock } from './components/FooterDock';
 import { VoxelViewport } from './components/VoxelViewport';
 import { Modals } from './components/Modals';
+import { ShowcaseOverlay } from './components/ShowcaseOverlay';
+import { LandingPage, StudioLaunchOptions } from './components/LandingPage';
+import { MobileGate, isPhoneOnlyDevice } from './components/MobileGate';
 import { sounds } from './utils/audio';
-import { exportToVoxbench, importFromVoxbench } from './utils/voxFormat';
+import { sendWakeBeacon } from './utils/telemetry';
+import { createDefaultCameraBookmarks } from './utils/studioPresets';
+import {
+  exportToVoxbench,
+  importFromVoxbench,
+  rleDecodeUint8,
+  rleEncodeUint8,
+  VoxbenchStudioExtras,
+} from './utils/voxFormat';
+import { generateKitbashAsset } from './utils/kitbashLibrary';
+import {
+  DEFAULT_GLTF_STAGE_SETTINGS,
+  GltfStageSettings,
+  LoadedGltfStageAsset,
+  loadGltfAssetFromFiles,
+} from './utils/gltfStageLoader';
+import { generateProceduralAsset } from './utils/proceduralGenerators';
+import { createStarterCameraPath, sortCameraWaypoints, StarterCameraPreset } from './utils/cameraPath';
+import {
+  applyAtmosphereToRenderSettings,
+  createAutoMultiCamSequence,
+  DIRECTOR_CAMERA_COLORS,
+  getActiveDirectorCamera,
+  integrateRemappedTime,
+  makeDirectorId,
+  sampleDirectorAtmosphere,
+} from './utils/director';
+import { collectDirtyChunksForIndices } from './utils/mesher';
+import { loadAutosaveProject, saveAutosaveProject } from './utils/storage';
+import {
+  applyKeyframeEasing,
+  findSymmetricCounterpart,
+  mirrorRotationAcrossX,
+  sampleKeyframesAtTime,
+} from './utils/easing';
+import {
+  booleanNodesOperation,
+  captureVoxelStamp,
+  copySelectionToClipboard,
+  deleteSelectedVoxels,
+  fillSelectedVoxels,
+  flipVolume,
+  hollowVolume,
+  invertSelection,
+  nudgeSelectedVoxels,
+  pasteClipboardIntoNode,
+  rotateVolume90,
+  scaleVolume2x,
+  scaleVolumeHalf,
+  selectAllVoxels,
+  trimNodeToOccupiedBounds,
+} from './utils/volumeOperations';
 
 export default function App() {
   const initialData = useRef(() => {
     try {
       const saved = localStorage.getItem('voxelbench_autosave_v1');
       if (saved) {
-        const { nodes: loadedNodes, palette: loadedPal } = importFromVoxbench(saved);
+        const {
+          nodes: loadedNodes,
+          palette: loadedPal,
+          clips: loadedClips,
+          activeClipId: loadedClipId,
+          cameraPath: loadedCameraPath,
+          director: loadedDirector,
+          cameraBookmarks: loadedCameraBookmarks,
+          renderSettings: loadedRenderSettings,
+          turntableConfig: loadedTurntableConfig,
+          blueprints: loadedBlueprints,
+          particleEmitters: loadedParticleEmitters,
+        } = importFromVoxbench(saved);
         if (loadedNodes && loadedNodes.length > 0) {
-          return { nodes: loadedNodes, palette: loadedPal, activeNodeId: loadedNodes[0].id };
+          let resolvedClips: AnimationClip[];
+          if (loadedClips && loadedClips.length > 0) {
+            resolvedClips = loadedClips;
+          } else if (loadedNodes.some(n => n.id === 'node-robot-controller' || n.id === 'node-torso')) {
+            const robotClips = createRiggedRobotPreset().clips;
+            const migratedWalk = createDefaultClip(loadedNodes, 'Walk');
+            resolvedClips = [
+              { ...robotClips[0], tracks: Object.keys(migratedWalk.tracks).length > 0 ? migratedWalk.tracks : robotClips[0].tracks },
+              ...robotClips.slice(1),
+            ];
+          } else {
+            resolvedClips = [createDefaultClip(loadedNodes, 'Animation 1')];
+          }
+          const resolvedClipId =
+            loadedClipId && resolvedClips.some(c => c.id === loadedClipId)
+              ? loadedClipId
+              : resolvedClips[0].id;
+          const resolvedCamPath = loadedCameraPath || { ...DEFAULT_CAMERA_PATH, waypoints: [] };
+          const resolvedDirector: DirectorProject = loadedDirector || {
+            ...DEFAULT_DIRECTOR_PROJECT,
+            cameras: [
+              {
+                ...DEFAULT_DIRECTOR_PROJECT.cameras[0],
+                path: resolvedCamPath,
+              },
+            ],
+            cuts: [...DEFAULT_DIRECTOR_PROJECT.cuts],
+            atmosphereKeyframes: [],
+            timeRemapKeyframes: [],
+          };
+          return {
+            nodes: loadedNodes,
+            palette: loadedPal,
+            activeNodeId: loadedNodes[0].id,
+            clips: resolvedClips,
+            activeClipId: resolvedClipId,
+            cameraPath:
+              getActiveDirectorCamera(resolvedDirector)?.path || resolvedCamPath,
+            director: resolvedDirector,
+            cameraBookmarks: loadedCameraBookmarks || [],
+            renderSettings: loadedRenderSettings,
+            turntableConfig: loadedTurntableConfig,
+            blueprints: loadedBlueprints,
+            particleEmitters: loadedParticleEmitters || [],
+          };
         }
       }
     } catch {
       // storage disabled
     }
-    const preset = createRiggedRobotPreset();
-    return { nodes: preset.nodes, palette: preset.palette, activeNodeId: preset.nodes[0].id };
+    const preset = createArmoredScoutPreset();
+    const emptyCamPath = { ...DEFAULT_CAMERA_PATH, waypoints: [] };
+    return {
+      nodes: preset.nodes,
+      palette: preset.palette,
+      activeNodeId: preset.nodes[0].id,
+      clips: preset.clips,
+      activeClipId: preset.clips[0].id,
+      cameraPath: emptyCamPath,
+      director: {
+        ...DEFAULT_DIRECTOR_PROJECT,
+        cameras: [{ ...DEFAULT_DIRECTOR_PROJECT.cameras[0], path: emptyCamPath }],
+        cuts: [...DEFAULT_DIRECTOR_PROJECT.cuts],
+        atmosphereKeyframes: [],
+        timeRemapKeyframes: [],
+      } as DirectorProject,
+      cameraBookmarks: [] as CameraBookmark[],
+      renderSettings: undefined as Partial<RenderSettings> | undefined,
+      turntableConfig: undefined as Partial<TurntableExportConfig> | undefined,
+      blueprints: undefined as BlueprintOverlaySettings | undefined,
+      particleEmitters: [] as VoxelParticleEmitter[],
+    };
   }).current();
 
   const [nodes, setNodes] = useState<SceneNode[]>(initialData.nodes);
   const [activeNodeId, setActiveNodeId] = useState<string>(initialData.activeNodeId);
   const [palette, setPalette] = useState<PaletteColor[]>(initialData.palette);
+  const [clips, setClips] = useState<AnimationClip[]>(initialData.clips);
+  const clipsRef = useRef<AnimationClip[]>(clips);
+  clipsRef.current = clips;
+  const [activeClipId, setActiveClipId] = useState<string>(initialData.activeClipId);
+  const [cameraPath, setCameraPath] = useState<CameraPath>(initialData.cameraPath);
+  const [director, setDirector] = useState<DirectorProject>(initialData.director);
+  const directorRef = useRef<DirectorProject>(director);
+  directorRef.current = director;
+  const [cameraTime, setCameraTime] = useState<number>(0);
+  const [isCameraPlaying, setIsCameraPlaying] = useState<boolean>(false);
+  const [isCameraPreview, setIsCameraPreview] = useState<boolean>(false);
+  const [selectedCameraWaypointId, setSelectedCameraWaypointId] = useState<string | null>(null);
+  const [selectedCameraHandle, setSelectedCameraHandle] = useState<'position' | 'target'>('position');
+  const [cameraExportConfig, setCameraExportConfig] = useState<CameraExportConfig>(() => ({
+    ...DEFAULT_CAMERA_EXPORT_CONFIG,
+  }));
+  const [cameraExportProgress, setCameraExportProgress] = useState<CameraExportProgress | null>(null);
+  // PRES-1: Lighttracer-Style Fullscreen Showcase & Camera Bookmarks
+  const [cameraBookmarks, setCameraBookmarks] = useState<CameraBookmark[]>(initialData.cameraBookmarks);
+  const [activeBookmarkId, setActiveBookmarkId] = useState<string | null>(null);
+  const [isShowcaseMode, setIsShowcaseMode] = useState<boolean>(false);
+  const [showcaseAutoOrbit, setShowcaseAutoOrbit] = useState<boolean>(true);
+  const [showcaseOrbitSpeed, setShowcaseOrbitSpeed] = useState<number>(0.35);
+  const [showcaseHudHidden, setShowcaseHudHidden] = useState<boolean>(false);
+  const preShowcasePersonaRef = useRef<WorkspacePersona>('edit');
+  // PRES-2: Native glTF Showcase Stage (Unvoxelized Lighttracer Mode)
+  const [nativeGltfAsset, setNativeGltfAsset] = useState<LoadedGltfStageAsset | null>(null);
+  const [nativeGltfSettings, setNativeGltfSettings] = useState<GltfStageSettings>({
+    ...DEFAULT_GLTF_STAGE_SETTINGS,
+  });
+  const nativeGltfAssetRef = useRef<LoadedGltfStageAsset | null>(null);
+  nativeGltfAssetRef.current = nativeGltfAsset;
 
+  const [showLanding, setShowLanding] = useState<boolean>(true);
+  const [showMobileGate, setShowMobileGate] = useState<boolean>(false);
+  const [hasEnteredStudio, setHasEnteredStudio] = useState<boolean>(false);
+  const [workspaceModules, setWorkspaceModules] = useState<WorkspaceModules>(() => {
+    try {
+      const raw = localStorage.getItem('voxelbench_modules_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return { ...DEFAULT_WORKSPACE_MODULES, ...parsed };
+        }
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return { ...DEFAULT_WORKSPACE_MODULES };
+  });
   const [persona, setPersona] = useState<WorkspacePersona>('edit');
+  const [splashPhase, setSplashPhase] = useState<'loading' | 'visible' | 'fading' | 'done'>('done');
+  const splashTimersRef = useRef<number[]>([]);
   const [editTool, setEditTool] = useState<EditTool>('brush');
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>('box');
+  const [selection, setSelection] = useState<VoxelSelection | null>(null);
+  const [clipboard, setClipboard] = useState<VoxelClipboard | null>(null);
+  const [stamps, setStamps] = useState<VoxelStamp[]>([]);
+  const [activeStampId, setActiveStampId] = useState<string | null>(null);
+  const [stampRotation, setStampRotation] = useState<number>(0);
+  const [sliceSettings, setSliceSettings] = useState<SliceSettings>({ axis: 'off', layer: 0 });
+  const [copiedPose, setCopiedPose] = useState<{
+    position: [number, number, number];
+    rotation: [number, number, number];
+  } | null>(null);
+  const [volumeFeedback, setVolumeFeedback] = useState<string | null>(null);
+  const volumeFeedbackTimerRef = useRef<number | null>(null);
+  const pasteStepRef = useRef<number>(0);
+  const userLoadedProjectRef = useRef<boolean>(false);
+
+  const dismissSplash = useCallback(() => {
+    splashTimersRef.current.forEach(id => window.clearTimeout(id));
+    splashTimersRef.current = [];
+    setSplashPhase(prev => {
+      if (prev === 'done' || prev === 'fading') return prev;
+      const doneTimer = window.setTimeout(() => setSplashPhase('done'), 520);
+      splashTimersRef.current.push(doneTimer);
+      return 'fading';
+    });
+  }, []);
+
+  const splashActive = !showLanding && !showMobileGate && splashPhase !== 'done';
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('voxelbench_modules_v1', JSON.stringify(workspaceModules));
+    } catch {
+      // ignore storage failure
+    }
+  }, [workspaceModules]);
+
+  // If a user on MobileGate rotates/docks a tablet with keyboard/mouse, allow entering automatically
+  useEffect(() => {
+    if (!showMobileGate) return;
+    const onResize = () => {
+      if (!isPhoneOnlyDevice()) {
+        setShowMobileGate(false);
+        setShowLanding(true);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [showMobileGate]);
+
+  useEffect(() => {
+    if (!splashActive) return;
+
+    // Safety fallback if Splash.jpg is empty or slow to decode
+    const safetyTimer = window.setTimeout(() => {
+      setSplashPhase(prev => (prev === 'loading' ? 'done' : prev));
+    }, 1500);
+    splashTimersRef.current.push(safetyTimer);
+
+    const onKey = () => dismissSplash();
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      splashTimersRef.current.forEach(id => window.clearTimeout(id));
+      splashTimersRef.current = [];
+    };
+  }, [splashActive, dismissSplash]);
+
+  const handleSplashLoad = useCallback(() => {
+    splashTimersRef.current.forEach(id => window.clearTimeout(id));
+    splashTimersRef.current = [];
+    requestAnimationFrame(() => {
+      setSplashPhase('visible');
+    });
+    const fadeTimer = window.setTimeout(() => {
+      setSplashPhase('fading');
+      const doneTimer = window.setTimeout(() => setSplashPhase('done'), 560);
+      splashTimersRef.current.push(doneTimer);
+    }, 1750);
+    splashTimersRef.current.push(fadeTimer);
+  }, []);
+
   const [paintTool, setPaintTool] = useState<PaintTool>('paint');
   const [activeColorIndex, setActiveColorIndex] = useState<number>(7);
   const [terrainSettings, setTerrainSettings] = useState<TerrainToolSettings>({
@@ -57,6 +367,30 @@ export default function App() {
     height: 3,
     roughness: 15,
   });
+  const [boxSettings, setBoxSettings] = useState<BoxToolSettings>({
+    shape: 'box',
+    mode: 'drag',
+    action: 'add',
+    width: 5,
+    height: 5,
+    depth: 5,
+    hollow: false,
+  });
+  const [sphereSettings, setSphereSettings] = useState<SphereToolSettings>({
+    shape: 'sphere',
+    mode: 'drag',
+    action: 'add',
+    diameter: 7,
+    hollow: false,
+    freeHeight: false,
+  });
+  const [paintSettings, setPaintSettings] = useState<PaintBrushSettings>({
+    radius: 1,
+    noiseEnabled: false,
+    noisePalette: [],
+    density: 100,
+    jitter: 0,
+  });
 
   const [mirrorX, setMirrorX] = useState<boolean>(false);
   const [mirrorY, setMirrorY] = useState<boolean>(false);
@@ -65,17 +399,32 @@ export default function App() {
   const [hotbarSlots, setHotbarSlots] = useState<number[]>([7, 10, 52, 68, 17, 21, 25, 82, 114]);
   const [activeHotbarIndex, setActiveHotbarIndex] = useState<number>(0);
 
-  const [renderSettings, setRenderSettings] = useState<RenderSettings>({
+  const [renderSettings, setRenderSettings] = useState<RenderSettings>(() => ({
+    renderEngine: 'pathtracer',
+    ptQuality: 'balanced',
+    ptBounces: 3,
+    ptSunSoftness: 5.5,
+    ptExposure: 1.08,
     ambientIntensity: 0.7,
     keyLightIntensity: 1.9,
     keyLightColor: '#ffffff',
     fillLightIntensity: 0.5,
     rimLightIntensity: 0.45,
     envIntensity: 0.45,
+    aoIntensity: 0.65,
     sunAzimuth: 42,
     sunElevation: 54,
     groundShadow: true,
     groundGrid: true,
+    groundGridBrightness: 0.12,
+    groundGridRange: 1.5,
+    unitScale: 'none',
+    showScaleRuler: false,
+    cameraProjection: 'perspective',
+    editorBgMode: 'gradient',
+    editorBgColor: '#090b10',
+    editorBgColor2: '#1b2230',
+    editorBgGradientStyle: 'vertical',
     backdropColor: '#111317',
     backdropMode: 'solid',
     backdropColor2: '#232834',
@@ -85,25 +434,157 @@ export default function App() {
     studioFloorMode: 'matte',
     studioFloorColor: '#1a1d24',
     studioFloorRoughness: 0.24,
-    aspectRatio: '16:9',
+    aspectRatio: 'free',
     resolutionPreset: '1080p',
     bloomGlow: true,
     bloomIntensity: 0.45,
+    fogEnabled: false,
+    fogDensity: 0.008,
+    volumetricFog: false,
+    volFogDensity: 0.014,
+    volFogAnisotropy: 0.72,
+    volFogHeight: 22,
+    volFogGodRays: 1.4,
+    volFogColor: '#c8def6',
+    skyTimeOfDay: 15.5,
+    skyCloudCoverage: 0.48,
+    skyCloudDensity: 0.68,
+    skySyncSun: true,
+    waterWaves: true,
+    waterWaveStrength: 0.42,
+    dofEnabled: false,
+    dofFocus: 48,
+    dofAperture: 0.25,
+    focusMode: 'off',
+    focusPoint: [0.5, 0.5],
+    focusSize: 0.18,
+    focusFeather: 0.22,
+    focusBlur: 0.65,
+    focusAngle: 0,
+    focusAspect: 1.35,
+    focusShowGuide: true,
     fov: 45,
     voxelGrid: true,
-    edgeDarkness: 0.45,
+    edgeDarkness: 0.08,
     studs: false,
-    meshingMode: 'cubes',
-  });
+    meshingMode: 'greedy',
+    ...(initialData.renderSettings || {}),
+  }));
+  const [blueprints, setBlueprints] = useState<BlueprintOverlaySettings>(() =>
+    initialData.blueprints
+      ? {
+          enabled: Boolean(initialData.blueprints.enabled),
+          front: { ...DEFAULT_BLUEPRINT_SETTINGS.front, ...(initialData.blueprints.front || {}) },
+          side: { ...DEFAULT_BLUEPRINT_SETTINGS.side, ...(initialData.blueprints.side || {}) },
+          top: { ...DEFAULT_BLUEPRINT_SETTINGS.top, ...(initialData.blueprints.top || {}) },
+        }
+      : {
+          enabled: false,
+          front: { ...DEFAULT_BLUEPRINT_SETTINGS.front },
+          side: { ...DEFAULT_BLUEPRINT_SETTINGS.side },
+          top: { ...DEFAULT_BLUEPRINT_SETTINGS.top },
+        }
+  );
+  const [particleEmitters, setParticleEmitters] = useState<VoxelParticleEmitter[]>(
+    () => initialData.particleEmitters || []
+  );
+  const [isPickingFocus, setIsPickingFocus] = useState<boolean>(false);
 
-  const [currentFrame, setCurrentFrame] = useState<number>(0);
-  const [totalFrames] = useState<number>(60);
+  const [ptStatus, setPtStatus] = useState<{ samples: number; targetSamples: number; converged: boolean }>({
+    samples: 0,
+    targetSamples: 128,
+    converged: false,
+  });
+  const [ptResetNonce, setPtResetNonce] = useState<number>(0);
+
+  const [currentTime, setCurrentTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [fps, setFps] = useState<number>(30);
   const [isLooping, setIsLooping] = useState<boolean>(true);
   const [isolatedNodeId, setIsolatedNodeId] = useState<string | null>(null);
 
-  const snapshotHandlerRef = useRef<((transparent: boolean) => string | null) | null>(null);
+  const activeClip = useMemo(
+    () => clips.find(c => c.id === activeClipId) || clips[0],
+    [clips, activeClipId]
+  );
+  const duration = activeClip?.duration ?? 2;
+
+  const animatedNodes = useMemo(
+    () =>
+      nodes.map(n => ({
+        ...n,
+        keyframes: activeClip?.tracks[n.id] || [],
+      })),
+    [nodes, activeClip]
+  );
+
+  const snapshotHandlerRef = useRef<
+    ((
+      transparent: boolean,
+      onProgress?: (
+        progress: Omit<SnapshotRenderProgress, 'active' | 'transparent' | 'done'>
+      ) => void,
+      options?: SnapshotCaptureOptions
+    ) => Promise<Blob | string | null>) | null
+  >(null);
+  const [snapshotProgress, setSnapshotProgress] = useState<SnapshotRenderProgress | null>(null);
+  const [shutterFlashActive, setShutterFlashActive] = useState<boolean>(false);
+  const isCapturingSnapshotRef = useRef<boolean>(false);
+  const snapshotAbortRef = useRef<{ aborted: boolean }>({ aborted: false });
+  const snapshotToastTimerRef = useRef<number | null>(null);
+  const shutterFlashTimerRef = useRef<number | null>(null);
+  const spriteSheetHandlerRef = useRef<((directions: 4 | 8, tileSize?: number) => string | null) | null>(null);
+  const turntableHandlerRef = useRef<
+    ((
+      config: TurntableExportConfig,
+      onProgress?: (progress: { currentFrame: number; totalFrames: number; percent: number }) => void
+    ) => Promise<Blob | null>) | null
+  >(null);
+  const cameraHelperApiRef = useRef<{
+    getCurrentView: () => {
+      position: [number, number, number];
+      target: [number, number, number];
+      fov: number;
+    };
+    jumpToPose: (
+      position: [number, number, number],
+      target: [number, number, number],
+      fov?: number
+    ) => void;
+    smoothFlyToPose: (
+      position: [number, number, number],
+      target: [number, number, number],
+      fov?: number
+    ) => void;
+    getSceneBounds: () => { center: [number, number, number]; radius: number };
+  } | null>(null);
+  const cameraExportHandlerRef = useRef<
+    | ((
+        path: CameraPath,
+        config: CameraExportConfig,
+        onProgress: (progress: CameraExportProgress) => void,
+        abortSignal: { aborted: boolean },
+        directorProject?: DirectorProject
+      ) => Promise<{ blob: Blob; ext: 'mp4' | 'webm' | 'gif' } | null>)
+    | null
+  >(null);
+  const cameraExportAbortRef = useRef<{ aborted: boolean }>({ aborted: false });
+  const [onionSkinEnabled, setOnionSkinEnabled] = useState<boolean>(false);
+  const [isRecordingTurntable, setIsRecordingTurntable] = useState<boolean>(false);
+  const [turntableProgress, setTurntableProgress] = useState<{
+    currentFrame: number;
+    totalFrames: number;
+    percent: number;
+  } | null>(null);
+  const [turntableConfig, setTurntableConfig] = useState<TurntableExportConfig>(() => ({
+    spinEnabled: true,
+    durationSec: 4,
+    clipId: null,
+    logoDataUrl: null,
+    logoPosition: 'bottom-right',
+    logoScale: 0.14,
+    logoOpacity: 0.85,
+    ...(initialData.turntableConfig || {}),
+  }));
 
   const handleToggleIsolate = useCallback((targetId?: string) => {
     const id = targetId || activeNodeId;
@@ -122,131 +603,1235 @@ export default function App() {
     sounds.playClick();
   }, []);
 
-  const [cursorCoord, setCursorCoord] = useState<VoxelCoord | null>(null);
   const [stats, setStats] = useState<{ voxels: number; triangles: number }>({ voxels: 0, triangles: 0 });
+  const [isPlayMode, setIsPlayMode] = useState<boolean>(false);
   const [isDockCollapsed, setIsDockCollapsed] = useState<boolean>(false);
-  const [activeModal, setActiveModal] = useState<'new' | 'presets' | 'export' | 'import' | null>(null);
+  const [isLeftPanelCollapsed, setIsLeftPanelCollapsed] = useState<boolean>(false);
+  const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState<boolean>(false);
+  const [activeModal, setActiveModal] = useState<'new' | 'presets' | 'export' | 'import' | 'library' | 'support' | null>(null);
+  const [modalImportMode, setModalImportMode] = useState<'replace' | 'append'>('replace');
+  const [worldSettings, setWorldSettings] = useState<WorldBuilderSettings>(
+    DEFAULT_WORLD_BUILDER_SETTINGS
+  );
+  const [worldFeedback, setWorldFeedback] = useState<string | null>(null);
+  const worldFeedbackTimerRef = useRef<number | null>(null);
+
+  const showWorldFeedback = useCallback((msg: string) => {
+    setWorldFeedback(msg);
+    if (worldFeedbackTimerRef.current !== null) {
+      window.clearTimeout(worldFeedbackTimerRef.current);
+    }
+    worldFeedbackTimerRef.current = window.setTimeout(() => {
+      setWorldFeedback(null);
+      worldFeedbackTimerRef.current = null;
+    }, 2800);
+  }, []);
 
   const [undoStack, setUndoStack] = useState<HistoryState[]>([]);
   const [redoStack, setRedoStack] = useState<HistoryState[]>([]);
 
-  const pushUndo = useCallback((description: string) => {
-    setUndoStack(prev => {
-      const snapshot: HistoryState = {
-        description,
-        nodes: nodes.map(n => ({
-          id: n.id,
-          voxels: new Uint8Array(n.voxels),
-          size: [...n.size] as [number, number, number],
-          pivot: [...n.pivot] as [number, number, number],
-        })),
-      };
-      return [...prev.slice(-29), snapshot];
-    });
+  // Synchronous refs keep Undo/Redo 100% immune to rapid key-repeat (holding Ctrl+Z/Y) or stale closures
+  const undoStackRef = useRef<HistoryState[]>(undoStack);
+  const redoStackRef = useRef<HistoryState[]>(redoStack);
+  const nodesRef = useRef<SceneNode[]>(nodes);
+  const activeNodeIdRef = useRef<string>(activeNodeId);
+  const paletteRef = useRef<PaletteColor[]>(palette);
+  nodesRef.current = nodes;
+  activeNodeIdRef.current = activeNodeId;
+  paletteRef.current = palette;
+
+  const commitUndoStack = useCallback((updater: (prev: HistoryState[]) => HistoryState[]) => {
+    const next = updater(undoStackRef.current);
+    undoStackRef.current = next;
+    setUndoStack(next);
+  }, []);
+
+  const commitRedoStack = useCallback((updater: (prev: HistoryState[]) => HistoryState[]) => {
+    const next = updater(redoStackRef.current);
+    redoStackRef.current = next;
+    setRedoStack(next);
+  }, []);
+
+  const clearHistoryStacks = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setUndoStack([]);
     setRedoStack([]);
-  }, [nodes]);
+  }, []);
+
+  const pushUndoEntry = useCallback(
+    (entry: HistoryState, coalesceWindowMs = 0) => {
+      const now = entry.timestamp ?? Date.now();
+      commitUndoStack((prev) => {
+        if (entry.coalesceKey && coalesceWindowMs > 0 && prev.length > 0) {
+          const last = prev[prev.length - 1];
+          if (
+            last.coalesceKey === entry.coalesceKey &&
+            typeof last.timestamp === 'number' &&
+            now - last.timestamp <= coalesceWindowMs
+          ) {
+            return [...prev.slice(0, -1), { ...last, timestamp: now }];
+          }
+        }
+        return [...prev.slice(-49), { ...entry, timestamp: now }];
+      });
+      if (redoStackRef.current.length > 0) {
+        commitRedoStack(() => []);
+      }
+    },
+    [commitUndoStack, commitRedoStack]
+  );
+
+  const createRleSnapshot = useCallback((targetNodes: SceneNode[]): HistoryNodeSnapshot[] => {
+    return targetNodes.map(n => ({
+      id: n.id,
+      size: [...n.size] as [number, number, number],
+      pivot: [...n.pivot] as [number, number, number],
+      voxelsRle: rleEncodeUint8(n.voxels),
+      voxelsLength: n.voxels.length,
+    }));
+  }, []);
+
+  const createFullSceneSnapshot = useCallback(
+    (
+      targetNodes: SceneNode[],
+      targetActiveId: string,
+      targetPalette?: PaletteColor[]
+    ): NonNullable<HistoryState['fullScene']> => ({
+      nodes: targetNodes.map((n): HistoryFullSceneNode => {
+        const { voxels, dirtyChunks: _dc, ...meta } = n;
+        return {
+          meta: {
+            ...meta,
+            children: [...meta.children],
+            size: [...meta.size] as [number, number, number],
+            position: [...meta.position] as [number, number, number],
+            rotation: [...meta.rotation] as [number, number, number],
+            pivot: [...meta.pivot] as [number, number, number],
+            keyframes: meta.keyframes.map((k) => ({
+              ...k,
+              position: [...k.position] as [number, number, number],
+              rotation: [...k.rotation] as [number, number, number],
+            })),
+          },
+          voxelsRle: rleEncodeUint8(voxels),
+          voxelsLength: voxels.length,
+        };
+      }),
+      activeNodeId: targetActiveId,
+      palette: targetPalette ? targetPalette.map((c) => ({ ...c })) : undefined,
+    }),
+    []
+  );
+
+  const restoreFullSceneSnapshot = useCallback(
+    (snap: NonNullable<HistoryState['fullScene']>): SceneNode[] =>
+      snap.nodes.map((entry) => ({
+        ...entry.meta,
+        children: [...entry.meta.children],
+        size: [...entry.meta.size] as [number, number, number],
+        position: [...entry.meta.position] as [number, number, number],
+        rotation: [...entry.meta.rotation] as [number, number, number],
+        pivot: [...entry.meta.pivot] as [number, number, number],
+        keyframes: entry.meta.keyframes.map((k) => ({
+          ...k,
+          position: [...k.position] as [number, number, number],
+          rotation: [...k.rotation] as [number, number, number],
+        })),
+        voxels: rleDecodeUint8(entry.voxelsRle, entry.voxelsLength),
+        voxelVersion: (entry.meta.voxelVersion ?? 0) + 1,
+        dirtyChunks: undefined,
+      })),
+    []
+  );
 
   const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const last = undoStack[undoStack.length - 1];
+    const curUndo = undoStackRef.current;
+    if (curUndo.length === 0) return;
+    const last = curUndo[curUndo.length - 1];
+    const curNodes = nodesRef.current;
+    const curActiveId = activeNodeIdRef.current;
+    const curPalette = paletteRef.current;
 
-    setRedoStack(prev => [
-      ...prev,
-      {
-        description: 'Redo state',
-        nodes: nodes.map(n => ({
-          id: n.id,
-          voxels: new Uint8Array(n.voxels),
-          size: [...n.size] as [number, number, number],
-          pivot: [...n.pivot] as [number, number, number],
-        })),
-      },
-    ]);
+    if (last.fullScene) {
+      const redoFull = createFullSceneSnapshot(
+        curNodes,
+        curActiveId,
+        last.fullScene.palette ? curPalette : undefined
+      );
+      commitRedoStack(prev => [
+        ...prev.slice(-49),
+        { description: last.description, fullScene: redoFull },
+      ]);
+      const restored = restoreFullSceneSnapshot(last.fullScene);
+      nodesRef.current = restored;
+      setNodes(restored);
+      const nextActiveId = last.fullScene.activeNodeId || restored[0]?.id || '';
+      activeNodeIdRef.current = nextActiveId;
+      setActiveNodeId(nextActiveId);
+      if (last.fullScene.palette) {
+        const nextPal = last.fullScene.palette.map((c) => ({ ...c }));
+        paletteRef.current = nextPal;
+        setPalette(nextPal);
+      }
+      setSelection(null);
+      setPtResetNonce(n => n + 1);
+      commitUndoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
 
-    setNodes(prevNodes =>
-      prevNodes.map(node => {
-        const saved = last.nodes.find(sn => sn.id === node.id);
+    if (last.transform) {
+      const tr = last.transform;
+      const target = curNodes.find(n => n.id === tr.nodeId);
+      if (target) {
+        commitRedoStack(prev => [
+          ...prev.slice(-49),
+          {
+            description: last.description,
+            transform: {
+              nodeId: target.id,
+              position: [...target.position] as [number, number, number],
+              rotation: [...target.rotation] as [number, number, number],
+              pivot: [...target.pivot] as [number, number, number],
+              name: tr.name !== undefined ? target.name : undefined,
+            },
+          },
+        ]);
+        const nextNodes = curNodes.map(node =>
+          node.id === tr.nodeId
+            ? {
+                ...node,
+                position: [...tr.position] as [number, number, number],
+                rotation: [...tr.rotation] as [number, number, number],
+                pivot: [...tr.pivot] as [number, number, number],
+                name: tr.name !== undefined ? tr.name : node.name,
+              }
+            : node
+        );
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setPtResetNonce(n => n + 1);
+      }
+      commitUndoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (last.paletteSnapshot) {
+      const redoPal = curPalette.map(c => ({ ...c }));
+      commitRedoStack(prev => [
+        ...prev.slice(-49),
+        { description: last.description, paletteSnapshot: redoPal },
+      ]);
+      const restoredPal = last.paletteSnapshot.map(c => ({ ...c }));
+      paletteRef.current = restoredPal;
+      setPalette(restoredPal);
+      setPtResetNonce(n => n + 1);
+      commitUndoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (last.delta && last.nodeId) {
+      const target = curNodes.find(n => n.id === last.nodeId);
+      if (target) {
+        const { indices, before } = last.delta;
+        const voxLen = target.voxels.length;
+        for (let i = 0; i < indices.length; i++) {
+          const idx = indices[i];
+          if (idx < voxLen) {
+            target.voxels[idx] = before[i];
+          }
+        }
+        const dirtyChunks = collectDirtyChunksForIndices(indices, target.size);
+        const linkedId = target.linkedGroupId;
+        commitRedoStack(prev => [...prev.slice(-49), last]);
+        const nextNodes = curNodes.map(node => {
+          if (node.id === last.nodeId) {
+            return {
+              ...node,
+              voxelVersion: (node.voxelVersion ?? 0) + 1,
+              dirtyChunks,
+            };
+          }
+          if (linkedId && node.linkedGroupId === linkedId) {
+            return {
+              ...node,
+              voxels: new Uint8Array(target.voxels),
+              voxelVersion: (node.voxelVersion ?? 0) + 1,
+              dirtyChunks,
+            };
+          }
+          return node;
+        });
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setPtResetNonce(n => n + 1);
+      }
+      commitUndoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (last.nodes && last.nodes.length > 0) {
+      const affectedIds = new Set(last.nodes.map(sn => sn.id));
+      const redoSnap = createRleSnapshot(curNodes.filter(n => affectedIds.has(n.id)));
+      commitRedoStack(prev => [
+        ...prev.slice(-49),
+        { description: last.description, nodes: redoSnap },
+      ]);
+
+      const linkedRestored = new Map<string, { voxels: Uint8Array; size: [number, number, number]; pivot: [number, number, number] }>();
+      for (const sn of last.nodes) {
+        const cur = curNodes.find(n => n.id === sn.id);
+        if (cur?.linkedGroupId) {
+          linkedRestored.set(cur.linkedGroupId, {
+            voxels: rleDecodeUint8(sn.voxelsRle, sn.voxelsLength),
+            size: [...sn.size] as [number, number, number],
+            pivot: [...sn.pivot] as [number, number, number],
+          });
+        }
+      }
+
+      const nextNodes = curNodes.map(node => {
+        const saved = last.nodes?.find(sn => sn.id === node.id);
         if (saved) {
           return {
             ...node,
-            voxels: new Uint8Array(saved.voxels),
-            size: saved.size || node.size,
-            pivot: saved.pivot || node.pivot,
+            voxels: rleDecodeUint8(saved.voxelsRle, saved.voxelsLength),
+            size: [...saved.size] as [number, number, number],
+            pivot: [...saved.pivot] as [number, number, number],
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: undefined,
+          };
+        }
+        if (node.linkedGroupId && linkedRestored.has(node.linkedGroupId)) {
+          const lr = linkedRestored.get(node.linkedGroupId)!;
+          return {
+            ...node,
+            voxels: new Uint8Array(lr.voxels),
+            size: [...lr.size] as [number, number, number],
+            pivot: [...lr.pivot] as [number, number, number],
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: undefined,
           };
         }
         return node;
-      })
-    );
+      });
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      setPtResetNonce(n => n + 1);
+    }
 
-    setUndoStack(prev => prev.slice(0, -1));
+    commitUndoStack(prev => prev.slice(0, -1));
     sounds.playClick();
-  }, [undoStack, nodes]);
+  }, [commitUndoStack, commitRedoStack, createRleSnapshot, createFullSceneSnapshot, restoreFullSceneSnapshot]);
 
   const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1];
+    const curRedo = redoStackRef.current;
+    if (curRedo.length === 0) return;
+    const next = curRedo[curRedo.length - 1];
+    const curNodes = nodesRef.current;
+    const curActiveId = activeNodeIdRef.current;
+    const curPalette = paletteRef.current;
 
-    setUndoStack(prev => [
-      ...prev,
-      {
-        description: 'Undo state',
-        nodes: nodes.map(n => ({
-          id: n.id,
-          voxels: new Uint8Array(n.voxels),
-          size: [...n.size] as [number, number, number],
-          pivot: [...n.pivot] as [number, number, number],
-        })),
-      },
-    ]);
+    if (next.fullScene) {
+      const undoFull = createFullSceneSnapshot(
+        curNodes,
+        curActiveId,
+        next.fullScene.palette ? curPalette : undefined
+      );
+      commitUndoStack(prev => [
+        ...prev.slice(-49),
+        { description: next.description, fullScene: undoFull },
+      ]);
+      const restored = restoreFullSceneSnapshot(next.fullScene);
+      nodesRef.current = restored;
+      setNodes(restored);
+      const nextActiveId = next.fullScene.activeNodeId || restored[0]?.id || '';
+      activeNodeIdRef.current = nextActiveId;
+      setActiveNodeId(nextActiveId);
+      if (next.fullScene.palette) {
+        const nextPal = next.fullScene.palette.map((c) => ({ ...c }));
+        paletteRef.current = nextPal;
+        setPalette(nextPal);
+      }
+      setSelection(null);
+      setPtResetNonce(n => n + 1);
+      commitRedoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
 
-    setNodes(prevNodes =>
-      prevNodes.map(node => {
-        const saved = next.nodes.find(sn => sn.id === node.id);
+    if (next.transform) {
+      const tr = next.transform;
+      const target = curNodes.find(n => n.id === tr.nodeId);
+      if (target) {
+        commitUndoStack(prev => [
+          ...prev.slice(-49),
+          {
+            description: next.description,
+            transform: {
+              nodeId: target.id,
+              position: [...target.position] as [number, number, number],
+              rotation: [...target.rotation] as [number, number, number],
+              pivot: [...target.pivot] as [number, number, number],
+              name: tr.name !== undefined ? target.name : undefined,
+            },
+          },
+        ]);
+        const nextNodes = curNodes.map(node =>
+          node.id === tr.nodeId
+            ? {
+                ...node,
+                position: [...tr.position] as [number, number, number],
+                rotation: [...tr.rotation] as [number, number, number],
+                pivot: [...tr.pivot] as [number, number, number],
+                name: tr.name !== undefined ? tr.name : node.name,
+              }
+            : node
+        );
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setPtResetNonce(n => n + 1);
+      }
+      commitRedoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (next.paletteSnapshot) {
+      const undoPal = curPalette.map(c => ({ ...c }));
+      commitUndoStack(prev => [
+        ...prev.slice(-49),
+        { description: next.description, paletteSnapshot: undoPal },
+      ]);
+      const restoredPal = next.paletteSnapshot.map(c => ({ ...c }));
+      paletteRef.current = restoredPal;
+      setPalette(restoredPal);
+      setPtResetNonce(n => n + 1);
+      commitRedoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (next.delta && next.nodeId) {
+      const target = curNodes.find(n => n.id === next.nodeId);
+      if (target) {
+        const { indices, after } = next.delta;
+        const voxLen = target.voxels.length;
+        for (let i = 0; i < indices.length; i++) {
+          const idx = indices[i];
+          if (idx < voxLen) {
+            target.voxels[idx] = after[i];
+          }
+        }
+        const dirtyChunks = collectDirtyChunksForIndices(indices, target.size);
+        const linkedId = target.linkedGroupId;
+        commitUndoStack(prev => [...prev.slice(-49), next]);
+        const nextNodes = curNodes.map(node => {
+          if (node.id === next.nodeId) {
+            return {
+              ...node,
+              voxelVersion: (node.voxelVersion ?? 0) + 1,
+              dirtyChunks,
+            };
+          }
+          if (linkedId && node.linkedGroupId === linkedId) {
+            return {
+              ...node,
+              voxels: new Uint8Array(target.voxels),
+              voxelVersion: (node.voxelVersion ?? 0) + 1,
+              dirtyChunks,
+            };
+          }
+          return node;
+        });
+        nodesRef.current = nextNodes;
+        setNodes(nextNodes);
+        setPtResetNonce(n => n + 1);
+      }
+      commitRedoStack(prev => prev.slice(0, -1));
+      sounds.playClick();
+      return;
+    }
+
+    if (next.nodes && next.nodes.length > 0) {
+      const affectedIds = new Set(next.nodes.map(sn => sn.id));
+      const undoSnap = createRleSnapshot(curNodes.filter(n => affectedIds.has(n.id)));
+      commitUndoStack(prev => [
+        ...prev.slice(-49),
+        { description: next.description, nodes: undoSnap },
+      ]);
+
+      const linkedRestored = new Map<string, { voxels: Uint8Array; size: [number, number, number]; pivot: [number, number, number] }>();
+      for (const sn of next.nodes) {
+        const cur = curNodes.find(n => n.id === sn.id);
+        if (cur?.linkedGroupId) {
+          linkedRestored.set(cur.linkedGroupId, {
+            voxels: rleDecodeUint8(sn.voxelsRle, sn.voxelsLength),
+            size: [...sn.size] as [number, number, number],
+            pivot: [...sn.pivot] as [number, number, number],
+          });
+        }
+      }
+
+      const nextNodes = curNodes.map(node => {
+        const saved = next.nodes?.find(sn => sn.id === node.id);
         if (saved) {
           return {
             ...node,
-            voxels: new Uint8Array(saved.voxels),
-            size: saved.size || node.size,
-            pivot: saved.pivot || node.pivot,
+            voxels: rleDecodeUint8(saved.voxelsRle, saved.voxelsLength),
+            size: [...saved.size] as [number, number, number],
+            pivot: [...saved.pivot] as [number, number, number],
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: undefined,
+          };
+        }
+        if (node.linkedGroupId && linkedRestored.has(node.linkedGroupId)) {
+          const lr = linkedRestored.get(node.linkedGroupId)!;
+          return {
+            ...node,
+            voxels: new Uint8Array(lr.voxels),
+            size: [...lr.size] as [number, number, number],
+            pivot: [...lr.pivot] as [number, number, number],
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: undefined,
           };
         }
         return node;
-      })
-    );
+      });
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      setPtResetNonce(n => n + 1);
+    }
 
-    setRedoStack(prev => prev.slice(0, -1));
+    commitRedoStack(prev => prev.slice(0, -1));
     sounds.playClick();
-  }, [redoStack, nodes]);
+  }, [commitUndoStack, commitRedoStack, createRleSnapshot, createFullSceneSnapshot, restoreFullSceneSnapshot]);
 
   const handleModifyNodeVoxels = useCallback((
     nodeId: string,
     newVoxels: Uint8Array,
     description: string,
     newSize?: [number, number, number],
-    newPivot?: [number, number, number]
+    newPivot?: [number, number, number],
+    options?: { dirtyChunks?: string[]; delta?: VoxelDelta; strokeId?: string }
   ) => {
-    pushUndo(description);
-    setNodes(prev =>
-      prev.map(node => (node.id === nodeId ? {
-        ...node,
-        voxels: newVoxels,
-        size: newSize || node.size,
-        pivot: newPivot || node.pivot,
-      } : node))
+    if (options?.delta && !newSize && !newPivot) {
+      // Fast delta path: O(changed voxels) memory & sub-ms incremental chunk rebuild.
+      // When strokeId matches the latest Undo entry, merge deltas so an entire drag brushstroke = 1 Undo step!
+      const incomingDelta = options.delta;
+      const strokeId = options.strokeId;
+      commitUndoStack(prev => {
+        const last = prev[prev.length - 1];
+        if (strokeId && last && last.strokeId === strokeId && last.nodeId === nodeId && last.delta) {
+          const merged = new Map<number, { before: number; after: number }>();
+          const prevD = last.delta;
+          for (let i = 0; i < prevD.indices.length; i++) {
+            merged.set(prevD.indices[i], { before: prevD.before[i], after: prevD.after[i] });
+          }
+          for (let i = 0; i < incomingDelta.indices.length; i++) {
+            const idx = incomingDelta.indices[i];
+            const existing = merged.get(idx);
+            if (existing) {
+              existing.after = incomingDelta.after[i];
+            } else {
+              merged.set(idx, { before: incomingDelta.before[i], after: incomingDelta.after[i] });
+            }
+          }
+          const len = merged.size;
+          const indices = new Uint32Array(len);
+          const before = new Uint8Array(len);
+          const after = new Uint8Array(len);
+          let k = 0;
+          merged.forEach((entry, idx) => {
+            if (entry.before === entry.after) return;
+            indices[k] = idx;
+            before[k] = entry.before;
+            after[k] = entry.after;
+            k++;
+          });
+          const mergedDelta: VoxelDelta = {
+            indices: k === len ? indices : indices.subarray(0, k),
+            before: k === len ? before : before.subarray(0, k),
+            after: k === len ? after : after.subarray(0, k),
+          };
+          return [
+            ...prev.slice(0, -1),
+            {
+              ...last,
+              delta: mergedDelta,
+            },
+          ];
+        }
+        return [
+          ...prev.slice(-49),
+          {
+            description,
+            nodeId,
+            delta: incomingDelta,
+            strokeId,
+          },
+        ];
+      });
+      commitRedoStack(() => []);
+    } else {
+      // RLE-compressed single-node snapshot for size expansion, floodfill, or extrude
+      const target = nodesRef.current.find(n => n.id === nodeId);
+      if (target) {
+        const strokeId = options?.strokeId;
+        commitUndoStack(prev => {
+          const last = prev[prev.length - 1];
+          if (strokeId && last && last.strokeId === strokeId && last.nodes) {
+            return prev;
+          }
+          return [
+            ...prev.slice(-49),
+            {
+              description,
+              strokeId,
+              nodes: createRleSnapshot([target]),
+            },
+          ];
+        });
+        commitRedoStack(() => []);
+      }
+    }
+
+    setNodes(prev => {
+      const source = prev.find(n => n.id === nodeId);
+      const linkedId = source?.linkedGroupId;
+      const next = prev.map(node => {
+        if (node.id === nodeId) {
+          return {
+            ...node,
+            voxels: newVoxels,
+            size: newSize || node.size,
+            pivot: newPivot || node.pivot,
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: newSize || newPivot ? undefined : options?.dirtyChunks,
+          };
+        }
+        if (linkedId && node.linkedGroupId === linkedId) {
+          return {
+            ...node,
+            voxels: new Uint8Array(newVoxels),
+            size: newSize ? ([...newSize] as [number, number, number]) : node.size,
+            pivot: newPivot ? ([...newPivot] as [number, number, number]) : node.pivot,
+            voxelVersion: (node.voxelVersion ?? 0) + 1,
+            dirtyChunks: newSize || newPivot ? undefined : options?.dirtyChunks,
+          };
+        }
+        return node;
+      });
+      nodesRef.current = next;
+      return next;
+    });
+  }, [commitUndoStack, commitRedoStack, createRleSnapshot]);
+
+  const showVolumeFeedback = useCallback((msg: string) => {
+    setVolumeFeedback(msg);
+    if (volumeFeedbackTimerRef.current !== null) {
+      window.clearTimeout(volumeFeedbackTimerRef.current);
+    }
+    volumeFeedbackTimerRef.current = window.setTimeout(() => {
+      setVolumeFeedback(null);
+      volumeFeedbackTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  // Clear selection if switching to a different active node
+  useEffect(() => {
+    if (selection && selection.nodeId !== activeNodeId) {
+      setSelection(null);
+    }
+  }, [activeNodeId, selection]);
+
+  const handleSelectionAction = useCallback((
+    action: 'all' | 'invert' | 'clear' | 'delete' | 'fill' | 'copy' | 'cut' | 'paste' | 'duplicate'
+  ) => {
+    const targetNode = nodes.find(n => n.id === activeNodeId) || nodes.find(n => !n.isController);
+    if (!targetNode || targetNode.isController) return;
+    const activeSel =
+      selection && selection.nodeId === targetNode.id ? selection.indices : [];
+
+    if (action === 'clear') {
+      if (selection) {
+        setSelection(null);
+        sounds.playTick();
+      }
+      return;
+    }
+
+    if (action === 'all') {
+      const all = selectAllVoxels(targetNode.voxels);
+      setSelection(all.length > 0 ? { nodeId: targetNode.id, indices: all } : null);
+      showVolumeFeedback(`Selected ${all.length.toLocaleString()} vx`);
+      sounds.playTick();
+      return;
+    }
+
+    if (action === 'invert') {
+      const inv = invertSelection(targetNode.voxels, activeSel);
+      setSelection(inv.length > 0 ? { nodeId: targetNode.id, indices: inv } : null);
+      showVolumeFeedback(`Inverted (${inv.length.toLocaleString()} vx)`);
+      sounds.playTick();
+      return;
+    }
+
+    if (action === 'delete') {
+      if (activeSel.length === 0) return;
+      const res = deleteSelectedVoxels(targetNode.voxels, targetNode.size, targetNode.pivot, activeSel);
+      if (res.changed) {
+        handleModifyNodeVoxels(targetNode.id, res.voxels, 'Delete Selection');
+        setSelection(null);
+        if (res.info) showVolumeFeedback(res.info);
+        sounds.playBlockBreak();
+      }
+      return;
+    }
+
+    if (action === 'fill') {
+      if (activeSel.length === 0) return;
+      const res = fillSelectedVoxels(
+        targetNode.voxels,
+        targetNode.size,
+        targetNode.pivot,
+        activeSel,
+        activeColorIndex
+      );
+      if (res.changed) {
+        handleModifyNodeVoxels(targetNode.id, res.voxels, 'Fill Selection');
+        if (res.info) showVolumeFeedback(res.info);
+        sounds.playBlockPlace();
+      }
+      return;
+    }
+
+    if (action === 'copy' || action === 'cut') {
+      if (activeSel.length === 0) return;
+      const clip = copySelectionToClipboard(targetNode.voxels, targetNode.size, activeSel);
+      if (!clip) return;
+      setClipboard(clip);
+      pasteStepRef.current = 1;
+      if (action === 'cut') {
+        const res = deleteSelectedVoxels(targetNode.voxels, targetNode.size, targetNode.pivot, activeSel);
+        if (res.changed) {
+          handleModifyNodeVoxels(targetNode.id, res.voxels, 'Cut Selection');
+          setSelection(null);
+        }
+        showVolumeFeedback(`Cut ${clip.voxels.length.toLocaleString()} vx`);
+        sounds.playBlockBreak();
+      } else {
+        showVolumeFeedback(`Copied ${clip.voxels.length.toLocaleString()} vx`);
+        sounds.playClick();
+      }
+      return;
+    }
+
+    if (action === 'paste') {
+      if (!clipboard || clipboard.voxels.length === 0) return;
+      const step = pasteStepRef.current;
+      pasteStepRef.current = step + 1;
+      const res = pasteClipboardIntoNode(
+        targetNode.voxels,
+        targetNode.size,
+        targetNode.pivot,
+        clipboard,
+        [step, 0, 0]
+      );
+      if (res.changed) {
+        const dimsChanged =
+          res.size[0] !== targetNode.size[0] ||
+          res.size[1] !== targetNode.size[1] ||
+          res.size[2] !== targetNode.size[2];
+        handleModifyNodeVoxels(
+          targetNode.id,
+          res.voxels,
+          'Paste Voxels',
+          dimsChanged ? res.size : undefined,
+          dimsChanged ? res.pivot : undefined
+        );
+        if (res.nextSelection && res.nextSelection.length > 0) {
+          setSelection({ nodeId: targetNode.id, indices: res.nextSelection });
+        }
+        if (res.info) showVolumeFeedback(res.info);
+        sounds.playBlockPlace();
+      }
+      return;
+    }
+
+    if (action === 'duplicate') {
+      if (activeSel.length === 0) return;
+      const clip = copySelectionToClipboard(targetNode.voxels, targetNode.size, activeSel);
+      if (!clip) return;
+      const res = pasteClipboardIntoNode(
+        targetNode.voxels,
+        targetNode.size,
+        targetNode.pivot,
+        clip,
+        [1, 0, 0]
+      );
+      if (res.changed) {
+        const dimsChanged =
+          res.size[0] !== targetNode.size[0] ||
+          res.size[1] !== targetNode.size[1] ||
+          res.size[2] !== targetNode.size[2];
+        handleModifyNodeVoxels(
+          targetNode.id,
+          res.voxels,
+          'Duplicate Selection',
+          dimsChanged ? res.size : undefined,
+          dimsChanged ? res.pivot : undefined
+        );
+        if (res.nextSelection && res.nextSelection.length > 0) {
+          setSelection({ nodeId: targetNode.id, indices: res.nextSelection });
+        }
+        showVolumeFeedback(`Duplicated ${clip.voxels.length.toLocaleString()} vx (+X)`);
+        sounds.playBlockPlace();
+      }
+    }
+  }, [nodes, activeNodeId, selection, clipboard, activeColorIndex, handleModifyNodeVoxels, showVolumeFeedback]);
+
+  const handleNudgeSelection = useCallback((dx: number, dy: number, dz: number) => {
+    const targetNode = nodes.find(n => n.id === activeNodeId);
+    if (!targetNode || targetNode.isController) return;
+    if (!selection || selection.nodeId !== targetNode.id || selection.indices.length === 0) return;
+
+    const res = nudgeSelectedVoxels(
+      targetNode.voxels,
+      targetNode.size,
+      targetNode.pivot,
+      selection.indices,
+      dx,
+      dy,
+      dz
     );
-  }, [pushUndo]);
+    if (res.changed) {
+      const dimsChanged =
+        res.size[0] !== targetNode.size[0] ||
+        res.size[1] !== targetNode.size[1] ||
+        res.size[2] !== targetNode.size[2];
+      handleModifyNodeVoxels(
+        targetNode.id,
+        res.voxels,
+        'Move Selection',
+        dimsChanged ? res.size : undefined,
+        dimsChanged ? res.pivot : undefined
+      );
+      if (res.nextSelection) {
+        setSelection({ nodeId: targetNode.id, indices: res.nextSelection });
+      }
+      sounds.playTick();
+    }
+  }, [nodes, activeNodeId, selection, handleModifyNodeVoxels]);
+
+  // Auto-Trim / Fit Bounds: shrinks a part's grid tightly to occupied voxels while locking world position & clamping out-of-bounds pivots
+  const handleFitPartBounds = useCallback((targetId?: string) => {
+    const id = targetId || activeNodeId;
+    const targetNode = nodes.find(n => n.id === id);
+    if (!targetNode || targetNode.isController || targetNode.voxels.length === 0) return;
+
+    const primaryRes = trimNodeToOccupiedBounds(targetNode);
+    if (!primaryRes.changed) {
+      sounds.playTick();
+      showVolumeFeedback(primaryRes.info);
+      return;
+    }
+
+    const linkedId = targetNode.linkedGroupId;
+    const trimResults = new Map<string, ReturnType<typeof trimNodeToOccupiedBounds>>();
+    trimResults.set(targetNode.id, primaryRes);
+
+    if (linkedId) {
+      for (const n of nodes) {
+        if (n.id !== targetNode.id && n.linkedGroupId === linkedId && !n.isController) {
+          const sibRes = trimNodeToOccupiedBounds(n);
+          if (sibRes.changed) trimResults.set(n.id, sibRes);
+        }
+      }
+    }
+
+    // Track parent-space position deltas (for node & clip keyframes) and child-local inverse deltas
+    const posDeltaByNode = new Map<string, [number, number, number]>();
+    trimResults.forEach((r, nId) => {
+      if (
+        Math.abs(r.posDeltaParent[0]) > 1e-4 ||
+        Math.abs(r.posDeltaParent[1]) > 1e-4 ||
+        Math.abs(r.posDeltaParent[2]) > 1e-4
+      ) {
+        posDeltaByNode.set(nId, r.posDeltaParent);
+      }
+    });
+
+    const childShiftByNode = new Map<string, [number, number, number]>();
+    for (const n of nodes) {
+      if (!n.parentId) continue;
+      const parentRes = trimResults.get(n.parentId);
+      if (!parentRes) continue;
+      const [dx, dy, dz] = parentRes.pivotDeltaLocal;
+      if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4) {
+        childShiftByNode.set(n.id, [-dx, -dy, -dz]);
+      }
+    }
+
+    const affectedNodes = nodes.filter(n => trimResults.has(n.id) || childShiftByNode.has(n.id));
+    pushUndoEntry({
+      description: `Fit Bounds (${targetNode.name})`,
+      nodes: createRleSnapshot(affectedNodes),
+    });
+
+    const shiftKfs = (kfs: SceneNode['keyframes'], delta: [number, number, number]) =>
+      kfs.map(kf => ({
+        ...kf,
+        position: [
+          parseFloat((kf.position[0] + delta[0]).toFixed(2)),
+          parseFloat((kf.position[1] + delta[1]).toFixed(2)),
+          parseFloat((kf.position[2] + delta[2]).toFixed(2)),
+        ] as [number, number, number],
+      }));
+
+    setNodes(prev =>
+      prev.map(n => {
+        const tr = trimResults.get(n.id);
+        const childShift = childShiftByNode.get(n.id);
+        if (!tr && !childShift) return n;
+
+        let nextPos: [number, number, number] = tr ? tr.position : n.position;
+        let nextKfs = n.keyframes;
+
+        const selfDelta = posDeltaByNode.get(n.id);
+        if (selfDelta && nextKfs.length > 0) {
+          nextKfs = shiftKfs(nextKfs, selfDelta);
+        }
+        if (childShift) {
+          nextPos = [
+            parseFloat((nextPos[0] + childShift[0]).toFixed(2)),
+            parseFloat((nextPos[1] + childShift[1]).toFixed(2)),
+            parseFloat((nextPos[2] + childShift[2]).toFixed(2)),
+          ];
+          if (nextKfs.length > 0) {
+            nextKfs = shiftKfs(nextKfs, childShift);
+          }
+        }
+
+        return {
+          ...n,
+          voxels: tr ? (n.id === targetNode.id ? tr.voxels : new Uint8Array(tr.voxels)) : n.voxels,
+          size: tr ? tr.size : n.size,
+          pivot: tr ? tr.pivot : n.pivot,
+          position: nextPos,
+          keyframes: nextKfs,
+          voxelVersion: tr ? (n.voxelVersion ?? 0) + 1 : n.voxelVersion,
+          dirtyChunks: tr ? undefined : n.dirtyChunks,
+        };
+      })
+    );
+
+    if (posDeltaByNode.size > 0 || childShiftByNode.size > 0) {
+      setClips(prev =>
+        prev.map(clip => {
+          let touched = false;
+          const nextTracks = { ...clip.tracks };
+          for (const [nId, kfs] of Object.entries(clip.tracks)) {
+            const d1 = posDeltaByNode.get(nId);
+            const d2 = childShiftByNode.get(nId);
+            if (!d1 && !d2) continue;
+            const total: [number, number, number] = [
+              (d1?.[0] ?? 0) + (d2?.[0] ?? 0),
+              (d1?.[1] ?? 0) + (d2?.[1] ?? 0),
+              (d1?.[2] ?? 0) + (d2?.[2] ?? 0),
+            ];
+            nextTracks[nId] = shiftKfs(kfs, total);
+            touched = true;
+          }
+          return touched ? { ...clip, tracks: nextTracks } : clip;
+        })
+      );
+    }
+
+    if (selection && trimResults.has(selection.nodeId)) {
+      setSelection(null);
+    }
+    sounds.playClick();
+    showVolumeFeedback(primaryRes.info);
+  }, [nodes, activeNodeId, selection, showVolumeFeedback]);
+
+  // Batch Auto-Trim: trims every part in the scene that has wasted empty padding in one atomic Undo step
+  const handleFitAllPartsBounds = useCallback(() => {
+    const trimResults = new Map<string, ReturnType<typeof trimNodeToOccupiedBounds>>();
+    for (const n of nodes) {
+      if (n.isController || n.voxels.length === 0) continue;
+      const res = trimNodeToOccupiedBounds(n);
+      if (res.changed) trimResults.set(n.id, res);
+    }
+
+    if (trimResults.size === 0) {
+      sounds.playTick();
+      showVolumeFeedback('All parts already tight');
+      return;
+    }
+
+    const posDeltaByNode = new Map<string, [number, number, number]>();
+    trimResults.forEach((r, nId) => {
+      if (
+        Math.abs(r.posDeltaParent[0]) > 1e-4 ||
+        Math.abs(r.posDeltaParent[1]) > 1e-4 ||
+        Math.abs(r.posDeltaParent[2]) > 1e-4
+      ) {
+        posDeltaByNode.set(nId, r.posDeltaParent);
+      }
+    });
+
+    const childShiftByNode = new Map<string, [number, number, number]>();
+    for (const n of nodes) {
+      if (!n.parentId) continue;
+      const parentRes = trimResults.get(n.parentId);
+      if (!parentRes) continue;
+      const [dx, dy, dz] = parentRes.pivotDeltaLocal;
+      if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4) {
+        childShiftByNode.set(n.id, [-dx, -dy, -dz]);
+      }
+    }
+
+    const affectedNodes = nodes.filter(n => trimResults.has(n.id) || childShiftByNode.has(n.id));
+    pushUndoEntry({
+      description: `Fit All Part Bounds (${trimResults.size})`,
+      nodes: createRleSnapshot(affectedNodes),
+    });
+
+    const shiftKfs = (kfs: SceneNode['keyframes'], delta: [number, number, number]) =>
+      kfs.map(kf => ({
+        ...kf,
+        position: [
+          parseFloat((kf.position[0] + delta[0]).toFixed(2)),
+          parseFloat((kf.position[1] + delta[1]).toFixed(2)),
+          parseFloat((kf.position[2] + delta[2]).toFixed(2)),
+        ] as [number, number, number],
+      }));
+
+    setNodes(prev =>
+      prev.map(n => {
+        const tr = trimResults.get(n.id);
+        const childShift = childShiftByNode.get(n.id);
+        if (!tr && !childShift) return n;
+
+        let nextPos: [number, number, number] = tr ? tr.position : n.position;
+        let nextKfs = n.keyframes;
+
+        const selfDelta = posDeltaByNode.get(n.id);
+        if (selfDelta && nextKfs.length > 0) {
+          nextKfs = shiftKfs(nextKfs, selfDelta);
+        }
+        if (childShift) {
+          nextPos = [
+            parseFloat((nextPos[0] + childShift[0]).toFixed(2)),
+            parseFloat((nextPos[1] + childShift[1]).toFixed(2)),
+            parseFloat((nextPos[2] + childShift[2]).toFixed(2)),
+          ];
+          if (nextKfs.length > 0) {
+            nextKfs = shiftKfs(nextKfs, childShift);
+          }
+        }
+
+        return {
+          ...n,
+          voxels: tr ? tr.voxels : n.voxels,
+          size: tr ? tr.size : n.size,
+          pivot: tr ? tr.pivot : n.pivot,
+          position: nextPos,
+          keyframes: nextKfs,
+          voxelVersion: tr ? (n.voxelVersion ?? 0) + 1 : n.voxelVersion,
+          dirtyChunks: tr ? undefined : n.dirtyChunks,
+        };
+      })
+    );
+
+    if (posDeltaByNode.size > 0 || childShiftByNode.size > 0) {
+      setClips(prev =>
+        prev.map(clip => {
+          let touched = false;
+          const nextTracks = { ...clip.tracks };
+          for (const [nId, kfs] of Object.entries(clip.tracks)) {
+            const d1 = posDeltaByNode.get(nId);
+            const d2 = childShiftByNode.get(nId);
+            if (!d1 && !d2) continue;
+            const total: [number, number, number] = [
+              (d1?.[0] ?? 0) + (d2?.[0] ?? 0),
+              (d1?.[1] ?? 0) + (d2?.[1] ?? 0),
+              (d1?.[2] ?? 0) + (d2?.[2] ?? 0),
+            ];
+            nextTracks[nId] = shiftKfs(kfs, total);
+            touched = true;
+          }
+          return touched ? { ...clip, tracks: nextTracks } : clip;
+        })
+      );
+    }
+
+    if (selection && trimResults.has(selection.nodeId)) {
+      setSelection(null);
+    }
+    sounds.playClick();
+    showVolumeFeedback(`Fit Bounds: ${trimResults.size} part${trimResults.size === 1 ? '' : 's'} trimmed`);
+  }, [nodes, selection, showVolumeFeedback]);
+
+  const handleVolumeOperation = useCallback((op: VolumeOpType) => {
+    const targetNode = nodes.find(n => n.id === activeNodeId);
+    if (!targetNode || targetNode.isController || targetNode.voxels.length === 0) return;
+
+    if (op === 'crop') {
+      handleFitPartBounds(targetNode.id);
+      return;
+    }
+
+    const activeSel =
+      selection && selection.nodeId === targetNode.id && selection.indices.length > 0
+        ? selection.indices
+        : undefined;
+
+    let res;
+    let label = 'Volume Operation';
+    switch (op) {
+      case 'rotateX':
+        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'x', activeSel);
+        label = 'Rotate 90° X';
+        break;
+      case 'rotateY':
+        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'y', activeSel);
+        label = 'Rotate 90° Y';
+        break;
+      case 'rotateZ':
+        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'z', activeSel);
+        label = 'Rotate 90° Z';
+        break;
+      case 'flipX':
+        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'x', activeSel);
+        label = 'Flip X';
+        break;
+      case 'flipY':
+        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'y', activeSel);
+        label = 'Flip Y';
+        break;
+      case 'flipZ':
+        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'z', activeSel);
+        label = 'Flip Z';
+        break;
+      case 'hollow':
+        res = hollowVolume(targetNode.voxels, targetNode.size, targetNode.pivot, activeSel);
+        label = 'Hollow Volume';
+        break;
+      case 'scale2x':
+        res = scaleVolume2x(targetNode.voxels, targetNode.size, targetNode.pivot);
+        label = 'Scale 2×';
+        break;
+      case 'scaleHalf':
+        res = scaleVolumeHalf(targetNode.voxels, targetNode.size, targetNode.pivot);
+        label = 'Scale ½×';
+        break;
+    }
+
+    if (res.changed) {
+      const dimsChanged =
+        res.size[0] !== targetNode.size[0] ||
+        res.size[1] !== targetNode.size[1] ||
+        res.size[2] !== targetNode.size[2] ||
+        res.pivot[0] !== targetNode.pivot[0] ||
+        res.pivot[1] !== targetNode.pivot[1] ||
+        res.pivot[2] !== targetNode.pivot[2];
+      handleModifyNodeVoxels(
+        targetNode.id,
+        res.voxels,
+        label,
+        dimsChanged ? res.size : undefined,
+        dimsChanged ? res.pivot : undefined
+      );
+      if (res.nextSelection !== undefined) {
+        setSelection(res.nextSelection.length > 0 ? { nodeId: targetNode.id, indices: res.nextSelection } : null);
+      } else if (dimsChanged) {
+        setSelection(null);
+      }
+      sounds.playClick();
+    } else {
+      sounds.playTick();
+    }
+    if (res.info) showVolumeFeedback(res.info);
+  }, [nodes, activeNodeId, selection, handleModifyNodeVoxels, handleFitPartBounds, showVolumeFeedback]);
+
+  // MV-4: 2-Node CSG Boolean Operations (Union / Subtract / Intersect)
+  const handleBooleanOperation = useCallback(
+    (partnerNodeId: string, op: NodeBooleanOp) => {
+      const targetNode = nodes.find(n => n.id === activeNodeId);
+      const toolNode = nodes.find(n => n.id === partnerNodeId);
+      if (!targetNode || !toolNode || targetNode.isController || toolNode.isController) return;
+      if (targetNode.id === toolNode.id) return;
+
+      const res = booleanNodesOperation(targetNode, toolNode, nodes, op);
+      if (res.changed) {
+        const dimsChanged =
+          res.size[0] !== targetNode.size[0] ||
+          res.size[1] !== targetNode.size[1] ||
+          res.size[2] !== targetNode.size[2] ||
+          res.pivot[0] !== targetNode.pivot[0] ||
+          res.pivot[1] !== targetNode.pivot[1] ||
+          res.pivot[2] !== targetNode.pivot[2];
+        const opLabel = op === 'union' ? 'Boolean Union' : op === 'subtract' ? 'Boolean Subtract' : 'Boolean Intersect';
+        handleModifyNodeVoxels(
+          targetNode.id,
+          res.voxels,
+          `${opLabel} (${toolNode.name})`,
+          dimsChanged ? res.size : undefined,
+          dimsChanged ? res.pivot : undefined
+        );
+        if (dimsChanged) setSelection(null);
+        sounds.playClick();
+      } else {
+        sounds.playTick();
+      }
+      if (res.info) showVolumeFeedback(res.info);
+    },
+    [nodes, activeNodeId, handleModifyNodeVoxels, showVolumeFeedback]
+  );
 
   const handleUpdatePaletteColor = useCallback((idx: number, updates: Partial<PaletteColor>) => {
+    pushUndoEntry(
+      {
+        description: 'Edit Palette Material',
+        paletteSnapshot: paletteRef.current.map(c => ({ ...c })),
+        coalesceKey: `palette-${idx}`,
+      },
+      700
+    );
     setPalette(prev => {
       const next = [...prev];
       next[idx] = { ...next[idx], ...updates };
+      paletteRef.current = next;
       return next;
     });
-  }, []);
+  }, [pushUndoEntry]);
 
   const handleRenameNode = useCallback((id: string, name: string) => {
+    const existing = nodesRef.current.find(n => n.id === id);
+    if (existing && existing.name !== name) {
+      pushUndoEntry(
+        {
+          description: `Rename ${existing.name}`,
+          transform: {
+            nodeId: existing.id,
+            position: [...existing.position] as [number, number, number],
+            rotation: [...existing.rotation] as [number, number, number],
+            pivot: [...existing.pivot] as [number, number, number],
+            name: existing.name,
+          },
+          coalesceKey: `rename-${id}`,
+        },
+        900
+      );
+    }
     setNodes(prev => prev.map(n => (n.id === id ? { ...n, name } : n)));
-  }, []);
+  }, [pushUndoEntry]);
 
   const handleUpdateNodeTransform = useCallback((
     id: string,
@@ -254,35 +1839,92 @@ export default function App() {
     rot: [number, number, number],
     pivot?: [number, number, number]
   ) => {
+    const existing = nodesRef.current.find(n => n.id === id);
+    if (existing) {
+      const posChanged =
+        existing.position[0] !== pos[0] ||
+        existing.position[1] !== pos[1] ||
+        existing.position[2] !== pos[2];
+      const rotChanged =
+        existing.rotation[0] !== rot[0] ||
+        existing.rotation[1] !== rot[1] ||
+        existing.rotation[2] !== rot[2];
+      const pivChanged =
+        Boolean(pivot) &&
+        (existing.pivot[0] !== pivot![0] ||
+          existing.pivot[1] !== pivot![1] ||
+          existing.pivot[2] !== pivot![2]);
+      if (posChanged || rotChanged || pivChanged) {
+        pushUndoEntry(
+          {
+            description: pivChanged
+              ? `Move Pivot (${existing.name})`
+              : rotChanged && !posChanged
+                ? `Rotate (${existing.name})`
+                : `Transform (${existing.name})`,
+            transform: {
+              nodeId: existing.id,
+              position: [...existing.position] as [number, number, number],
+              rotation: [...existing.rotation] as [number, number, number],
+              pivot: [...existing.pivot] as [number, number, number],
+            },
+            coalesceKey: `transform-${id}-${pivChanged ? 'piv' : 'pr'}`,
+          },
+          700
+        );
+      }
+    }
     setNodes(prev =>
       prev.map(node => {
         if (node.id !== id) return node;
-
-        let updatedKeyframes = node.keyframes || [];
-        if (persona === 'animate') {
-          const exists = updatedKeyframes.some(k => k.frame === currentFrame);
-          if (exists) {
-            updatedKeyframes = updatedKeyframes.map(k =>
-              k.frame === currentFrame ? { ...k, position: pos, rotation: rot } : k
-            );
-          } else if (updatedKeyframes.length > 0) {
-            updatedKeyframes = [
-              ...updatedKeyframes,
-              { frame: currentFrame, position: pos, rotation: rot },
-            ].sort((a, b) => a.frame - b.frame);
-          }
-        }
-
         return {
           ...node,
           position: pos,
           rotation: rot,
           pivot: pivot || node.pivot,
-          keyframes: updatedKeyframes,
         };
       })
     );
-  }, [persona, currentFrame]);
+
+    if (persona === 'animate' && !pivot) {
+      const targetTime = Math.round(currentTime * 100) / 100;
+      const KEY_EPS = 0.025;
+      setClips(prev =>
+        prev.map(clip => {
+          if (clip.id !== activeClipId) return clip;
+          const existingTrack = clip.tracks[id] || [];
+          let closestIdx = -1;
+          let closestDist = KEY_EPS;
+          for (let idx = 0; idx < existingTrack.length; idx++) {
+            const dist = Math.abs(existingTrack[idx].time - targetTime);
+            if (dist < closestDist) {
+              closestDist = dist;
+              closestIdx = idx;
+            }
+          }
+          let nextTrack: NodeKeyframe[] | null = null;
+          if (closestIdx !== -1) {
+            nextTrack = existingTrack.map((k, idx) =>
+              idx === closestIdx ? { ...k, position: pos, rotation: rot } : k
+            );
+          } else if (existingTrack.length > 0) {
+            nextTrack = [
+              ...existingTrack,
+              { time: targetTime, position: pos, rotation: rot },
+            ].sort((a, b) => a.time - b.time);
+          }
+          if (!nextTrack) return clip;
+          return {
+            ...clip,
+            tracks: {
+              ...clip.tracks,
+              [id]: nextTrack,
+            },
+          };
+        })
+      );
+    }
+  }, [persona, currentTime, activeClipId]);
 
   const handleAddControllerNode = useCallback(() => {
     const newId = `node-controller-${Date.now().toString(36)}`;
@@ -303,6 +1945,10 @@ export default function App() {
       isController: true,
     };
 
+    pushUndoEntry({
+      description: 'Add Rig Controller',
+      fullScene: createFullSceneSnapshot(nodes, activeNodeId),
+    });
     setNodes(prev => {
       if (activeNode && activeNode.parentId === null) {
         return [
@@ -314,7 +1960,7 @@ export default function App() {
     });
     setActiveNodeId(newId);
     sounds.playClick();
-  }, [nodes, activeNodeId]);
+  }, [nodes, activeNodeId, pushUndoEntry, createFullSceneSnapshot]);
 
   const handleSetNodeParent = useCallback((nodeId: string, newParentId: string | null) => {
     if (nodeId === newParentId) return;
@@ -353,27 +1999,43 @@ export default function App() {
     const deltaY = newLocalPos[1] - targetNode.position[1];
     const deltaZ = newLocalPos[2] - targetNode.position[2];
 
+    pushUndoEntry({
+      description: `Reparent ${targetNode.name}`,
+      fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+    });
     setNodes(prev =>
       prev.map(n => {
         if (n.id !== nodeId) return n;
-        const updatedKeyframes = (n.keyframes || []).map(kf => ({
-          ...kf,
-          position: [
-            parseFloat((kf.position[0] + deltaX).toFixed(2)),
-            parseFloat((kf.position[1] + deltaY).toFixed(2)),
-            parseFloat((kf.position[2] + deltaZ).toFixed(2)),
-          ] as [number, number, number],
-        }));
         return {
           ...n,
           parentId: newParentId,
           position: newLocalPos,
-          keyframes: updatedKeyframes,
+        };
+      })
+    );
+
+    setClips(prev =>
+      prev.map(clip => {
+        const track = clip.tracks[nodeId];
+        if (!track || track.length === 0) return clip;
+        return {
+          ...clip,
+          tracks: {
+            ...clip.tracks,
+            [nodeId]: track.map(kf => ({
+              ...kf,
+              position: [
+                parseFloat((kf.position[0] + deltaX).toFixed(2)),
+                parseFloat((kf.position[1] + deltaY).toFixed(2)),
+                parseFloat((kf.position[2] + deltaZ).toFixed(2)),
+              ] as [number, number, number],
+            })),
+          },
         };
       })
     );
     sounds.playClick();
-  }, [nodes]);
+  }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
 
   const handleAddChildNode = useCallback((parentId: string) => {
     const parent = nodes.find(n => n.id === parentId);
@@ -395,13 +2057,17 @@ export default function App() {
       keyframes: [],
     };
 
+    pushUndoEntry({
+      description: `Add Child Part (${parent.name})`,
+      fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+    });
     setNodes(prev => [
       ...prev.map(n => (n.id === parentId ? { ...n, children: [...n.children, newId] } : n)),
       newNode,
     ]);
     setActiveNodeId(newId);
     sounds.playClick();
-  }, [nodes]);
+  }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
 
   const handleAddRootNode = useCallback(() => {
     const newId = `node-root-${Date.now().toString(36)}`;
@@ -420,17 +2086,206 @@ export default function App() {
       keyframes: [],
     };
 
+    pushUndoEntry({
+      description: 'Add Object',
+      fullScene: createFullSceneSnapshot(nodesRef.current, activeNodeIdRef.current),
+    });
     setNodes(prev => [...prev, newNode]);
     setActiveNodeId(newId);
     sounds.playClick();
-  }, []);
+  }, [pushUndoEntry, createFullSceneSnapshot]);
+
+  // VE-4: Duplicate Linked Instance (Prefabs — voxel edits sync live across linked group)
+  const handleDuplicateLinkedNode = useCallback(
+    (sourceId: string) => {
+      const source = nodes.find(n => n.id === sourceId);
+      if (!source || source.isController) return;
+      const groupId = source.linkedGroupId || `link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const newId = `node-link-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const offsetStep = Math.max(6, Math.ceil(source.size[0] * 0.6));
+      const linkedCopy: SceneNode = {
+        ...source,
+        id: newId,
+        name: source.name.includes('(Link)') ? `${source.name.replace(/\s*\(Link.*\)$/, '')} (Link)` : `${source.name} (Link)`,
+        children: [],
+        voxels: new Uint8Array(source.voxels),
+        size: [...source.size] as [number, number, number],
+        position: [source.position[0] + offsetStep, source.position[1], source.position[2]],
+        rotation: [...source.rotation] as [number, number, number],
+        pivot: [...source.pivot] as [number, number, number],
+        keyframes: [],
+        linkedGroupId: groupId,
+        voxelVersion: (source.voxelVersion ?? 0) + 1,
+        dirtyChunks: undefined,
+      };
+
+      pushUndoEntry({
+        description: `Duplicate Linked (${source.name})`,
+        fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+      });
+      setNodes(prev => [
+        ...prev.map(n => (n.id === sourceId ? { ...n, linkedGroupId: groupId } : n)),
+        linkedCopy,
+      ]);
+      setActiveNodeId(newId);
+      showVolumeFeedback(`Linked instance of ${source.name}`);
+      sounds.playClick();
+    },
+    [nodes, showVolumeFeedback, pushUndoEntry, createFullSceneSnapshot]
+  );
+
+  // Parts Library: Independent Duplicate Part
+  const handleDuplicateNode = useCallback(
+    (sourceId: string) => {
+      const source = nodes.find(n => n.id === sourceId);
+      if (!source || source.isController) return;
+      const newId = `node-dup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const offsetStep = Math.max(4, Math.ceil(source.size[0] * 0.5));
+      const copyNode: SceneNode = {
+        ...source,
+        id: newId,
+        name: `${source.name} Copy`,
+        children: [],
+        linkedGroupId: undefined,
+        voxels: new Uint8Array(source.voxels),
+        size: [...source.size] as [number, number, number],
+        position: [
+          parseFloat((source.position[0] + offsetStep).toFixed(2)),
+          source.position[1],
+          source.position[2],
+        ],
+        rotation: [...source.rotation] as [number, number, number],
+        pivot: [...source.pivot] as [number, number, number],
+        keyframes: [],
+        voxelVersion: (source.voxelVersion ?? 0) + 1,
+        dirtyChunks: undefined,
+      };
+
+      pushUndoEntry({
+        description: `Duplicate (${source.name})`,
+        fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+      });
+      setNodes(prev => [...prev, copyNode]);
+      setActiveNodeId(newId);
+      showVolumeFeedback(`Duplicated ${source.name}`);
+      sounds.playClick();
+    },
+    [nodes, showVolumeFeedback, pushUndoEntry, createFullSceneSnapshot]
+  );
+
+  // Parts Library: Mirror Duplicate L <-> R (flips voxels across X, mirrors X position/pivot/rot, smart-renames Left <-> Right)
+  const handleMirrorDuplicateNode = useCallback(
+    (sourceId: string) => {
+      const source = nodes.find(n => n.id === sourceId);
+      if (!source || source.isController) return;
+
+      const [W, H, D] = source.size;
+      const WH = W * H;
+      let minX = W;
+      let maxX = -1;
+      for (let z = 0; z < D; z++) {
+        const zOff = z * WH;
+        for (let y = 0; y < H; y++) {
+          const row = zOff + y * W;
+          for (let x = 0; x < W; x++) {
+            if (source.voxels[row + x] > 0) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+            }
+          }
+        }
+      }
+
+      const flipped = flipVolume(source.voxels, source.size, source.pivot, 'x');
+      const mirroredVoxels = flipped.changed ? flipped.voxels : new Uint8Array(source.voxels);
+      const mirroredPivotX =
+        maxX >= minX
+          ? parseFloat((minX + maxX + 1 - source.pivot[0]).toFixed(2))
+          : parseFloat((W - source.pivot[0]).toFixed(2));
+
+      const mirrorName = (() => {
+        const n = source.name;
+        if (/\bLeft\b/.test(n)) return n.replace(/\bLeft\b/g, 'Right');
+        if (/\bRight\b/.test(n)) return n.replace(/\bRight\b/g, 'Left');
+        if (/Left/i.test(n)) return n.replace(/Left/gi, (m) => (m[0] === 'L' ? 'Right' : 'right'));
+        if (/Right/i.test(n)) return n.replace(/Right/gi, (m) => (m[0] === 'R' ? 'Left' : 'left'));
+        if (/(^|[_\s.-])L$/.test(n)) return n.replace(/L$/, 'R');
+        if (/(^|[_\s.-])R$/.test(n)) return n.replace(/R$/, 'L');
+        if (/^L([_\s.-])/.test(n)) return n.replace(/^L/, 'R');
+        if (/^R([_\s.-])/.test(n)) return n.replace(/^R/, 'L');
+        return `${n} (Mirror)`;
+      })();
+
+      const mirroredPosX =
+        Math.abs(source.position[0]) > 0.25
+          ? parseFloat((-source.position[0]).toFixed(2))
+          : parseFloat((source.position[0] + Math.max(4, Math.ceil(W * 0.6))).toFixed(2));
+
+      const newId = `node-mir-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const mirroredNode: SceneNode = {
+        ...source,
+        id: newId,
+        name: mirrorName,
+        children: [],
+        linkedGroupId: undefined,
+        voxels: mirroredVoxels,
+        size: [...source.size] as [number, number, number],
+        position: [mirroredPosX, source.position[1], source.position[2]],
+        rotation: [
+          source.rotation[0],
+          parseFloat((-source.rotation[1]).toFixed(2)),
+          parseFloat((-source.rotation[2]).toFixed(2)),
+        ],
+        pivot: [mirroredPivotX, source.pivot[1], source.pivot[2]],
+        keyframes: [],
+        voxelVersion: (source.voxelVersion ?? 0) + 1,
+        dirtyChunks: undefined,
+      };
+
+      pushUndoEntry({
+        description: `Mirror Duplicate (${source.name})`,
+        fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+      });
+      setNodes(prev => [...prev, mirroredNode]);
+      setActiveNodeId(newId);
+      showVolumeFeedback(`Mirrored → ${mirrorName}`);
+      sounds.playClick();
+    },
+    [nodes, showVolumeFeedback, pushUndoEntry, createFullSceneSnapshot]
+  );
+
+  // Parts Library: One-click Solo Edit (isolates part & switches to Edit if in Animate/Render)
+  const handleSoloEditPart = useCallback(
+    (targetId: string) => {
+      setActiveNodeId(targetId);
+      setIsolatedNodeId(prev => (prev === targetId ? null : targetId));
+      if (persona === 'animate' || persona === 'render') {
+        setPersona('edit');
+      }
+      sounds.playClick();
+    },
+    [persona]
+  );
 
   const handleDeleteNode = useCallback((id: string) => {
     if (nodes.length <= 1) return;
+    const victim = nodes.find(n => n.id === id);
+    pushUndoEntry({
+      description: `Delete ${victim?.name || 'Object'}`,
+      fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+    });
     setNodes(prev => prev.filter(n => n.id !== id));
     setActiveNodeId(prev => (prev === id ? nodes.find(n => n.id !== id)!.id : prev));
+    setClips(prev =>
+      prev.map(clip => {
+        if (!(id in clip.tracks)) return clip;
+        const nextTracks = { ...clip.tracks };
+        delete nextTracks[id];
+        return { ...clip, tracks: nextTracks };
+      })
+    );
     sounds.playClick();
-  }, [nodes]);
+  }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
 
   const handleToggleNodeVisibility = useCallback((id: string) => {
     setNodes(prev =>
@@ -442,195 +2297,1281 @@ export default function App() {
     const activeNode = nodes.find(n => n.id === activeNodeId);
     if (!activeNode) return;
 
-    const newKeyframe = {
-      frame: currentFrame,
+    const targetTime = Math.round(currentTime * 100) / 100;
+    const KEY_EPS = 0.025;
+    const newKeyframe: NodeKeyframe = {
+      time: targetTime,
       position: [...activeNode.position] as [number, number, number],
       rotation: [...activeNode.rotation] as [number, number, number],
     };
 
-    setNodes(prev =>
-      prev.map(n => {
-        if (n.id === activeNodeId) {
-          const filtered = (n.keyframes || []).filter(k => k.frame !== currentFrame);
-          return {
-            ...n,
-            keyframes: [...filtered, newKeyframe].sort((a, b) => a.frame - b.frame),
-          };
-        }
-        return n;
+    setClips(prev =>
+      prev.map(clip => {
+        if (clip.id !== activeClipId) return clip;
+        const filtered = (clip.tracks[activeNodeId] || []).filter(
+          k => Math.abs(k.time - targetTime) >= KEY_EPS
+        );
+        return {
+          ...clip,
+          tracks: {
+            ...clip.tracks,
+            [activeNodeId]: [...filtered, newKeyframe].sort((a, b) => a.time - b.time),
+          },
+        };
       })
     );
     sounds.playTick();
-  }, [nodes, activeNodeId, currentFrame]);
+  }, [nodes, activeNodeId, currentTime, activeClipId]);
 
   const handleDeleteKeyframe = useCallback(() => {
-    setNodes(prev =>
-      prev.map(n => {
-        if (n.id === activeNodeId) {
-          return {
-            ...n,
-            keyframes: (n.keyframes || []).filter(k => k.frame !== currentFrame),
-          };
+    const targetTime = Math.round(currentTime * 100) / 100;
+    const KEY_EPS = 0.025;
+    setClips(prev =>
+      prev.map(clip => {
+        if (clip.id !== activeClipId) return clip;
+        const existing = clip.tracks[activeNodeId] || [];
+        let closestIdx = -1;
+        let closestDist = KEY_EPS;
+        for (let idx = 0; idx < existing.length; idx++) {
+          const dist = Math.abs(existing[idx].time - targetTime);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestIdx = idx;
+          }
         }
-        return n;
+        if (closestIdx === -1) return clip;
+        const nextTrack = existing.filter((_, idx) => idx !== closestIdx);
+        const nextTracks = { ...clip.tracks };
+        if (nextTrack.length === 0) {
+          delete nextTracks[activeNodeId];
+        } else {
+          nextTracks[activeNodeId] = nextTrack;
+        }
+        return { ...clip, tracks: nextTracks };
       })
     );
     sounds.playClick();
-  }, [activeNodeId, currentFrame]);
+  }, [activeNodeId, currentTime, activeClipId]);
 
-  const handleApplyAnimationPreset = useCallback((preset: 'walk' | 'idle' | 'wave') => {
-    setNodes(prev =>
-      prev.map(node => {
-        if (preset === 'walk') {
-          if (node.name.includes('Torso')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: [0, 14, 0], rotation: [0, 0, 0] },
-                { frame: 15, position: [0, 14.5, 0], rotation: [2, 0, 0] },
-                { frame: 30, position: [0, 14, 0], rotation: [0, 0, 0] },
-                { frame: 45, position: [0, 14.5, 0], rotation: [2, 0, 0] },
-                { frame: 60, position: [0, 14, 0], rotation: [0, 0, 0] },
-              ],
-            };
-          }
-          if (node.name.includes('Left Arm')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [-25, 0, 0] },
-                { frame: 30, position: node.position, rotation: [25, 0, 0] },
-                { frame: 60, position: node.position, rotation: [-25, 0, 0] },
-              ],
-            };
-          }
-          if (node.name.includes('Right Arm')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [25, 0, 0] },
-                { frame: 30, position: node.position, rotation: [-25, 0, 0] },
-                { frame: 60, position: node.position, rotation: [25, 0, 0] },
-              ],
-            };
-          }
-          if (node.name.includes('Left Leg')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [25, 0, 0] },
-                { frame: 30, position: node.position, rotation: [-25, 0, 0] },
-                { frame: 60, position: node.position, rotation: [25, 0, 0] },
-              ],
-            };
-          }
-          if (node.name.includes('Right Leg')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [-25, 0, 0] },
-                { frame: 30, position: node.position, rotation: [25, 0, 0] },
-                { frame: 60, position: node.position, rotation: [-25, 0, 0] },
-              ],
-            };
-          }
-        } else if (preset === 'idle') {
-          if (node.name.includes('Torso')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: [0, 14, 0], rotation: [0, 0, 0] },
-                { frame: 30, position: [0, 14.8, 0], rotation: [-1, 0, 0] },
-                { frame: 60, position: [0, 14, 0], rotation: [0, 0, 0] },
-              ],
-            };
-          }
-          if (node.name.includes('Left Arm') || node.name.includes('Right Arm')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [0, 0, 0] },
-                { frame: 30, position: node.position, rotation: [4, 0, 0] },
-                { frame: 60, position: node.position, rotation: [0, 0, 0] },
-              ],
-            };
-          }
-        } else if (preset === 'wave') {
-          if (node.name.includes('Right Arm')) {
-            return {
-              ...node,
-              keyframes: [
-                { frame: 0, position: node.position, rotation: [0, 0, 0] },
-                { frame: 15, position: node.position, rotation: [-140, 0, -20] },
-                { frame: 30, position: node.position, rotation: [-140, 0, 20] },
-                { frame: 45, position: node.position, rotation: [-140, 0, -20] },
-                { frame: 60, position: node.position, rotation: [0, 0, 0] },
-              ],
-            };
-          }
+  const handleMoveKeyframe = useCallback((fromTime: number, toTime: number): number => {
+    const currentClips = clipsRef.current;
+    const clip = currentClips.find(c => c.id === activeClipId);
+    if (!clip) return fromTime;
+
+    const track = clip.tracks[activeNodeId] || [];
+    let targetIdx = -1;
+    let bestDist = 0.015;
+    for (let i = 0; i < track.length; i++) {
+      const dist = Math.abs(track[i].time - fromTime);
+      if (dist < bestDist) {
+        bestDist = dist;
+        targetIdx = i;
+      }
+    }
+    if (targetIdx === -1) return fromTime;
+
+    const clipDur = Math.max(0.25, clip.duration);
+    const clampedTarget = Math.max(0, Math.min(clipDur, Math.round(toTime * 100) / 100));
+    const currentKfTime = track[targetIdx].time;
+    if (Math.abs(clampedTarget - currentKfTime) < 0.001) {
+      return currentKfTime;
+    }
+
+    const otherTimes = track.filter((_, idx) => idx !== targetIdx).map(k => k.time);
+    const isOccupied = (candidate: number) =>
+      otherTimes.some(ot => Math.abs(ot - candidate) < 0.006);
+
+    let resolvedTime = clampedTarget;
+    if (isOccupied(resolvedTime)) {
+      const preferForward = clampedTarget >= currentKfTime ? 1 : -1;
+      let found: number | null = null;
+      for (let step = 1; step <= 200; step++) {
+        const offset = Math.round(step * 1) / 100;
+        const candA = Math.round((clampedTarget + preferForward * offset) * 100) / 100;
+        if (candA >= 0 && candA <= clipDur && !isOccupied(candA)) {
+          found = candA;
+          break;
         }
-        return node;
-      })
+        const candB = Math.round((clampedTarget - preferForward * offset) * 100) / 100;
+        if (candB >= 0 && candB <= clipDur && !isOccupied(candB)) {
+          found = candB;
+          break;
+        }
+      }
+      if (found === null) return currentKfTime;
+      resolvedTime = found;
+    }
+
+    const nextTrack = track
+      .map((kf, idx) => (idx === targetIdx ? { ...kf, time: resolvedTime } : kf))
+      .sort((a, b) => a.time - b.time);
+
+    const nextClips = currentClips.map(c =>
+      c.id === activeClipId
+        ? {
+            ...c,
+            tracks: {
+              ...c.tracks,
+              [activeNodeId]: nextTrack,
+            },
+          }
+        : c
     );
-    sounds.playTick();
+
+    clipsRef.current = nextClips;
+    setClips(nextClips);
+    setIsPlaying(false);
+    setCurrentTime(resolvedTime);
+    return resolvedTime;
+  }, [activeClipId, activeNodeId]);
+
+  const handleSelectClip = useCallback((clipId: string) => {
+    const target = clips.find(c => c.id === clipId);
+    if (!target) return;
+    setActiveClipId(clipId);
+    setCurrentTime(t => Math.min(t, target.duration));
+    sounds.playClick();
+  }, [clips]);
+
+  const handleAddClip = useCallback((customName?: string): string => {
+    const newId = `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    setClips(prev => {
+      const nextClip: AnimationClip = {
+        id: newId,
+        name: customName?.trim() || `Animation ${prev.length + 1}`,
+        duration: 2,
+        tracks: {},
+      };
+      return [...prev, nextClip];
+    });
+    setActiveClipId(newId);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    sounds.playClick();
+    return newId;
+  }, []);
+
+  const handleRenameClip = useCallback((clipId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setClips(prev => prev.map(c => (c.id === clipId ? { ...c, name: trimmed } : c)));
+  }, []);
+
+  const handleDuplicateClip = useCallback((clipId: string) => {
+    const source = clips.find(c => c.id === clipId);
+    if (!source) return;
+    const newId = `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const clonedTracks: AnimationClip['tracks'] = {};
+    Object.entries(source.tracks).forEach(([nodeId, kfs]) => {
+      clonedTracks[nodeId] = kfs.map(k => ({
+        time: k.time,
+        position: [...k.position] as [number, number, number],
+        rotation: [...k.rotation] as [number, number, number],
+        ...(k.scale ? { scale: [...k.scale] as [number, number, number] } : {}),
+      }));
+    });
+    const duplicated: AnimationClip = {
+      id: newId,
+      name: `${source.name} Copy`,
+      duration: source.duration,
+      tracks: clonedTracks,
+    };
+    setClips(prev => [...prev, duplicated]);
+    setActiveClipId(newId);
+    setCurrentTime(0);
+    sounds.playClick();
+  }, [clips]);
+
+  const handleDeleteClip = useCallback((clipId: string) => {
+    if (clips.length <= 1) return;
+    const remaining = clips.filter(c => c.id !== clipId);
+    setClips(remaining);
+    if (activeClipId === clipId) {
+      setActiveClipId(remaining[0].id);
+      setCurrentTime(0);
+      setIsPlaying(false);
+    }
+    sounds.playClick();
+  }, [clips, activeClipId]);
+
+  const handleUpdateClipSettings = useCallback((
+    clipId: string,
+    updates: { duration?: number }
+  ) => {
+    if (updates.duration === undefined) return;
+    const clamped = Math.max(0.25, Math.min(30, Math.round(updates.duration * 100) / 100));
+    setClips(prev =>
+      prev.map(c => (c.id === clipId ? { ...c, duration: clamped } : c))
+    );
+    if (clipId === activeClipId) {
+      setCurrentTime(t => Math.min(t, clamped));
+    }
+  }, [activeClipId]);
+
+  useEffect(() => {
+    sendWakeBeacon();
   }, []);
 
   useEffect(() => {
     if (!isPlaying) return;
-    const interval = 1000 / fps;
-    const timer = setInterval(() => {
-      setCurrentFrame(prev => {
-        if (prev >= totalFrames) {
-          if (isLooping) return 0;
-          setIsPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, interval);
-    return () => clearInterval(timer);
-  }, [isPlaying, fps, totalFrames, isLooping]);
+    let rafId = 0;
+    let lastTs = performance.now();
 
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+
+      setCurrentTime(prev => {
+        const next = prev + dt;
+        if (next >= duration) {
+          if (isLooping) {
+            return duration > 0 ? next % duration : 0;
+          }
+          setIsPlaying(false);
+          return duration;
+        }
+        return next;
+      });
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, duration, isLooping]);
+
+  // CAM-1 + DIR-1: Smooth Camera Path & Multi-Camera Director Playback Loop (with Time Remapping)
+  useEffect(() => {
+    if (!isCameraPlaying) return;
+    const useDirector =
+      director.enabled && director.cameras.some((c) => c.path.waypoints.length >= 1);
+    if (!useDirector && cameraPath.waypoints.length < 2) {
+      setIsCameraPlaying(false);
+      return;
+    }
+    const camDuration = useDirector
+      ? Math.max(0.5, director.duration)
+      : Math.max(0.25, cameraPath.duration);
+    const shouldLoop = useDirector ? isLooping : cameraPath.closed || isLooping;
+    const syncRig =
+      !isPlaying &&
+      duration > 0 &&
+      (persona === 'animate' || Boolean(cameraExportConfig.clipId));
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+
+      setCameraTime((prev) => {
+        let next = prev + dt;
+        if (next >= camDuration) {
+          if (shouldLoop) {
+            next = next % camDuration;
+          } else {
+            setIsCameraPlaying(false);
+            next = camDuration;
+          }
+        }
+        if (syncRig) {
+          if (useDirector) {
+            const remapped = integrateRemappedTime(directorRef.current.timeRemapKeyframes, next);
+            setCurrentTime(((remapped % duration) + duration) % duration);
+          } else {
+            setCurrentTime(((next % duration) + duration) % duration);
+          }
+        }
+        return next;
+      });
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isCameraPlaying,
+    director.enabled,
+    director.duration,
+    director.cameras,
+    cameraPath.duration,
+    cameraPath.closed,
+    cameraPath.waypoints.length,
+    isLooping,
+    isPlaying,
+    duration,
+    persona,
+    cameraExportConfig.clipId,
+  ]);
+
+  // Hydrate latest project from IndexedDB on startup (graceful fallback over localStorage)
+  useEffect(() => {
+    let cancelled = false;
+    loadAutosaveProject().then((saved) => {
+      if (cancelled || userLoadedProjectRef.current || !saved) return;
+      try {
+        const {
+          nodes: loadedNodes,
+          palette: loadedPal,
+          clips: loadedClips,
+          activeClipId: loadedClipId,
+          cameraPath: loadedCameraPath,
+          director: loadedDirector,
+          cameraBookmarks: loadedCameraBookmarks,
+          renderSettings: loadedRenderSettings,
+          turntableConfig: loadedTurntableConfig,
+          blueprints: loadedBlueprints,
+          particleEmitters: loadedParticleEmitters,
+        } = importFromVoxbench(saved);
+        if (loadedNodes && loadedNodes.length > 0) {
+          const resolvedClips =
+            loadedClips && loadedClips.length > 0
+              ? loadedClips
+              : [createDefaultClip(loadedNodes, 'Animation 1')];
+          const resolvedClipId =
+            loadedClipId && resolvedClips.some(c => c.id === loadedClipId)
+              ? loadedClipId
+              : resolvedClips[0].id;
+          setNodes(loadedNodes);
+          setActiveNodeId(loadedNodes[0].id);
+          setPalette(loadedPal);
+          setClips(resolvedClips);
+          setActiveClipId(resolvedClipId);
+          if (loadedCameraBookmarks) {
+            setCameraBookmarks(loadedCameraBookmarks);
+          }
+          if (loadedRenderSettings) {
+            setRenderSettings((prev) => ({ ...prev, ...loadedRenderSettings }));
+          }
+          if (loadedTurntableConfig) {
+            setTurntableConfig((prev) => ({ ...prev, ...loadedTurntableConfig }));
+          }
+          if (loadedBlueprints) {
+            setBlueprints({
+              enabled: Boolean(loadedBlueprints.enabled),
+              front: { ...DEFAULT_BLUEPRINT_SETTINGS.front, ...(loadedBlueprints.front || {}) },
+              side: { ...DEFAULT_BLUEPRINT_SETTINGS.side, ...(loadedBlueprints.side || {}) },
+              top: { ...DEFAULT_BLUEPRINT_SETTINGS.top, ...(loadedBlueprints.top || {}) },
+            });
+          }
+          if (loadedParticleEmitters) {
+            setParticleEmitters(loadedParticleEmitters);
+          }
+          if (loadedDirector) {
+            setDirector(loadedDirector);
+            const activeCam = getActiveDirectorCamera(loadedDirector);
+            setCameraPath(
+              activeCam?.path || loadedCameraPath || { ...DEFAULT_CAMERA_PATH, waypoints: [] }
+            );
+          } else if (loadedCameraPath) {
+            setCameraPath(loadedCameraPath);
+            setDirector((prev) => ({
+              ...prev,
+              cameras: prev.cameras.map((c, idx) =>
+                idx === 0 ? { ...c, path: loadedCameraPath } : c
+              ),
+            }));
+          }
+        }
+      } catch {
+        // ignore invalid stored payload
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Debounced IndexedDB Auto-Save (with localStorage fallback inside saveAutosaveProject)
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
-        const json = exportToVoxbench(nodes, palette, { name: 'Voxelbench Project' });
-        localStorage.setItem('voxelbench_autosave_v1', json);
+        const json = exportToVoxbench(
+          animatedNodes,
+          palette,
+          { name: 'Voxelbench Project' },
+          clips,
+          activeClipId,
+          cameraPath,
+          director,
+          cameraBookmarks,
+          { renderSettings, turntableConfig, blueprints, particleEmitters }
+        );
+        void saveAutosaveProject(json);
       } catch {
-        // Ignore quota limits
+        // Ignore storage errors
       }
     }, 1000);
     return () => clearTimeout(timer);
-  }, [nodes, palette]);
+  }, [
+    animatedNodes,
+    palette,
+    clips,
+    activeClipId,
+    cameraPath,
+    director,
+    cameraBookmarks,
+    renderSettings,
+    turntableConfig,
+    blueprints,
+    particleEmitters,
+  ]);
 
-  // Capture PNG Snapshot (supports true transparent alpha background!)
-  const handleCaptureSnapshot = useCallback((transparent: boolean = false) => {
-    const dataUrl = snapshotHandlerRef.current?.(transparent);
-    const fallbackCanvas = !dataUrl ? document.querySelector('canvas') : null;
-    const finalUrl = dataUrl || fallbackCanvas?.toDataURL('image/png');
-    if (!finalUrl) return;
+  const activeStamp = useMemo(
+    () => stamps.find(s => s.id === activeStampId) || null,
+    [stamps, activeStampId]
+  );
 
+  const handleCaptureStamp = useCallback((source: 'selection' | 'node') => {
+    const targetNode = nodes.find(n => n.id === activeNodeId);
+    if (!targetNode) return;
+    const indices =
+      source === 'selection' && selection && selection.nodeId === activeNodeId
+        ? selection.indices
+        : undefined;
+    const stampName =
+      source === 'selection'
+        ? `Stamp ${stamps.length + 1}`
+        : `${targetNode.name.slice(0, 12)} Stamp`;
+    const captured = captureVoxelStamp(targetNode.voxels, targetNode.size, stampName, indices);
+    if (!captured) {
+      setVolumeFeedback('No solid voxels to capture');
+      return;
+    }
+    setStamps(prev => [captured, ...prev].slice(0, 24));
+    setActiveStampId(captured.id);
+    setStampRotation(0);
+    setEditTool('stamp');
+    setVolumeFeedback(`Captured ${captured.voxels.length} vx stamp`);
+    if (volumeFeedbackTimerRef.current) window.clearTimeout(volumeFeedbackTimerRef.current);
+    volumeFeedbackTimerRef.current = window.setTimeout(() => setVolumeFeedback(null), 2200);
+    sounds.playClick();
+  }, [nodes, activeNodeId, selection, stamps.length]);
+
+  const handleDeleteStamp = useCallback((id: string) => {
+    setStamps(prev => {
+      const next = prev.filter(s => s.id !== id);
+      if (activeStampId === id) {
+        setActiveStampId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+    sounds.playClick();
+  }, [activeStampId]);
+
+  const handleRotateStamp = useCallback(() => {
+    setStampRotation(r => (r + 1) % 4);
+    sounds.playTick();
+  }, []);
+
+  const handleSetKeyframeEasing = useCallback((easing: KeyframeEasing) => {
+    const targetTime = Math.round(currentTime * 100) / 100;
+    const KEY_EPS = 0.025;
+    setClips(prev =>
+      prev.map(clip => {
+        if (clip.id !== activeClipId) return clip;
+        const track = clip.tracks[activeNodeId] || [];
+        let closestIdx = -1;
+        let closestDist = KEY_EPS;
+        for (let i = 0; i < track.length; i++) {
+          const dist = Math.abs(track[i].time - targetTime);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestIdx = i;
+          }
+        }
+        if (closestIdx === -1) return clip;
+        return {
+          ...clip,
+          tracks: {
+            ...clip.tracks,
+            [activeNodeId]: track.map((kf, idx) =>
+              idx === closestIdx ? { ...kf, easing } : kf
+            ),
+          },
+        };
+      })
+    );
+    sounds.playTick();
+  }, [activeClipId, activeNodeId, currentTime]);
+
+  const handleCopyPose = useCallback(() => {
+    const node = animatedNodes.find(n => n.id === activeNodeId);
+    if (!node) return;
+    const sampled = sampleKeyframesAtTime(
+      node.keyframes || [],
+      currentTime,
+      node.position,
+      node.rotation
+    );
+    setCopiedPose({
+      position: [...sampled.position] as [number, number, number],
+      rotation: [...sampled.rotation] as [number, number, number],
+    });
+    sounds.playClick();
+  }, [animatedNodes, activeNodeId, currentTime]);
+
+  const handlePastePose = useCallback(() => {
+    if (!copiedPose) return;
+    const pos: [number, number, number] = [...copiedPose.position];
+    const rot: [number, number, number] = [...copiedPose.rotation];
+    handleUpdateNodeTransform(activeNodeId, pos, rot);
+    const targetTime = Math.round(currentTime * 100) / 100;
+    const KEY_EPS = 0.025;
+    setClips(prev =>
+      prev.map(clip => {
+        if (clip.id !== activeClipId) return clip;
+        const filtered = (clip.tracks[activeNodeId] || []).filter(
+          k => Math.abs(k.time - targetTime) >= KEY_EPS
+        );
+        return {
+          ...clip,
+          tracks: {
+            ...clip.tracks,
+            [activeNodeId]: [
+              ...filtered,
+              { time: targetTime, position: pos, rotation: rot },
+            ].sort((a, b) => a.time - b.time),
+          },
+        };
+      })
+    );
+    sounds.playTick();
+  }, [copiedPose, activeNodeId, activeClipId, currentTime, handleUpdateNodeTransform]);
+
+  const handleMirrorPose = useCallback(() => {
+    const targetTime = Math.round(currentTime * 100) / 100;
+    const KEY_EPS = 0.025;
+
+    // Sample current pose of every node at playhead
+    const currentPoses = new Map<
+      string,
+      { position: [number, number, number]; rotation: [number, number, number] }
+    >();
+    animatedNodes.forEach(n => {
+      const sampled = sampleKeyframesAtTime(
+        n.keyframes || [],
+        currentTime,
+        n.position,
+        n.rotation
+      );
+      currentPoses.set(n.id, sampled);
+    });
+
+    const mirroredPoses = new Map<
+      string,
+      { position: [number, number, number]; rotation: [number, number, number] }
+    >();
+    animatedNodes.forEach(n => {
+      const counterpart = findSymmetricCounterpart(n, animatedNodes);
+      const src = currentPoses.get(counterpart ? counterpart.id : n.id);
+      if (!src) return;
+      const mirPos: [number, number, number] = [
+        parseFloat((-src.position[0]).toFixed(2)),
+        src.position[1],
+        src.position[2],
+      ];
+      const mirRot = mirrorRotationAcrossX(src.rotation);
+      mirroredPoses.set(n.id, { position: mirPos, rotation: mirRot });
+    });
+
+    setNodes(prev =>
+      prev.map(n => {
+        const mp = mirroredPoses.get(n.id);
+        return mp ? { ...n, position: mp.position, rotation: mp.rotation } : n;
+      })
+    );
+
+    setClips(prev =>
+      prev.map(clip => {
+        if (clip.id !== activeClipId) return clip;
+        const nextTracks = { ...clip.tracks };
+        mirroredPoses.forEach((mp, nodeId) => {
+          const existing = nextTracks[nodeId] || [];
+          const hasAny = existing.length > 0 || nodeId === activeNodeId;
+          if (!hasAny) return;
+          const filtered = existing.filter(k => Math.abs(k.time - targetTime) >= KEY_EPS);
+          nextTracks[nodeId] = [
+            ...filtered,
+            { time: targetTime, position: mp.position, rotation: mp.rotation },
+          ].sort((a, b) => a.time - b.time);
+        });
+        return { ...clip, tracks: nextTracks };
+      })
+    );
+    sounds.playTick();
+  }, [animatedNodes, activeClipId, activeNodeId, currentTime]);
+
+  const handleCancelSnapshot = useCallback(() => {
+    snapshotAbortRef.current.aborted = true;
+  }, []);
+
+  // Capture PNG Snapshot / 4K-8K Tiled Export / 360° VR Panorama (async with live progress bar, Blob download & Cancel!)
+  const handleCaptureSnapshot = useCallback(
+    async (transparent: boolean = false, options?: SnapshotCaptureOptions) => {
+      if (isCapturingSnapshotRef.current) return;
+      isCapturingSnapshotRef.current = true;
+      const abortSignal = { aborted: false };
+      snapshotAbortRef.current = abortSignal;
+
+      if (snapshotToastTimerRef.current !== null) {
+        window.clearTimeout(snapshotToastTimerRef.current);
+        snapshotToastTimerRef.current = null;
+      }
+
+      const isPano = Boolean(options?.panorama360);
+      const effTransparent = isPano ? false : transparent;
+      const isPt =
+        isPano ||
+        (persona === 'render' && (renderSettings.renderEngine || 'pathtracer') === 'pathtracer');
+      let lastWidth = isPano ? 4096 : 1920;
+      let lastHeight = isPano ? 2048 : 1080;
+      let lastTotal = isPt
+        ? renderSettings.ptQuality === 'ultra'
+          ? 96
+          : renderSettings.ptQuality === 'fast'
+            ? 36
+            : 64
+        : 1;
+      let lastTotalTiles: number | undefined;
+
+      // 1. Trigger DSLR shutter sound + crisp screen flash IMMEDIATELY on click!
+      sounds.playShutter();
+      if (shutterFlashTimerRef.current !== null) {
+        window.clearTimeout(shutterFlashTimerRef.current);
+      }
+      setShutterFlashActive(true);
+      shutterFlashTimerRef.current = window.setTimeout(() => {
+        setShutterFlashActive(false);
+        shutterFlashTimerRef.current = null;
+      }, 95);
+
+      setSnapshotProgress({
+        active: true,
+        transparent: effTransparent,
+        panorama360: isPano,
+        engine: isPt ? 'pathtracer' : 'pbr',
+        currentSample: 0,
+        totalSamples: lastTotal,
+        percent: 0,
+        width: lastWidth,
+        height: lastHeight,
+        done: false,
+      });
+
+      // Give the browser a brief beat (~115ms) so the flash peaks & renders cleanly before GPU snapshot work starts
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => {
+          window.setTimeout(resolve, 110);
+        });
+      });
+
+      try {
+        const result = await snapshotHandlerRef.current?.(
+          effTransparent,
+          (prog) => {
+            lastWidth = prog.width;
+            lastHeight = prog.height;
+            lastTotal = prog.totalSamples;
+            lastTotalTiles = prog.totalTiles;
+            setSnapshotProgress({
+              active: true,
+              transparent: effTransparent,
+              ...prog,
+              done: false,
+            });
+          },
+          {
+            ...options,
+            transparent: effTransparent,
+            abortSignal,
+          }
+        );
+
+        if (abortSignal.aborted) {
+          setSnapshotProgress(null);
+          return;
+        }
+
+        let downloadHref: string | null = null;
+        let objectUrlToRevoke: string | null = null;
+
+        if (result instanceof Blob) {
+          objectUrlToRevoke = URL.createObjectURL(result);
+          downloadHref = objectUrlToRevoke;
+        } else if (typeof result === 'string' && result.length > 0) {
+          downloadHref = result;
+        } else {
+          const fallbackCanvas = document.querySelector('canvas');
+          downloadHref = fallbackCanvas?.toDataURL('image/png') || null;
+        }
+
+        if (!downloadHref) {
+          setSnapshotProgress(null);
+          return;
+        }
+
+        const prefix = isPano
+          ? `voxelbench_360_${lastWidth}x${lastHeight}`
+          : `voxelbench_${effTransparent ? 'alpha_' : ''}${lastWidth}x${lastHeight}`;
+        const a = document.createElement('a');
+        a.href = downloadHref;
+        a.download = `${prefix}_${Date.now()}.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        if (objectUrlToRevoke) {
+          const revokeUrl = objectUrlToRevoke;
+          window.setTimeout(() => URL.revokeObjectURL(revokeUrl), 5000);
+        }
+
+        setSnapshotProgress({
+          active: false,
+          transparent: effTransparent,
+          panorama360: isPano,
+          engine: isPt ? 'pathtracer' : 'pbr',
+          currentSample: lastTotal,
+          totalSamples: lastTotal,
+          currentTile: lastTotalTiles,
+          totalTiles: lastTotalTiles,
+          percent: 100,
+          width: lastWidth,
+          height: lastHeight,
+          done: true,
+        });
+        snapshotToastTimerRef.current = window.setTimeout(() => {
+          setSnapshotProgress(null);
+          snapshotToastTimerRef.current = null;
+        }, 2600);
+      } catch {
+        setSnapshotProgress(null);
+      } finally {
+        isCapturingSnapshotRef.current = false;
+      }
+    },
+    [persona, renderSettings.renderEngine, renderSettings.ptQuality]
+  );
+
+  const handleExportSpriteSheet = useCallback((directions: 4 | 8) => {
+    const dataUrl = spriteSheetHandlerRef.current?.(directions, 256);
+    if (!dataUrl) return;
     const a = document.createElement('a');
-    a.href = finalUrl;
-    a.download = `voxelbench_${transparent ? 'alpha_' : ''}${Date.now()}.png`;
+    a.href = dataUrl;
+    a.download = `voxelbench_iso_${directions}way_${Date.now()}.png`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     sounds.playClick();
   }, []);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+  const handleExportTurntable = useCallback(async () => {
+    if (isRecordingTurntable || !turntableHandlerRef.current) return;
+    setIsRecordingTurntable(true);
+    setTurntableProgress({ currentFrame: 0, totalFrames: 1, percent: 0 });
+    try {
+      // Ensure clipId still exists if user switched projects
+      const validClipId =
+        turntableConfig.clipId && clips.some(c => c.id === turntableConfig.clipId)
+          ? turntableConfig.clipId
+          : null;
+      const effectiveConfig: TurntableExportConfig = {
+        ...turntableConfig,
+        clipId: validClipId,
+      };
+      const blob = await turntableHandlerRef.current(effectiveConfig, (prog) => {
+        setTurntableProgress(prog);
+      });
+      if (blob) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const tag = effectiveConfig.spinEnabled ? '360' : 'video';
+        a.download = `voxelbench_${tag}_${Date.now()}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        sounds.playClick();
+      }
+    } finally {
+      setIsRecordingTurntable(false);
+      setTurntableProgress(null);
+    }
+  }, [isRecordingTurntable, turntableConfig, clips]);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+  // CAM-1, CAM-2 & DIR-1: 3D Camera Path, Multi-Camera Director & Movie/GIF Export Handlers
+  const syncActiveDirectorCameraPath = useCallback((nextPath: CameraPath) => {
+    setDirector((prev) => ({
+      ...prev,
+      cameras: prev.cameras.map((cam) =>
+        cam.id === prev.activeCameraId ? { ...cam, path: nextPath } : cam
+      ),
+    }));
+  }, []);
+
+  const handleChangeCameraPath = useCallback(
+    (updater: (prev: CameraPath) => CameraPath) => {
+      setCameraPath((prev) => {
+        const next = updater(prev);
+        if (!directorRef.current.enabled && next.waypoints.length < 2) {
+          setIsCameraPlaying(false);
+          setIsCameraPreview(false);
+        }
+        syncActiveDirectorCameraPath(next);
+        return next;
+      });
+    },
+    [syncActiveDirectorCameraPath]
+  );
+
+  const handleChangeDirector = useCallback(
+    (updater: (prev: DirectorProject) => DirectorProject) => {
+      setDirector((prev) => {
+        const next = updater(prev);
+        const activeCam = getActiveDirectorCamera(next);
+        if (activeCam && activeCam.id !== prev.activeCameraId) {
+          setCameraPath(activeCam.path);
+          setSelectedCameraWaypointId(activeCam.path.waypoints[0]?.id ?? null);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleSelectDirectorCamera = useCallback((camId: string) => {
+    setDirector((prev) => {
+      const target = prev.cameras.find((c) => c.id === camId);
+      if (!target) return prev;
+      setCameraPath(target.path);
+      setSelectedCameraWaypointId(target.path.waypoints[0]?.id ?? null);
+      setSelectedCameraHandle('position');
+      return { ...prev, activeCameraId: camId };
+    });
+  }, []);
+
+  const handleAddDirectorCamera = useCallback(() => {
+    const bounds = cameraHelperApiRef.current?.getSceneBounds() || {
+      center: [0, 12, 0] as [number, number, number],
+      radius: 24,
+    };
+    const presets: StarterCameraPreset[] = ['orbit', 'dolly', 'flyover'];
+    setDirector((prev) => {
+      const idx = prev.cameras.length;
+      const preset = presets[idx % presets.length];
+      const newPath = createStarterCameraPath(preset, bounds.center, bounds.radius);
+      const newCamId = makeDirectorId('dcam');
+      const newCam = {
+        id: newCamId,
+        name: `Cam ${idx + 1}`,
+        color: DIRECTOR_CAMERA_COLORS[idx % DIRECTOR_CAMERA_COLORS.length],
+        path: newPath,
+      };
+      setCameraPath(newPath);
+      setSelectedCameraWaypointId(newPath.waypoints[0]?.id ?? null);
+      setSelectedCameraHandle('position');
+      return {
+        ...prev,
+        activeCameraId: newCamId,
+        cameras: [...prev.cameras, newCam],
+      };
+    });
+    sounds.playClick();
+  }, []);
+
+  const handleDeleteDirectorCamera = useCallback((camId: string) => {
+    setDirector((prev) => {
+      if (prev.cameras.length <= 1) return prev;
+      const remaining = prev.cameras.filter((c) => c.id !== camId);
+      const fallback = remaining[0];
+      const nextActiveId = prev.activeCameraId === camId ? fallback.id : prev.activeCameraId;
+      const nextActiveCam = remaining.find((c) => c.id === nextActiveId) || fallback;
+      setCameraPath(nextActiveCam.path);
+      setSelectedCameraWaypointId(nextActiveCam.path.waypoints[0]?.id ?? null);
+      return {
+        ...prev,
+        activeCameraId: nextActiveId,
+        cameras: remaining,
+        cuts: prev.cuts.map((cut) =>
+          cut.cameraId === camId ? { ...cut, cameraId: fallback.id } : cut
+        ),
+      };
+    });
+    sounds.playClick();
+  }, []);
+
+  const handleGenerateAutoFilm = useCallback(() => {
+    const bounds = cameraHelperApiRef.current?.getSceneBounds() || {
+      center: [0, 12, 0] as [number, number, number],
+      radius: 24,
+    };
+    const seq = createAutoMultiCamSequence(
+      bounds.center,
+      bounds.radius,
+      Math.max(6, directorRef.current.duration || 12)
+    );
+    setDirector(seq);
+    const activeCam = getActiveDirectorCamera(seq);
+    if (activeCam) {
+      setCameraPath(activeCam.path);
+      setSelectedCameraWaypointId(activeCam.path.waypoints[0]?.id ?? null);
+    }
+    setCameraTime(0);
+    setIsCameraPlaying(false);
+    setIsCameraPreview(true);
+    sounds.playClick();
+  }, []);
+
+  const effectiveRenderSettings = useMemo<RenderSettings>(() => {
+    if (
+      !director.enabled ||
+      director.atmosphereKeyframes.length === 0 ||
+      (!isCameraPreview && !isCameraPlaying && persona !== 'render')
+    ) {
+      return renderSettings;
+    }
+    const sampled = sampleDirectorAtmosphere(director.atmosphereKeyframes, cameraTime);
+    return applyAtmosphereToRenderSettings(renderSettings, sampled);
+  }, [
+    renderSettings,
+    director.enabled,
+    director.atmosphereKeyframes,
+    cameraTime,
+    isCameraPreview,
+    isCameraPlaying,
+    persona,
+  ]);
+
+  const handleToggleCameraPlay = useCallback(() => {
+    const useDirector =
+      director.enabled && director.cameras.some((c) => c.path.waypoints.length >= 1);
+    if (!useDirector && cameraPath.waypoints.length < 2) return;
+    const activeDur = useDirector ? director.duration : cameraPath.duration;
+    setIsCameraPlaying((playing) => {
+      if (!playing && cameraTime >= activeDur - 0.01) {
+        setCameraTime(0);
+      }
+      return !playing;
+    });
+  }, [director.enabled, director.cameras, director.duration, cameraPath.waypoints.length, cameraPath.duration, cameraTime]);
+
+  const handleStopCameraPlay = useCallback(() => {
+    setIsCameraPlaying(false);
+    setCameraTime(0);
+  }, []);
+
+  const handleScrubCameraTime = useCallback(
+    (t: number) => {
+      setIsCameraPlaying(false);
+      const maxDur = director.enabled
+        ? Math.max(0.5, director.duration)
+        : Math.max(0.25, cameraPath.duration);
+      const clamped = Math.max(0, Math.min(maxDur, t));
+      setCameraTime(clamped);
+    },
+    [director.enabled, director.duration, cameraPath.duration]
+  );
+
+  const handleToggleCameraPreview = useCallback(() => {
+    const useDirector =
+      director.enabled && director.cameras.some((c) => c.path.waypoints.length >= 1);
+    if (!useDirector && cameraPath.waypoints.length < 2) return;
+    setIsCameraPreview((prev) => !prev);
+  }, [director.enabled, director.cameras, cameraPath.waypoints.length]);
+
+  const handleSelectCameraWaypoint = useCallback(
+    (id: string | null, handle?: 'position' | 'target') => {
+      setSelectedCameraWaypointId(id);
+      if (handle) {
+        setSelectedCameraHandle(handle);
+      }
+    },
+    []
+  );
+
+  const handleCaptureCameraWaypointFromView = useCallback(() => {
+    const view = cameraHelperApiRef.current?.getCurrentView();
+    if (!view) return;
+    const newId = `cwp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    let placedTime = 0;
+
+    setCameraPath((prev) => {
+      const sorted = sortCameraWaypoints(prev.waypoints);
+      let nextDuration = Math.max(1, prev.duration);
+      if (sorted.length === 0) {
+        placedTime = 0;
+      } else {
+        const collides = sorted.some((w) => Math.abs(w.time - cameraTime) < 0.08);
+        if (collides) {
+          const lastTime = sorted[sorted.length - 1].time;
+          placedTime = Math.round((lastTime + 1.5) * 100) / 100;
+          if (placedTime > nextDuration) {
+            nextDuration = Math.min(60, Math.ceil(placedTime));
+          }
+        } else {
+          placedTime = Math.round(Math.max(0, Math.min(nextDuration, cameraTime)) * 100) / 100;
+        }
+      }
+
+      const wp: CameraWaypoint = {
+        id: newId,
+        time: placedTime,
+        position: view.position,
+        target: view.target,
+        fov: Math.round(view.fov),
+        roll: 0,
+        easing: 'easeInOut',
+      };
+
+      const nextPath: CameraPath = {
+        ...prev,
+        enabled: true,
+        duration: nextDuration,
+        waypoints: sortCameraWaypoints([...prev.waypoints, wp]),
+      };
+      syncActiveDirectorCameraPath(nextPath);
+      return nextPath;
+    });
+
+    setSelectedCameraWaypointId(newId);
+    setSelectedCameraHandle('position');
+    setCameraTime(placedTime);
+    sounds.playClick();
+  }, [cameraTime, syncActiveDirectorCameraPath]);
+
+  const handleUpdateCameraWaypointFromView = useCallback(
+    (id: string) => {
+      const view = cameraHelperApiRef.current?.getCurrentView();
+      if (!view) return;
+      setCameraPath((prev) => {
+        const nextPath: CameraPath = {
+          ...prev,
+          waypoints: prev.waypoints.map((w) =>
+            w.id === id
+              ? { ...w, position: view.position, target: view.target, fov: Math.round(view.fov) }
+              : w
+          ),
+        };
+        syncActiveDirectorCameraPath(nextPath);
+        return nextPath;
+      });
+      sounds.playTick();
+    },
+    [syncActiveDirectorCameraPath]
+  );
+
+  const handleUpdateCameraWaypoint = useCallback(
+    (id: string, updates: Partial<Pick<CameraWaypoint, 'position' | 'target'>>) => {
+      setCameraPath((prev) => {
+        const nextPath: CameraPath = {
+          ...prev,
+          waypoints: prev.waypoints.map((w) => (w.id === id ? { ...w, ...updates } : w)),
+        };
+        syncActiveDirectorCameraPath(nextPath);
+        return nextPath;
+      });
+    },
+    [syncActiveDirectorCameraPath]
+  );
+
+  const handleJumpToCameraWaypoint = useCallback(
+    (id: string) => {
+      const wp = cameraPath.waypoints.find((w) => w.id === id);
+      if (!wp) return;
+      setIsCameraPlaying(false);
+      setIsCameraPreview(false);
+      setCameraTime(wp.time);
+      cameraHelperApiRef.current?.jumpToPose(wp.position, wp.target, wp.fov);
+      sounds.playClick();
+    },
+    [cameraPath.waypoints]
+  );
+
+  const handleGenerateStarterCameraPath = useCallback(
+    (preset: StarterCameraPreset) => {
+      const bounds = cameraHelperApiRef.current?.getSceneBounds() || {
+        center: [0, 12, 0] as [number, number, number],
+        radius: 24,
+      };
+      const nextPath = createStarterCameraPath(preset, bounds.center, bounds.radius);
+      setCameraPath(nextPath);
+      syncActiveDirectorCameraPath(nextPath);
+      setCameraTime(0);
+      setIsCameraPlaying(false);
+      setSelectedCameraWaypointId(nextPath.waypoints[0]?.id ?? null);
+      setSelectedCameraHandle('position');
+      sounds.playClick();
+    },
+    [syncActiveDirectorCameraPath]
+  );
+
+  const handleStartCameraExport = useCallback(async () => {
+    if (cameraExportProgress?.active) {
+      return;
+    }
+    const useDirector =
+      director.enabled && director.cameras.some((c) => c.path.waypoints.length >= 1);
+    if (!cameraExportHandlerRef.current) return;
+    if (!useDirector && cameraPath.waypoints.length < 2) return;
+
+    setIsPlaying(false);
+    setIsCameraPlaying(false);
+    setIsCameraPreview(false);
+
+    const abortSignal = { aborted: false };
+    cameraExportAbortRef.current = abortSignal;
+
+    const validClipId =
+      cameraExportConfig.clipId && clips.some((c) => c.id === cameraExportConfig.clipId)
+        ? cameraExportConfig.clipId
+        : null;
+    const effectiveConfig: CameraExportConfig = {
+      ...cameraExportConfig,
+      clipId: validClipId,
+    };
+
+    try {
+      const result = await cameraExportHandlerRef.current(
+        cameraPath,
+        effectiveConfig,
+        (prog) => setCameraExportProgress(prog),
+        abortSignal,
+        useDirector ? director : undefined
+      );
+      if (result && result.blob) {
+        const url = URL.createObjectURL(result.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${useDirector ? 'voxelbench_director_film' : 'voxelbench_flythrough'}_${Date.now()}.${result.ext}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        sounds.playClick();
+      }
+      window.setTimeout(() => {
+        setCameraExportProgress((curr) =>
+          curr && !curr.active && (curr.phase === 'done' || curr.phase === 'cancelled') ? null : curr
+        );
+      }, 3200);
+    } catch (err) {
+      setCameraExportProgress({
+        active: false,
+        phase: 'error',
+        currentFrame: 0,
+        totalFrames: 0,
+        message: (err as Error).message || 'Camera export failed.',
+      });
+    }
+  }, [cameraExportProgress, cameraPath, director, cameraExportConfig, clips]);
+
+  const handleCancelCameraExport = useCallback(() => {
+    cameraExportAbortRef.current.aborted = true;
+  }, []);
+
+  const handleCaptureThumbnail = useCallback((): string | null => {
+    const glCanvas = document.querySelector('canvas');
+    if (!glCanvas || glCanvas.width === 0 || glCanvas.height === 0) return null;
+    try {
+      const tw = 320;
+      const th = 200;
+      const off = document.createElement('canvas');
+      off.width = tw;
+      off.height = th;
+      const ctx = off.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#111317';
+      ctx.fillRect(0, 0, tw, th);
+      const scale = Math.max(tw / glCanvas.width, th / glCanvas.height);
+      const dw = glCanvas.width * scale;
+      const dh = glCanvas.height * scale;
+      ctx.drawImage(glCanvas, (tw - dw) * 0.5, (th - dh) * 0.5, dw, dh);
+      return off.toDataURL('image/jpeg', 0.78);
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    const isTextInputTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      if (target instanceof HTMLTextAreaElement) return true;
+      if (target instanceof HTMLInputElement) {
+        const t = (target.type || 'text').toLowerCase();
+        return (
+          t === 'text' ||
+          t === 'search' ||
+          t === 'url' ||
+          t === 'tel' ||
+          t === 'email' ||
+          t === 'password' ||
+          t === 'number'
+        );
+      }
+      return false;
+    };
+
+    // Capture-phase Undo/Redo shortcut handler so sliders/checkboxes/child panels can never swallow Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
+    const handleUndoRedoKeyDown = (e: KeyboardEvent) => {
+      if (showLanding || isShowcaseMode) return;
+      if (isTextInputTarget(e.target)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
         e.preventDefault();
+        e.stopPropagation();
         handleUndo();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+      if ((k === 'y' && !e.shiftKey) || (k === 'z' && e.shiftKey)) {
         e.preventDefault();
+        e.stopPropagation();
         handleRedo();
+        return;
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (showLanding) return;
+      if (isTextInputTarget(e.target)) return;
+
+      // PRES-1: Showcase Mode Hotkeys (Esc Exit, H Hide HUD, Space Auto-Orbit, 1-9 Camera Bookmarks)
+      if (isShowcaseMode) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setIsShowcaseMode(false);
+          setShowcaseHudHidden(false);
+          setPersona(preShowcasePersonaRef.current);
+          sounds.playClick();
+          return;
+        }
+        if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          setShowcaseHudHidden(h => !h);
+          sounds.playClick();
+          return;
+        }
+        if (e.code === 'Space') {
+          e.preventDefault();
+          setShowcaseAutoOrbit(o => !o);
+          sounds.playClick();
+          return;
+        }
+        if (['1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(e.key)) {
+          const idx = parseInt(e.key, 10) - 1;
+          const bm = cameraBookmarks[idx];
+          if (bm) {
+            e.preventDefault();
+            setActiveBookmarkId(bm.id);
+            setShowcaseAutoOrbit(false);
+            cameraHelperApiRef.current?.smoothFlyToPose(bm.position, bm.target, bm.fov);
+            sounds.playClick();
+          }
+          return;
+        }
         return;
       }
 
@@ -642,102 +3583,738 @@ export default function App() {
         return;
       }
 
-      if (persona === 'edit' && !e.ctrlKey && !e.metaKey) {
-        if (e.key.toLowerCase() === 'b') setEditTool('brush');
-        if (e.key.toLowerCase() === 't') setEditTool('terrain');
-        if (e.key.toLowerCase() === 'r') setEditTool('box');
-        if (e.key.toLowerCase() === 'l') setEditTool('line');
-        if (e.key.toLowerCase() === 'x') setEditTool('extrude');
-        if (e.key.toLowerCase() === 'e') setEditTool('eraser');
+      if (persona === 'edit' && !isPlayMode && (e.ctrlKey || e.metaKey)) {
+        const k = e.key.toLowerCase();
+        if (k === 'c' && selection && selection.indices.length > 0) {
+          e.preventDefault();
+          handleSelectionAction('copy');
+          return;
+        }
+        if (k === 'x' && selection && selection.indices.length > 0) {
+          e.preventDefault();
+          handleSelectionAction('cut');
+          return;
+        }
+        if (k === 'v' && clipboard && clipboard.voxels.length > 0) {
+          e.preventDefault();
+          handleSelectionAction('paste');
+          return;
+        }
+        if (k === 'd' && selection && selection.indices.length > 0) {
+          e.preventDefault();
+          handleSelectionAction('duplicate');
+          return;
+        }
+        if (k === 'a') {
+          e.preventDefault();
+          handleSelectionAction('all');
+          return;
+        }
       }
 
-      if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && persona !== 'builder') {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && persona === 'edit' && !isPlayMode && selection && selection.indices.length > 0) {
+        e.preventDefault();
+        handleSelectionAction('delete');
+        return;
+      }
+
+      if (persona === 'edit' && !isPlayMode && selection && selection.indices.length > 0 && !e.ctrlKey && !e.metaKey) {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); handleNudgeSelection(-1, 0, 0); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); handleNudgeSelection(1, 0, 0); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); handleNudgeSelection(0, e.shiftKey ? 1 : 0, e.shiftKey ? 0 : -1); return; }
+        if (e.key === 'ArrowDown') { e.preventDefault(); handleNudgeSelection(0, e.shiftKey ? -1 : 0, e.shiftKey ? 0 : 1); return; }
+        if (e.key === 'PageUp') { e.preventDefault(); handleNudgeSelection(0, 1, 0); return; }
+        if (e.key === 'PageDown') { e.preventDefault(); handleNudgeSelection(0, -1, 0); return; }
+      }
+
+      if (persona === 'edit' && !isPlayMode && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'b') setEditTool('brush');
+        if (k === 't') setEditTool('terrain');
+        if (k === 'r') {
+          if (editTool === 'stamp') {
+            handleRotateStamp();
+          } else {
+            setEditTool('box');
+          }
+        }
+        if (k === 's') setEditTool('sphere');
+        if (k === 'l') setEditTool('line');
+        if (k === 'x') setEditTool('extrude');
+        if (k === 'v') { setEditTool('select'); setSelectionMode('box'); }
+        if (k === 'g') { setEditTool('select'); setSelectionMode('wand'); }
+        if (k === 'c') { setEditTool('select'); setSelectionMode('color'); }
+      }
+
+      if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey && !isPlayMode) {
         e.preventDefault();
         handleToggleIsolate();
         return;
       }
-      if (e.key === 'Escape' && isolatedNodeId) {
-        e.preventDefault();
-        setIsolatedNodeId(null);
-        sounds.playClick();
-        return;
+      if (e.key === 'Escape' && !isPlayMode) {
+        if (isCameraPreview) {
+          e.preventDefault();
+          setIsCameraPreview(false);
+          sounds.playClick();
+          return;
+        }
+        if (selection && selection.indices.length > 0) {
+          e.preventDefault();
+          setSelection(null);
+          sounds.playTick();
+          return;
+        }
+        if (isolatedNodeId) {
+          e.preventDefault();
+          setIsolatedNodeId(null);
+          sounds.playClick();
+          return;
+        }
       }
 
-      if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && (persona === 'edit' || persona === 'paint')) {
+      if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !isPlayMode && (persona === 'edit' || persona === 'paint')) {
         e.preventDefault();
         handleToggleMirror('x');
         return;
       }
 
-      if (persona === 'animate' && e.code === 'Space') {
+      if (persona === 'animate' && !isPlayMode && e.code === 'Space') {
         e.preventDefault();
-        setIsPlaying(p => !p);
+        setIsPlaying(p => {
+          if (!p) {
+            setCurrentTime(t => (t >= duration - 0.005 ? 0 : t));
+          }
+          return !p;
+        });
       }
     };
 
+    window.addEventListener('keydown', handleUndoRedoKeyDown, true);
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, persona, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror]);
+    return () => {
+      window.removeEventListener('keydown', handleUndoRedoKeyDown, true);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showLanding, isShowcaseMode, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
+
+  // PRES-1: Showcase & Camera Bookmark Handlers
+  const handleEnterShowcase = useCallback(() => {
+    preShowcasePersonaRef.current = persona;
+    setIsPlayMode(false);
+    setIsPlaying(false);
+    setIsCameraPlaying(false);
+    setIsCameraPreview(false);
+    setPersona('render');
+    setShowcaseHudHidden(false);
+    setIsShowcaseMode(true);
+    setCameraBookmarks((prev) => {
+      if (prev.length > 0) return prev;
+      const bounds = cameraHelperApiRef.current?.getSceneBounds() || {
+        center: [0, 12, 0] as [number, number, number],
+        radius: 24,
+      };
+      return createDefaultCameraBookmarks(bounds.center, bounds.radius);
+    });
+    sounds.playClick();
+  }, [persona]);
+
+  const handleExitShowcase = useCallback(() => {
+    setIsShowcaseMode(false);
+    setShowcaseHudHidden(false);
+    setPersona(preShowcasePersonaRef.current);
+    sounds.playClick();
+  }, []);
+
+  const handleSelectBookmark = useCallback((bm: CameraBookmark) => {
+    setActiveBookmarkId(bm.id);
+    setShowcaseAutoOrbit(false);
+    cameraHelperApiRef.current?.smoothFlyToPose(bm.position, bm.target, bm.fov);
+    sounds.playClick();
+  }, []);
+
+  const handleSaveBookmark = useCallback((name: string) => {
+    const view = cameraHelperApiRef.current?.getCurrentView();
+    if (!view) return;
+    const id = `bm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const newBookmark: CameraBookmark = {
+      id,
+      name,
+      position: view.position,
+      target: view.target,
+      fov: view.fov,
+    };
+    setCameraBookmarks((prev) => [...prev.slice(0, 8), newBookmark]);
+    setActiveBookmarkId(id);
+  }, []);
+
+  const handleDeleteBookmark = useCallback((id: string) => {
+    setCameraBookmarks((prev) => prev.filter((b) => b.id !== id));
+    setActiveBookmarkId((prev) => (prev === id ? null : prev));
+    sounds.playClick();
+  }, []);
+
+  const handleResetBookmarks = useCallback(() => {
+    const bounds = cameraHelperApiRef.current?.getSceneBounds() || {
+      center: [0, 12, 0] as [number, number, number],
+      radius: 24,
+    };
+    const defaults = createDefaultCameraBookmarks(bounds.center, bounds.radius);
+    setCameraBookmarks(defaults);
+    if (defaults[0]) {
+      setActiveBookmarkId(defaults[0].id);
+      setShowcaseAutoOrbit(false);
+      cameraHelperApiRef.current?.smoothFlyToPose(
+        defaults[0].position,
+        defaults[0].target,
+        defaults[0].fov
+      );
+    }
+    sounds.playClick();
+  }, []);
+
+  // PRES-2: Native glTF Showcase Stage lifecycle & handlers
+  useEffect(() => {
+    return () => {
+      nativeGltfAssetRef.current?.dispose();
+    };
+  }, []);
+
+  const handleLoadNativeGltfStage = useCallback(
+    (asset: LoadedGltfStageAsset, enterShowcase: boolean = false) => {
+      const prev = nativeGltfAssetRef.current;
+      if (prev && prev !== asset) {
+        prev.dispose();
+      }
+      setNativeGltfAsset(asset);
+      setNativeGltfSettings({
+        ...DEFAULT_GLTF_STAGE_SETTINGS,
+        activeClipIndex: asset.animations.length > 0 ? 0 : -1,
+        animPlaying: asset.animations.length > 0,
+      });
+      setIsPlayMode(false);
+      setRenderSettings((r) => ({ ...r, renderEngine: 'pbr' }));
+      if (enterShowcase) {
+        preShowcasePersonaRef.current = persona;
+        setPersona('render');
+        setShowcaseHudHidden(false);
+        setIsShowcaseMode(true);
+      } else {
+        setPersona('render');
+      }
+      window.setTimeout(() => {
+        const b = asset.baseBounds;
+        const center: [number, number, number] = [
+          (b.minX + b.maxX) * 0.5,
+          (b.minY + b.maxY) * 0.5,
+          (b.minZ + b.maxZ) * 0.5,
+        ];
+        const defaults = createDefaultCameraBookmarks(center, b.radius);
+        setCameraBookmarks(defaults);
+        if (defaults[0]) {
+          setActiveBookmarkId(defaults[0].id);
+          cameraHelperApiRef.current?.smoothFlyToPose(
+            defaults[0].position,
+            defaults[0].target,
+            defaults[0].fov
+          );
+        }
+      }, 60);
+      sounds.playClick();
+    },
+    [persona]
+  );
+
+  const handleLoadNativeGltfFiles = useCallback(
+    async (files: File[]) => {
+      const asset = await loadGltfAssetFromFiles(files);
+      handleLoadNativeGltfStage(asset, isShowcaseMode);
+    },
+    [handleLoadNativeGltfStage, isShowcaseMode]
+  );
+
+  const handleUpdateNativeGltfSettings = useCallback((patch: Partial<GltfStageSettings>) => {
+    setNativeGltfSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleClearNativeGltfStage = useCallback(() => {
+    const prev = nativeGltfAssetRef.current;
+    if (prev) prev.dispose();
+    setNativeGltfAsset(null);
+    setNativeGltfSettings({ ...DEFAULT_GLTF_STAGE_SETTINGS });
+  }, []);
 
   const handleLoadProject = useCallback((
     newNodes: SceneNode[],
     newPalette: PaletteColor[],
-    name: string
+    name: string,
+    newClips?: AnimationClip[],
+    newActiveClipId?: string,
+    newCameraPath?: CameraPath,
+    newDirector?: DirectorProject,
+    newCameraBookmarks?: CameraBookmark[],
+    newStudioExtras?: VoxbenchStudioExtras
   ) => {
+    userLoadedProjectRef.current = true;
+    if (nativeGltfAssetRef.current) {
+      nativeGltfAssetRef.current.dispose();
+      setNativeGltfAsset(null);
+    }
+    const resolvedClips =
+      newClips && newClips.length > 0
+        ? newClips
+        : [createDefaultClip(newNodes, 'Animation 1')];
+    const resolvedActiveClipId =
+      newActiveClipId && resolvedClips.some(c => c.id === newActiveClipId)
+        ? newActiveClipId
+        : resolvedClips[0].id;
+
     setNodes(newNodes);
     setActiveNodeId(newNodes[0].id);
     setPalette(newPalette);
-    if (name.toLowerCase().includes('empty')) {
-      setActiveColorIndex(7); // Matte neutral stone instead of bright emissive glow
+    setClips(resolvedClips);
+    setActiveClipId(resolvedActiveClipId);
+    setCameraBookmarks(newCameraBookmarks || []);
+    setActiveBookmarkId(null);
+    if (newStudioExtras?.renderSettings) {
+      setRenderSettings((prev) => ({ ...prev, ...newStudioExtras.renderSettings }));
     }
-    setUndoStack([]);
-    setRedoStack([]);
+    if (newStudioExtras?.turntableConfig) {
+      setTurntableConfig((prev) => ({ ...prev, ...newStudioExtras.turntableConfig }));
+    }
+    if (newStudioExtras?.blueprints) {
+      setBlueprints({
+        enabled: Boolean(newStudioExtras.blueprints.enabled),
+        front: { ...DEFAULT_BLUEPRINT_SETTINGS.front, ...(newStudioExtras.blueprints.front || {}) },
+        side: { ...DEFAULT_BLUEPRINT_SETTINGS.side, ...(newStudioExtras.blueprints.side || {}) },
+        top: { ...DEFAULT_BLUEPRINT_SETTINGS.top, ...(newStudioExtras.blueprints.top || {}) },
+      });
+    } else {
+      setBlueprints({
+        enabled: false,
+        front: { ...DEFAULT_BLUEPRINT_SETTINGS.front },
+        side: { ...DEFAULT_BLUEPRINT_SETTINGS.side },
+        top: { ...DEFAULT_BLUEPRINT_SETTINGS.top },
+      });
+    }
+    setParticleEmitters(
+      newStudioExtras?.particleEmitters ? [...newStudioExtras.particleEmitters] : []
+    );
+    const resolvedCamPath = newCameraPath || { ...DEFAULT_CAMERA_PATH, waypoints: [] };
+    if (newDirector) {
+      setDirector(newDirector);
+      setCameraPath(getActiveDirectorCamera(newDirector)?.path || resolvedCamPath);
+    } else {
+      setCameraPath(resolvedCamPath);
+      setDirector({
+        ...DEFAULT_DIRECTOR_PROJECT,
+        cameras: [{ ...DEFAULT_DIRECTOR_PROJECT.cameras[0], path: resolvedCamPath }],
+        cuts: [...DEFAULT_DIRECTOR_PROJECT.cuts],
+        atmosphereKeyframes: [],
+        timeRemapKeyframes: [],
+      });
+    }
+    setCameraTime(0);
+    setIsCameraPlaying(false);
+    setIsCameraPreview(false);
+    setSelectedCameraWaypointId(null);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setSliceSettings({ axis: 'off', layer: 0 });
+    let firstUsedColor = 0;
+    outer: for (const n of newNodes) {
+      if (n.isController || n.voxels.length === 0) continue;
+      for (let i = 0; i < n.voxels.length; i++) {
+        const c = n.voxels[i];
+        if (c > 0) {
+          firstUsedColor = c;
+          break outer;
+        }
+      }
+    }
+    if (firstUsedColor > 0) {
+      setActiveColorIndex(firstUsedColor);
+    } else if (name.toLowerCase().includes('empty') || name.toLowerCase().includes('untitled')) {
+      setActiveColorIndex(7);
+    }
+    clearHistoryStacks();
     setIsolatedNodeId(null);
+    setSelection(null);
+    setPtResetNonce(n => n + 1);
     sounds.playClick();
+
+    // Auto-frame the camera cleanly around newly loaded scenes (essential for 256-scale worlds)
+    window.setTimeout(() => {
+      const api = cameraHelperApiRef.current;
+      if (!api) return;
+      const bounds = api.getSceneBounds();
+      const hero = createDefaultCameraBookmarks(bounds.center, bounds.radius)[0];
+      if (hero) {
+        api.jumpToPose(hero.position, hero.target, hero.fov);
+      }
+    }, 90);
+  }, [clearHistoryStacks]);
+
+  // WORLD-1: Large-World & City Builder Handlers
+  const pushWorldUndoSnapshot = useCallback(
+    (description: string, includePalette = false) => {
+      const snap = createFullSceneSnapshot(
+        nodesRef.current,
+        activeNodeIdRef.current,
+        includePalette ? paletteRef.current : undefined
+      );
+      pushUndoEntry({ description, fullScene: snap });
+    },
+    [createFullSceneSnapshot, pushUndoEntry]
+  );
+
+  const handleOpenImportIntoScene = useCallback(() => {
+    setModalImportMode('append');
+    setActiveModal('import');
   }, []);
 
-  const activeNode = nodes.find(n => n.id === activeNodeId) || nodes[0];
+  const handleAppendToScene = useCallback(
+    (incomingNodes: SceneNode[], incomingPalette: PaletteColor[], assetName: string) => {
+      if (!incomingNodes || incomingNodes.length === 0) return;
+      pushWorldUndoSnapshot(`Kitbash Import: ${assetName}`, true);
+      const res = mergeSceneAssetsIntoCurrent(
+        nodes,
+        palette,
+        incomingNodes,
+        incomingPalette,
+        assetName,
+        worldSettings.tileGridSize
+      );
+      setNodes(res.nodes);
+      setPalette(res.palette);
+      setActiveNodeId(res.addedRootId);
+      setIsolatedNodeId(null);
+      setSelection(null);
+      setPtResetNonce((n) => n + 1);
+      sounds.playClick();
+    },
+    [nodes, palette, worldSettings.tileGridSize, pushWorldUndoSnapshot]
+  );
+
+  // LIB-1: 1-Click Drop Built-in Kitbash Asset directly into active scene
+  const handleDropKitbashAsset = useCallback(
+    (assetId: string) => {
+      const asset = generateKitbashAsset(assetId);
+      if (!asset) return;
+      handleAppendToScene(asset.nodes, asset.palette, asset.name);
+    },
+    [handleAppendToScene]
+  );
+
+  // FX-1: 1-Click Seeded Procedural Generator Drop into active scene
+  const handleGenerateProceduralAsset = useCallback(
+    (params: ProceduralGeneratorParams) => {
+      const asset = generateProceduralAsset(params);
+      if (!asset) return;
+      handleAppendToScene(asset.nodes, asset.palette, asset.name);
+    },
+    [handleAppendToScene]
+  );
+
+  const handleGroundActiveNode = useCallback(() => {
+    const target = nodes.find((n) => n.id === activeNodeId);
+    if (!target) return;
+    const grounded = computeGroundedPosition(target.id, nodes);
+    if (!grounded) return;
+    pushWorldUndoSnapshot('Ground Block to Y=0');
+    setNodes((prev) =>
+      prev.map((n) => (n.id === target.id ? { ...n, position: grounded } : n))
+    );
+    setPtResetNonce((n) => n + 1);
+    showWorldFeedback(`Grounded "${target.name}" to Y = 0`);
+  }, [nodes, activeNodeId, pushWorldUndoSnapshot, showWorldFeedback]);
+
+  const handleSnapActiveToNeighbor = useCallback(
+    (axis: 'x' | 'z') => {
+      const target = nodes.find((n) => n.id === activeNodeId);
+      if (!target) return;
+      const snappedPos = computeSnapAdjacentPosition(target.id, nodes, axis);
+      if (!snappedPos) {
+        showWorldFeedback('Need at least 2 visible blocks to snap');
+        return;
+      }
+      pushWorldUndoSnapshot(`Snap Flush +${axis.toUpperCase()}`);
+      setNodes((prev) =>
+        prev.map((n) => (n.id === target.id ? { ...n, position: snappedPos } : n))
+      );
+      setPtResetNonce((n) => n + 1);
+      showWorldFeedback(`Snapped "${target.name}" flush on +${axis.toUpperCase()}`);
+    },
+    [nodes, activeNodeId, pushWorldUndoSnapshot, showWorldFeedback]
+  );
+
+  const handleArrayClone = useCallback(
+    (config: ArrayCloneConfig) => {
+      if (!activeNodeId) return;
+      const res = generateArrayCloneNodes(activeNodeId, nodes, config);
+      if (res.createdCount <= 0) return;
+      pushWorldUndoSnapshot(`Array Clone (${config.countX}×${config.countY}×${config.countZ})`);
+      setNodes(res.nodes);
+      if (res.firstCreatedId) setActiveNodeId(res.firstCreatedId);
+      setPtResetNonce((n) => n + 1);
+      showWorldFeedback(
+        `Array created +${res.createdCount} ${config.linked ? 'linked prefab' : 'copi'}${
+          res.createdCount === 1 ? (config.linked ? '' : 'ed block') : config.linked ? 's' : 'es'
+        }`
+      );
+    },
+    [nodes, activeNodeId, pushWorldUndoSnapshot, showWorldFeedback]
+  );
+
+  const handleGroupSceneBlocks = useCallback(() => {
+    const topRoots = nodes.filter((n) => !n.parentId);
+    if (topRoots.length === 0) return;
+    pushWorldUndoSnapshot('Group Scene Blocks');
+    const existingGroupCount = nodes.filter((n) => n.isController).length;
+    const res = groupNodesIntoController(
+      nodes,
+      topRoots.map((n) => n.id),
+      `City Block ${existingGroupCount + 1}`
+    );
+    setNodes(res.nodes);
+    setActiveNodeId(res.groupId);
+    setPtResetNonce((n) => n + 1);
+    showWorldFeedback(`Grouped ${topRoots.length} top-level block${topRoots.length === 1 ? '' : 's'}`);
+  }, [nodes, pushWorldUndoSnapshot, showWorldFeedback]);
+
+  const handleSmartMergeBlocks = useCallback(
+    (scope: 'subtree' | 'all') => {
+      const targetIds =
+        scope === 'subtree' && activeNodeId
+          ? Array.from(collectSubtreeIds(activeNodeId, nodes)).filter((id) => {
+              const found = nodes.find((n) => n.id === id);
+              return Boolean(found && !found.isController && found.visible);
+            })
+          : nodes.filter((n) => !n.isController && n.visible).map((n) => n.id);
+
+      if (targetIds.length < 2) {
+        showWorldFeedback('Select a group or keep 2+ visible blocks to merge');
+        return;
+      }
+      const activeTarget = nodes.find((n) => n.id === activeNodeId);
+      const mergedLabel =
+        scope === 'subtree' && activeTarget ? `${activeTarget.name} (Merged)` : 'Merged City Block';
+      const res = smartMergeNodesIntoVolume(targetIds, nodes, mergedLabel, 256);
+      if (!res) {
+        showWorldFeedback('No solid voxels found to merge');
+        return;
+      }
+      pushWorldUndoSnapshot(`Smart Merge (${res.mergedCount} blocks)`);
+      setNodes(res.nodes);
+      setActiveNodeId(res.resultNodeId);
+      setIsolatedNodeId(null);
+      setSelection(null);
+      setPtResetNonce((n) => n + 1);
+      showWorldFeedback(
+        res.autoSplitTiles > 1
+          ? `Merged ${res.mergedCount} blocks → auto-tiled into ${res.autoSplitTiles} seamless blocks`
+          : `Merged ${res.mergedCount} blocks into 1 volume`
+      );
+    },
+    [nodes, activeNodeId, pushWorldUndoSnapshot, showWorldFeedback]
+  );
+
+  const handleAutoSplitActiveNode = useCallback(
+    (tileSize: 32 | 64 | 128) => {
+      if (!activeNodeId) return;
+      const res = autoSplitNodeIntoTiles(activeNodeId, nodes, tileSize);
+      if (!res) {
+        showWorldFeedback(`Active block already fits inside ${tileSize}³`);
+        return;
+      }
+      pushWorldUndoSnapshot(`Auto-Split (${tileSize}³ Tiles)`);
+      setNodes(res.nodes);
+      setActiveNodeId(res.groupId);
+      setIsolatedNodeId(null);
+      setSelection(null);
+      setPtResetNonce((n) => n + 1);
+      showWorldFeedback(`Split into ${res.tileCount} seamless ${tileSize}³ world tiles`);
+    },
+    [nodes, activeNodeId, pushWorldUndoSnapshot, showWorldFeedback]
+  );
+
+  const activeNode = animatedNodes.find(n => n.id === activeNodeId) || animatedNodes[0];
+
+  const activeKeyframeAtPlayhead = useMemo(() => {
+    if (isPlaying) return null;
+    const track = activeNode?.keyframes || [];
+    const targetTime = Math.round(currentTime * 100) / 100;
+    let best: NodeKeyframe | null = null;
+    let bestDist = 0.025;
+    for (let i = 0; i < track.length; i++) {
+      const d = Math.abs(track[i].time - targetTime);
+      if (d < bestDist) {
+        bestDist = d;
+        best = track[i];
+      }
+    }
+    return best;
+  }, [activeNode, currentTime, isPlaying]);
+
+  const inspectorNodes = useMemo(() => {
+    if (persona !== 'animate' || isPlaying) return animatedNodes;
+    return animatedNodes.map(node => {
+      if (node.id !== activeNodeId || !node.keyframes || node.keyframes.length === 0) return node;
+      const sorted = [...node.keyframes].sort((a, b) => a.time - b.time);
+      let prev = sorted[0];
+      let next = sorted[sorted.length - 1];
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i].time <= currentTime) prev = sorted[i];
+        if (sorted[i].time >= currentTime) {
+          next = sorted[i];
+          break;
+        }
+      }
+      const span = next.time - prev.time;
+      if (prev === next || span <= 1e-6) {
+        return {
+          ...node,
+          position: [...prev.position] as [number, number, number],
+          rotation: [...prev.rotation] as [number, number, number],
+        };
+      }
+      const rawT = Math.max(0, Math.min(1, (currentTime - prev.time) / span));
+      const t = applyKeyframeEasing(rawT, prev.easing);
+      const lerp = (a: number, b: number) => a + (b - a) * t;
+      return {
+        ...node,
+        position: [
+          parseFloat(lerp(prev.position[0], next.position[0]).toFixed(2)),
+          parseFloat(lerp(prev.position[1], next.position[1]).toFixed(2)),
+          parseFloat(lerp(prev.position[2], next.position[2]).toFixed(2)),
+        ] as [number, number, number],
+        rotation: [
+          Math.round(lerp(prev.rotation[0], next.rotation[0])),
+          Math.round(lerp(prev.rotation[1], next.rotation[1])),
+          Math.round(lerp(prev.rotation[2], next.rotation[2])),
+        ] as [number, number, number],
+      };
+    });
+  }, [animatedNodes, activeNodeId, persona, isPlaying, currentTime]);
+
+  const leftInsetPx = isLeftPanelCollapsed ? 32 : 256;
+  const rightInsetPx = isRightPanelCollapsed ? 32 : 288;
+  const dockCenterOffsetPx = (leftInsetPx - rightInsetPx) / 2;
+
+  const handleUpdateWorkspaceModules = useCallback((updates: Partial<WorkspaceModules>) => {
+    setWorkspaceModules(prev => {
+      const next = { ...prev, ...updates };
+      if (!next.playMode) {
+        setIsPlayMode(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleLaunchStudio = useCallback((options?: StudioLaunchOptions) => {
+    if (isPhoneOnlyDevice()) {
+      setShowLanding(false);
+      setShowMobileGate(true);
+      sounds.playClick();
+      return;
+    }
+    if (options?.persona) {
+      if (options.persona === 'render') {
+        setIsPlaying(false);
+      }
+      setPersona(options.persona);
+    }
+    setIsPlayMode(false);
+    if (options?.modal !== undefined) {
+      setActiveModal(options.modal);
+    }
+    if (!hasEnteredStudio) {
+      setHasEnteredStudio(true);
+      setSplashPhase('loading');
+    }
+    setShowMobileGate(false);
+    setShowLanding(false);
+    sounds.playClick();
+  }, [hasEnteredStudio]);
+
+  if (showMobileGate) {
+    return (
+      <MobileGate
+        onReturnToLanding={() => {
+          setShowMobileGate(false);
+          setShowLanding(true);
+          sounds.playClick();
+        }}
+      />
+    );
+  }
+
+  if (showLanding) {
+    return (
+      <LandingPage
+        hasActiveSession={hasEnteredStudio}
+        onLaunchStudio={handleLaunchStudio}
+      />
+    );
+  }
 
   return (
     <div className="flex flex-col w-screen h-screen bg-[#111317] text-zinc-100 overflow-hidden select-none">
       {/* Flush DCC Top Bar */}
-      <Header
-        activePersona={persona}
-        onSelectPersona={(p) => {
-          setPersona(p);
-          sounds.playClick();
-        }}
-        canUndo={undoStack.length > 0}
-        canRedo={redoStack.length > 0}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onNew={() => setActiveModal('new')}
-        onOpenPresets={() => setActiveModal('presets')}
-        onOpenImport={() => setActiveModal('import')}
-        onOpenExport={() => setActiveModal('export')}
-      />
-
-      {/* Flush Docked DCC Panes (Zero Floating Card Gaps) */}
-      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
-        <SceneTreePanel
-          nodes={nodes}
-          activeNodeId={activeNodeId}
-          isolatedNodeId={isolatedNodeId}
-          onToggleIsolateNode={handleToggleIsolate}
-          onSelectNode={setActiveNodeId}
-          onRenameNode={handleRenameNode}
-          onAddChildNode={handleAddChildNode}
-          onAddRootNode={handleAddRootNode}
-          onAddControllerNode={handleAddControllerNode}
-          onSetNodeParent={handleSetNodeParent}
-          onDeleteNode={handleDeleteNode}
-          onToggleNodeVisibility={handleToggleNodeVisibility}
-          onUpdateNodeTransform={handleUpdateNodeTransform}
+      {!isShowcaseMode && (
+        <Header
+          activePersona={persona}
+          onSelectPersona={(p) => {
+            setIsPlayMode(false);
+            if (p === 'render') {
+              setIsPlaying(false);
+            }
+            if (p !== 'animate' && p !== 'render') {
+              setIsCameraPreview(false);
+              setIsCameraPlaying(false);
+            }
+            setPersona(p);
+            sounds.playClick();
+          }}
+          isPlayMode={isPlayMode}
+          onTogglePlayMode={() => setIsPlayMode(p => !p)}
+          showPlayMode={workspaceModules.playMode}
+          onEnterShowcase={handleEnterShowcase}
+          canUndo={undoStack.length > 0}
+          canRedo={redoStack.length > 0}
+          undoLabel={undoStack[undoStack.length - 1]?.description}
+          redoLabel={redoStack[redoStack.length - 1]?.description}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onNew={() => {
+            setModalImportMode('replace');
+            setActiveModal('new');
+          }}
+          onOpenLibrary={() => {
+            setModalImportMode('replace');
+            setActiveModal('library');
+          }}
+          onOpenPresets={() => {
+            setModalImportMode('replace');
+            setActiveModal('presets');
+          }}
+          onOpenImport={() => {
+            setModalImportMode('replace');
+            setActiveModal('import');
+          }}
+          onOpenExport={() => setActiveModal('export')}
+          onOpenSupport={() => setActiveModal('support')}
+          onOpenLanding={() => {
+            setIsPlayMode(false);
+            setShowLanding(true);
+          }}
         />
+      )}
 
-        <main className="flex-1 bg-[#111317] overflow-hidden relative min-h-0 min-w-0">
+      {/* Full-Bleed Viewport + GPU-Composited Flush Side Drawers (Zero WebGL Resize Reflow) */}
+      <div className="flex-1 relative min-h-0 min-w-0 overflow-hidden">
+        <main className="w-full h-full bg-[#111317] overflow-hidden relative">
           <VoxelViewport
-            nodes={nodes}
+            nodes={animatedNodes}
             activeNodeId={activeNodeId}
             isolatedNodeId={isolatedNodeId}
             onToggleIsolateNode={handleToggleIsolate}
@@ -745,20 +4322,42 @@ export default function App() {
             palette={palette}
             persona={persona}
             editTool={editTool}
+            selectionMode={selectionMode}
+            selection={selection}
+            onChangeSelection={setSelection}
+            activeStamp={activeStamp}
+            stampRotation={stampRotation}
+            sliceSettings={sliceSettings}
             paintTool={paintTool}
+            paintSettings={paintSettings}
             activeColorIndex={activeColorIndex}
             terrainSettings={terrainSettings}
+            boxSettings={boxSettings}
+            sphereSettings={sphereSettings}
             mirrorX={mirrorX}
             mirrorY={mirrorY}
             mirrorZ={mirrorZ}
-            renderSettings={renderSettings}
+            renderSettings={effectiveRenderSettings}
             onUpdateRenderSettings={(updates) =>
               setRenderSettings(prev => ({ ...prev, ...updates }))
             }
-            currentFrame={currentFrame}
+            isPickingFocus={isPickingFocus}
+            onTogglePickFocus={setIsPickingFocus}
+            currentTime={currentTime}
             isPlaying={isPlaying}
+            leftInsetPx={isPlayMode || isShowcaseMode ? 0 : leftInsetPx}
+            rightInsetPx={isPlayMode || isShowcaseMode ? 0 : rightInsetPx}
+            isPlayMode={isPlayMode}
+            onExitPlayMode={() => setIsPlayMode(false)}
+            isShowcaseMode={isShowcaseMode}
+            showcaseAutoOrbit={showcaseAutoOrbit}
+            showcaseOrbitSpeed={showcaseOrbitSpeed}
+            onShowcaseUserInteract={() => setShowcaseAutoOrbit(false)}
+            nativeGltfAsset={nativeGltfAsset}
+            nativeGltfSettings={nativeGltfSettings}
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onModifyNodeVoxels={handleModifyNodeVoxels}
+            onFitPartBounds={handleFitPartBounds}
             onSelectColor={(idx: number) => {
               setActiveColorIndex(idx);
               setHotbarSlots(prev => {
@@ -767,92 +4366,471 @@ export default function App() {
                 return copy;
               });
             }}
-            onCursorCoordChange={setCursorCoord}
             onStatsChange={setStats}
             stats={stats}
-            cursorCoord={cursorCoord}
             activeNode={activeNode}
             onSelectNode={setActiveNodeId}
+            clips={clips}
+            turntableConfig={turntableConfig}
+            onionSkinEnabled={onionSkinEnabled}
+            ptResetNonce={ptResetNonce}
+            onPathTracerStatus={setPtStatus}
+            onTogglePlay={() => {
+              setIsPlaying(p => {
+                if (!p && currentTime >= duration - 0.005) {
+                  setCurrentTime(0);
+                }
+                return !p;
+              });
+            }}
             onRegisterSnapshotHandler={(fn) => {
               snapshotHandlerRef.current = fn;
             }}
+            onRegisterSpriteSheetHandler={(fn) => {
+              spriteSheetHandlerRef.current = fn;
+            }}
+            onRegisterTurntableHandler={(fn) => {
+              turntableHandlerRef.current = fn;
+            }}
+            cameraPath={cameraPath}
+            cameraTime={cameraTime}
+            isCameraPlaying={isCameraPlaying}
+            isCameraPreview={isCameraPreview}
+            onExitCameraPreview={() => setIsCameraPreview(false)}
+            selectedCameraWaypointId={selectedCameraWaypointId}
+            selectedCameraHandle={selectedCameraHandle}
+            onSelectCameraWaypoint={handleSelectCameraWaypoint}
+            onUpdateCameraWaypoint={handleUpdateCameraWaypoint}
+            onRegisterCameraHelperApi={(api) => {
+              cameraHelperApiRef.current = api;
+            }}
+            onRegisterCameraExportHandler={(fn) => {
+              cameraExportHandlerRef.current = fn;
+            }}
+            director={director}
+            worldSettings={worldSettings}
+            blueprints={blueprints}
+            particleEmitters={particleEmitters}
           />
 
-          <FooterDock
-            persona={persona}
-            cursorCoord={cursorCoord}
-            stats={stats}
-            activeNode={activeNode}
-            palette={palette}
-            hotbarSlots={hotbarSlots}
-            activeHotbarIndex={activeHotbarIndex}
-            onSelectHotbarIndex={(idx) => {
-              setActiveHotbarIndex(idx);
-              setActiveColorIndex(hotbarSlots[idx]);
-            }}
-            currentFrame={currentFrame}
-            totalFrames={totalFrames}
-            isPlaying={isPlaying}
-            fps={fps}
-            isLooping={isLooping}
-            onTogglePlay={() => setIsPlaying(p => !p)}
-            onStop={() => {
-              setIsPlaying(false);
-              setCurrentFrame(0);
-            }}
-            onToggleLoop={() => setIsLooping(l => !l)}
-            onChangeFps={setFps}
-            onScrubFrame={setCurrentFrame}
-            onInsertKeyframe={handleInsertKeyframe}
-            onApplyAnimationPreset={handleApplyAnimationPreset}
-            isCollapsed={isDockCollapsed}
-            onToggleCollapsed={() => setIsDockCollapsed(c => !c)}
+          {!isShowcaseMode && (
+            <FooterDock
+              persona={persona}
+              activeNode={activeNode}
+              clips={clips}
+              activeClipId={activeClipId}
+              onSelectClip={handleSelectClip}
+              onAddClip={() => handleAddClip()}
+              currentTime={currentTime}
+              duration={duration}
+              isPlaying={isPlaying}
+              isLooping={isLooping}
+              onTogglePlay={() => {
+                setIsPlaying(p => {
+                  if (!p && currentTime >= duration - 0.005) {
+                    setCurrentTime(0);
+                  }
+                  return !p;
+                });
+              }}
+              onStop={() => {
+                setIsPlaying(false);
+                setCurrentTime(0);
+              }}
+              onToggleLoop={() => setIsLooping(l => !l)}
+              onScrubTime={(t) => {
+                setIsPlaying(false);
+                setCurrentTime(t);
+              }}
+              onInsertKeyframe={handleInsertKeyframe}
+              onMoveKeyframe={handleMoveKeyframe}
+              activeKeyframeEasing={activeKeyframeAtPlayhead?.easing || 'linear'}
+              hasKeyframeAtPlayhead={Boolean(activeKeyframeAtPlayhead)}
+              onSetKeyframeEasing={handleSetKeyframeEasing}
+              hasCopiedPose={Boolean(copiedPose)}
+              onCopyPose={handleCopyPose}
+              onPastePose={handlePastePose}
+              onMirrorPose={handleMirrorPose}
+              onionSkinEnabled={onionSkinEnabled}
+              onToggleOnionSkin={() => setOnionSkinEnabled(v => !v)}
+              isCollapsed={isDockCollapsed}
+              onToggleCollapsed={() => setIsDockCollapsed(c => !c)}
+              centerOffsetPx={dockCenterOffsetPx}
+              isPlayMode={isPlayMode}
+              cameraPath={cameraPath}
+              cameraTime={cameraTime}
+              isCameraPlaying={isCameraPlaying}
+              isCameraPreview={isCameraPreview}
+              onToggleCameraPlay={handleToggleCameraPlay}
+              onStopCameraPlay={handleStopCameraPlay}
+              onScrubCameraTime={handleScrubCameraTime}
+              onToggleCameraPreview={handleToggleCameraPreview}
+              selectedCameraWaypointId={selectedCameraWaypointId}
+              onSelectCameraWaypoint={(id) => handleSelectCameraWaypoint(id)}
+              director={director}
+            />
+          )}
+
+          {isShowcaseMode && (
+            <ShowcaseOverlay
+              projectName={activeNode?.name || 'VoxelBench Studio'}
+              renderSettings={renderSettings}
+              onUpdateRenderSettings={(updates) =>
+                setRenderSettings((prev) => ({ ...prev, ...updates }))
+              }
+              bookmarks={cameraBookmarks}
+              activeBookmarkId={activeBookmarkId}
+              onSelectBookmark={handleSelectBookmark}
+              onSaveBookmark={handleSaveBookmark}
+              onDeleteBookmark={handleDeleteBookmark}
+              onResetBookmarks={handleResetBookmarks}
+              autoOrbit={showcaseAutoOrbit}
+              onToggleAutoOrbit={() => setShowcaseAutoOrbit((o) => !o)}
+              orbitSpeed={showcaseOrbitSpeed}
+              onChangeOrbitSpeed={setShowcaseOrbitSpeed}
+              hudHidden={showcaseHudHidden}
+              onToggleHudHidden={() => setShowcaseHudHidden((h) => !h)}
+              onCaptureShot={handleCaptureSnapshot}
+              isCapturingShot={Boolean(snapshotProgress?.active)}
+              onExit={handleExitShowcase}
+              nativeGltfAsset={nativeGltfAsset}
+              nativeGltfSettings={nativeGltfSettings}
+              onLoadNativeGltfFiles={handleLoadNativeGltfFiles}
+              onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
+              onClearNativeGltfStage={handleClearNativeGltfStage}
+            />
+          )}
+
+          {snapshotProgress && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`absolute top-3 left-1/2 -translate-x-1/2 z-50 w-80 bg-[#12151b] border px-3 py-2 shadow-xl select-none ${
+                snapshotProgress.done ? 'border-emerald-500/80 pointer-events-none' : 'border-[#4da3ff]/80'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px] font-medium mb-1">
+                <span className="flex items-center space-x-1.5 text-zinc-100">
+                  {snapshotProgress.done ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Camera className="w-3.5 h-3.5 text-[#4da3ff] shrink-0" />
+                  )}
+                  <span>
+                    {snapshotProgress.done
+                      ? snapshotProgress.panorama360
+                        ? '360° Panorama Saved'
+                        : snapshotProgress.transparent
+                          ? 'Alpha PNG Saved'
+                          : 'PNG Shot Saved'
+                      : snapshotProgress.panorama360
+                        ? 'Rendering 360° Panorama…'
+                        : snapshotProgress.transparent
+                          ? 'Rendering Alpha PNG…'
+                          : snapshotProgress.totalTiles && snapshotProgress.totalTiles > 1
+                            ? 'Tiled High-Res Render…'
+                            : 'Rendering PNG Shot…'}
+                  </span>
+                </span>
+                <div className="flex items-center space-x-2">
+                  <span className="font-mono text-[10px] text-zinc-300">
+                    {snapshotProgress.done ? '100%' : `${snapshotProgress.percent}%`}
+                  </span>
+                  {snapshotProgress.active && (
+                    <button
+                      type="button"
+                      onClick={handleCancelSnapshot}
+                      className="px-1.5 py-0.5 text-[9px] bg-[#2a181c] hover:bg-[#3f2027] border border-rose-500/50 text-rose-200 transition-colors"
+                      title="Cancel Render"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="w-full h-1.5 bg-[#1e222b] overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-75 ${
+                    snapshotProgress.done ? 'bg-emerald-400' : 'bg-[#4da3ff]'
+                  }`}
+                  style={{ width: `${Math.max(4, Math.min(100, snapshotProgress.percent))}%` }}
+                />
+              </div>
+
+              <div className="mt-1 flex items-center justify-between text-[10px] text-zinc-400 font-mono">
+                <span>
+                  {snapshotProgress.totalTiles && snapshotProgress.totalTiles > 1
+                    ? `Tile ${snapshotProgress.currentTile ?? 1}/${snapshotProgress.totalTiles}${
+                        snapshotProgress.engine === 'pathtracer'
+                          ? ` · ${snapshotProgress.currentSample}/${snapshotProgress.totalSamples} spp`
+                          : ''
+                      }`
+                    : snapshotProgress.engine === 'pathtracer'
+                      ? `GI Samples ${snapshotProgress.currentSample} / ${snapshotProgress.totalSamples}`
+                      : 'PBR Snapshot'}
+                </span>
+                <span>
+                  {snapshotProgress.width}×{snapshotProgress.height}
+                </span>
+              </div>
+            </div>
+          )}
+          <div
+            aria-hidden="true"
+            className={`absolute inset-0 z-[60] bg-white pointer-events-none transition-opacity ${
+              shutterFlashActive ? 'opacity-85 duration-75' : 'opacity-0 duration-300'
+            }`}
           />
         </main>
 
-        <ToolPropertiesPanel
-          persona={persona}
-          editTool={editTool}
-          onSelectEditTool={setEditTool}
-          paintTool={paintTool}
-          onSelectPaintTool={setPaintTool}
-          activeColorIndex={activeColorIndex}
-          onSelectColor={(idx) => {
-            setActiveColorIndex(idx);
-            setHotbarSlots(prev => {
-              const copy = [...prev];
-              copy[activeHotbarIndex] = idx;
-              return copy;
-            });
-          }}
-          palette={palette}
-          onUpdatePaletteColor={handleUpdatePaletteColor}
-          terrainSettings={terrainSettings}
-          onChangeTerrainSettings={(updates) =>
-            setTerrainSettings(prev => ({ ...prev, ...updates }))
-          }
-          nodes={nodes}
-          activeNodeId={activeNodeId}
-          onUpdateNodeTransform={handleUpdateNodeTransform}
-          onInsertKeyframe={handleInsertKeyframe}
-          onDeleteKeyframe={handleDeleteKeyframe}
-          renderSettings={renderSettings}
-          onUpdateRenderSettings={(updates) =>
-            setRenderSettings(prev => ({ ...prev, ...updates }))
-          }
-          onCaptureSnapshot={handleCaptureSnapshot}
-        />
+        {!isPlayMode && !isShowcaseMode && (
+          <SceneTreePanel
+            persona={persona}
+            nodes={inspectorNodes}
+            activeNodeId={activeNodeId}
+            isolatedNodeId={isolatedNodeId}
+            onToggleIsolateNode={handleToggleIsolate}
+            onSelectNode={setActiveNodeId}
+            onRenameNode={handleRenameNode}
+            onAddChildNode={handleAddChildNode}
+            onAddRootNode={handleAddRootNode}
+            onAddControllerNode={handleAddControllerNode}
+            onDuplicateLinkedNode={handleDuplicateLinkedNode}
+            onSetNodeParent={handleSetNodeParent}
+            onDeleteNode={handleDeleteNode}
+            onToggleNodeVisibility={handleToggleNodeVisibility}
+            onUpdateNodeTransform={handleUpdateNodeTransform}
+            onFitPartBounds={handleFitPartBounds}
+            onFitAllPartsBounds={handleFitAllPartsBounds}
+            unitScale={renderSettings.unitScale || 'none'}
+            isCollapsed={isLeftPanelCollapsed}
+            onToggleCollapsed={setIsLeftPanelCollapsed}
+          />
+        )}
+
+        {!isPlayMode && !isShowcaseMode && (
+          <ToolPropertiesPanel
+            persona={persona}
+            editTool={editTool}
+            onSelectEditTool={setEditTool}
+            selectionMode={selectionMode}
+            onSelectSelectionMode={(mode) => {
+              setEditTool('select');
+              setSelectionMode(mode);
+            }}
+            selectionCount={selection && selection.nodeId === activeNodeId ? selection.indices.length : 0}
+            hasClipboard={Boolean(clipboard && clipboard.voxels.length > 0)}
+            onSelectionAction={handleSelectionAction}
+            onNudgeSelection={handleNudgeSelection}
+            onVolumeOperation={handleVolumeOperation}
+            onBooleanOperation={handleBooleanOperation}
+            volumeFeedback={volumeFeedback}
+            stamps={stamps}
+            activeStampId={activeStampId}
+            stampRotation={stampRotation}
+            onSelectStamp={(id) => {
+              setActiveStampId(id);
+              setEditTool('stamp');
+            }}
+            onCaptureStamp={handleCaptureStamp}
+            onDeleteStamp={handleDeleteStamp}
+            onRotateStamp={handleRotateStamp}
+            sliceSettings={sliceSettings}
+            onChangeSliceSettings={(updates) =>
+              setSliceSettings(prev => ({ ...prev, ...updates }))
+            }
+            paintTool={paintTool}
+            onSelectPaintTool={setPaintTool}
+            paintSettings={paintSettings}
+            onChangePaintSettings={(updates) =>
+              setPaintSettings(prev => ({ ...prev, ...updates }))
+            }
+            activeColorIndex={activeColorIndex}
+            onSelectColor={(idx) => {
+              setActiveColorIndex(idx);
+              setHotbarSlots(prev => {
+                const copy = [...prev];
+                copy[activeHotbarIndex] = idx;
+                return copy;
+              });
+            }}
+            palette={palette}
+            onUpdatePaletteColor={handleUpdatePaletteColor}
+            terrainSettings={terrainSettings}
+            onChangeTerrainSettings={(updates) =>
+              setTerrainSettings(prev => ({ ...prev, ...updates }))
+            }
+            boxSettings={boxSettings}
+            onChangeBoxSettings={(updates) =>
+              setBoxSettings(prev => ({ ...prev, ...updates }))
+            }
+            sphereSettings={sphereSettings}
+            onChangeSphereSettings={(updates) =>
+              setSphereSettings(prev => ({ ...prev, ...updates }))
+            }
+            nodes={inspectorNodes}
+            activeNodeId={activeNodeId}
+            isolatedNodeId={isolatedNodeId}
+            onSelectNode={(id) => {
+              setActiveNodeId(id);
+              if (isolatedNodeId && isolatedNodeId !== id) {
+                setIsolatedNodeId(id);
+              }
+            }}
+            onSoloEditNode={handleSoloEditPart}
+            onDuplicateNode={handleDuplicateNode}
+            onMirrorDuplicateNode={handleMirrorDuplicateNode}
+            onDuplicateLinkedNode={handleDuplicateLinkedNode}
+            onToggleNodeVisibility={handleToggleNodeVisibility}
+            onDeleteNode={handleDeleteNode}
+            onAddRootNode={handleAddRootNode}
+            onRenameNode={handleRenameNode}
+            onUpdateNodeTransform={handleUpdateNodeTransform}
+            onInsertKeyframe={handleInsertKeyframe}
+            onDeleteKeyframe={handleDeleteKeyframe}
+            onMoveKeyframe={handleMoveKeyframe}
+            currentTime={currentTime}
+            isPlaying={isPlaying}
+            onScrubTime={(t) => {
+              setIsPlaying(false);
+              setCurrentTime(t);
+            }}
+            clips={clips}
+            activeClipId={activeClipId}
+            onSelectClip={handleSelectClip}
+            onAddClip={handleAddClip}
+            onRenameClip={handleRenameClip}
+            onDuplicateClip={handleDuplicateClip}
+            onDeleteClip={handleDeleteClip}
+            onUpdateClipSettings={handleUpdateClipSettings}
+            renderSettings={renderSettings}
+            onUpdateRenderSettings={(updates) =>
+              setRenderSettings(prev => ({ ...prev, ...updates }))
+            }
+            isPickingFocus={isPickingFocus}
+            onTogglePickFocus={setIsPickingFocus}
+            ptStatus={ptStatus}
+            onResetPathTracer={() => setPtResetNonce(n => n + 1)}
+            onCaptureSnapshot={handleCaptureSnapshot}
+            onCancelSnapshot={handleCancelSnapshot}
+            snapshotProgress={snapshotProgress}
+            turntableConfig={turntableConfig}
+            onChangeTurntableConfig={(updates) =>
+              setTurntableConfig(prev => ({ ...prev, ...updates }))
+            }
+            onExportTurntable={handleExportTurntable}
+            isRecordingTurntable={isRecordingTurntable}
+            turntableProgress={turntableProgress}
+            isCollapsed={isRightPanelCollapsed}
+            onToggleCollapsed={setIsRightPanelCollapsed}
+            workspaceModules={workspaceModules}
+            onUpdateWorkspaceModules={handleUpdateWorkspaceModules}
+            cameraPath={cameraPath}
+            onChangeCameraPath={handleChangeCameraPath}
+            cameraTime={cameraTime}
+            onScrubCameraTime={handleScrubCameraTime}
+            isCameraPlaying={isCameraPlaying}
+            onToggleCameraPlay={handleToggleCameraPlay}
+            onStopCameraPlay={handleStopCameraPlay}
+            isCameraPreview={isCameraPreview}
+            onToggleCameraPreview={handleToggleCameraPreview}
+            selectedCameraWaypointId={selectedCameraWaypointId}
+            selectedCameraHandle={selectedCameraHandle}
+            onSelectCameraWaypoint={handleSelectCameraWaypoint}
+            onCaptureCameraWaypointFromView={handleCaptureCameraWaypointFromView}
+            onUpdateCameraWaypointFromView={handleUpdateCameraWaypointFromView}
+            onJumpToCameraWaypoint={handleJumpToCameraWaypoint}
+            onGenerateStarterCameraPath={handleGenerateStarterCameraPath}
+            cameraExportConfig={cameraExportConfig}
+            onChangeCameraExportConfig={(updates) =>
+              setCameraExportConfig((prev) => ({ ...prev, ...updates }))
+            }
+            cameraExportProgress={cameraExportProgress}
+            onStartCameraExport={handleStartCameraExport}
+            onCancelCameraExport={handleCancelCameraExport}
+            director={director}
+            onChangeDirector={handleChangeDirector}
+            onSelectDirectorCamera={handleSelectDirectorCamera}
+            onAddDirectorCamera={handleAddDirectorCamera}
+            onDeleteDirectorCamera={handleDeleteDirectorCamera}
+            onGenerateAutoFilm={handleGenerateAutoFilm}
+            worldSettings={worldSettings}
+            onChangeWorldSettings={(updates) =>
+              setWorldSettings((prev) => ({ ...prev, ...updates }))
+            }
+            onOpenImportIntoScene={handleOpenImportIntoScene}
+            onDropKitbashAsset={handleDropKitbashAsset}
+            onGenerateProceduralAsset={handleGenerateProceduralAsset}
+            onGroundActiveNode={handleGroundActiveNode}
+            onSnapActiveToNeighbor={handleSnapActiveToNeighbor}
+            onArrayClone={handleArrayClone}
+            onGroupSceneBlocks={handleGroupSceneBlocks}
+            onSmartMergeBlocks={handleSmartMergeBlocks}
+            onAutoSplitActiveNode={handleAutoSplitActiveNode}
+            worldFeedback={worldFeedback}
+            blueprints={blueprints}
+            onChangeBlueprints={setBlueprints}
+            particleEmitters={particleEmitters}
+            onChangeParticleEmitters={setParticleEmitters}
+            nativeGltfAsset={nativeGltfAsset}
+            nativeGltfSettings={nativeGltfSettings}
+            onLoadNativeGltfFiles={handleLoadNativeGltfFiles}
+            onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
+            onClearNativeGltfStage={handleClearNativeGltfStage}
+          />
+        )}
       </div>
 
       <Modals
         activeModal={activeModal}
         onClose={() => setActiveModal(null)}
-        nodes={nodes}
+        nodes={animatedNodes}
         activeNodeId={activeNodeId}
         palette={palette}
+        clips={clips}
+        activeClipId={activeClipId}
+        cameraPath={cameraPath}
+        cameraBookmarks={cameraBookmarks}
+        director={director}
+        renderSettings={renderSettings}
+        turntableConfig={turntableConfig}
+        blueprints={blueprints}
+        particleEmitters={particleEmitters}
+        unitScale={renderSettings.unitScale || 'none'}
+        projectName={activeNode?.name || 'Untitled Project'}
         onLoadProject={handleLoadProject}
+        defaultImportMode={modalImportMode}
+        onAppendToScene={handleAppendToScene}
         onCaptureSnapshot={handleCaptureSnapshot}
+        onCaptureThumbnail={handleCaptureThumbnail}
+        onExportSpriteSheet={handleExportSpriteSheet}
+        onLoadNativeGltfStage={handleLoadNativeGltfStage}
+        workspaceModules={workspaceModules}
       />
+
+      {/* Startup Splash Screen (/public/Splash.jpg) — floats directly over the visible GUI */}
+      {splashPhase !== 'done' && (
+        <div
+          className={`fixed inset-0 z-[100] flex items-center justify-center pointer-events-none transition-opacity duration-500 ease-out select-none ${
+            splashPhase === 'visible' ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <img
+            src="/Splash.jpg"
+            alt="VoxelBench Splash"
+            draggable={false}
+            onClick={dismissSplash}
+            onLoad={handleSplashLoad}
+            onError={() => setSplashPhase('done')}
+            className={`max-w-[78vw] max-h-[76vh] object-contain border border-[#2a2e36] shadow-[0_24px_80px_rgba(0,0,0,0.85)] transition-transform duration-500 ease-out ${
+              splashPhase === 'visible'
+                ? 'scale-100 pointer-events-auto cursor-pointer'
+                : 'scale-[0.985] pointer-events-none'
+            }`}
+          />
+        </div>
+      )}
     </div>
   );
 }

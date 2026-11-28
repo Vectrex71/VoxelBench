@@ -9,20 +9,24 @@ export interface VoxelMaterialOptions {
   gridEnabled?: boolean;
   gridDarkness?: number;
   studsEnabled?: boolean;
+  aoIntensity?: number;
+  emissiveMultiplier?: number;
   isSoftwareGl?: boolean;
 }
 
 /**
  * Opaque PBR Voxel Material:
- * Reads per-vertex `aPbr` attribute: vec4(roughness, metalness, emissive, flags)
+ * Reads per-vertex `aPbr` attribute: vec4(roughness, metalness, emissive, aoNorm)
  * so every palette color renders with authentic roughness, metallic reflection,
- * and selective HDR emissive bloom radiance.
+ * selective HDR emissive bloom radiance, and live GPU Voxel Ambient Occlusion.
  */
 export function createVoxelMaterial(options: VoxelMaterialOptions = {}): THREE.MeshStandardMaterial {
   const {
     gridEnabled = true,
     gridDarkness = 0.4,
     studsEnabled = false,
+    aoIntensity = 0.65,
+    emissiveMultiplier = 1.0,
   } = options;
 
   const material = new THREE.MeshStandardMaterial({
@@ -36,15 +40,19 @@ export function createVoxelMaterial(options: VoxelMaterialOptions = {}): THREE.M
     uGridEnabled: { value: gridEnabled ? 1.0 : 0.0 },
     uGridDarkness: { value: gridDarkness },
     uStudsEnabled: { value: studsEnabled ? 1.0 : 0.0 },
+    uAoIntensity: { value: aoIntensity },
+    uEmissiveMultiplier: { value: emissiveMultiplier },
   };
 
   material.userData = { voxelUniforms: uniforms };
-  material.customProgramCacheKey = () => 'voxelbench-opaque-pbr-v2';
+  material.customProgramCacheKey = () => 'voxelbench-opaque-pbr-v4';
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uGridEnabled = uniforms.uGridEnabled;
     shader.uniforms.uGridDarkness = uniforms.uGridDarkness;
     shader.uniforms.uStudsEnabled = uniforms.uStudsEnabled;
+    shader.uniforms.uAoIntensity = uniforms.uAoIntensity;
+    shader.uniforms.uEmissiveMultiplier = uniforms.uEmissiveMultiplier;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <uv_pars_vertex>',
@@ -71,12 +79,23 @@ export function createVoxelMaterial(options: VoxelMaterialOptions = {}): THREE.M
       varying vec4 vPbr;
       uniform float uGridEnabled;
       uniform float uGridDarkness;
-      uniform float uStudsEnabled;`
+      uniform float uStudsEnabled;
+      uniform float uAoIntensity;
+      uniform float uEmissiveMultiplier;`
     );
 
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <color_fragment>',
       `#include <color_fragment>
+
+      // Real-time MagicaVoxel-style Per-Vertex Voxel Ambient Occlusion
+      {
+        float rawAo = clamp(vPbr.w, 0.0, 1.0);
+        float shapedAo = mix(0.22, 1.0, pow(rawAo, 0.72));
+        float emissiveProtect = 1.0 - clamp(vPbr.z * 0.85, 0.0, 1.0);
+        float aoFactor = mix(1.0, shapedAo, clamp(uAoIntensity, 0.0, 1.0) * emissiveProtect);
+        diffuseColor.rgb *= aoFactor;
+      }
 
       if (uGridEnabled > 0.5) {
         vec2 localUv = fract(vVoxelUv);
@@ -125,7 +144,7 @@ export function createVoxelMaterial(options: VoxelMaterialOptions = {}): THREE.M
       '#include <emissivemap_fragment>',
       `#include <emissivemap_fragment>
       if (vPbr.z > 0.01) {
-        totalEmissiveRadiance += diffuseColor.rgb * (vPbr.z * 1.15);
+        totalEmissiveRadiance += diffuseColor.rgb * (vPbr.z * 1.15 * max(0.0, uEmissiveMultiplier));
       }`
     );
   };
