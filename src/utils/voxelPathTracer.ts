@@ -145,6 +145,8 @@ uniform sampler2D uGltfTriPosTex;
 uniform sampler2D uGltfTriAttrTex;
 uniform sampler2D uGltfMatTex;
 uniform sampler2D uGltfAlbedoAtlas;
+uniform sampler2D uGltfEmissiveAtlas;
+uniform sampler2D uGltfPbrAtlas;
 
 // Fast, artifact-free PCG hash RNG
 uint pcgHash(inout uint state) {
@@ -272,13 +274,20 @@ vec2 evalGltfTriUv(int triIdx, float u, float v) {
   return vec2(a0.w, a1.w) * w + vec2(a2.w, a3.x) * u + vec2(a3.y, a3.z) * v;
 }
 
+vec2 wrapGltfUv(vec2 uv) {
+  float ux = (uv.x > 1.0001 || uv.x < -0.0001) ? fract(uv.x) : clamp(uv.x, 0.0, 1.0);
+  float uy = (uv.y > 1.0001 || uv.y < -0.0001) ? fract(uv.y) : clamp(uv.y, 0.0, 1.0);
+  return vec2(ux, uy);
+}
+
 vec4 sampleGltfAlbedo(int matIdx, vec2 uv, vec4 m0, vec4 m3) {
-  vec4 col = m0;
+  float baseAlpha = m0.w < 0.0 ? 1.0 : m0.w;
+  vec4 col = vec4(m0.rgb, baseAlpha);
   if (m3.z > m3.x && m3.w > m3.y) {
-    vec2 wrapped = fract(uv);
+    vec2 wrapped = wrapGltfUv(uv);
     vec2 atlasUv = mix(m3.xy, m3.zw, wrapped);
     vec4 texC = textureLod(uGltfAlbedoAtlas, atlasUv, 0.0);
-    col.rgb *= texC.rgb;
+    col.rgb *= srgbToLinear(texC.rgb);
     col.a *= texC.a;
   }
   return col;
@@ -346,15 +355,18 @@ void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
         if (skipDielectric) {
           vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
           vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
-          if (m1.w > 0.25 || m0.w < 0.85) continue;
+          if (m1.w > 0.25 || (m0.w >= 0.0 && m0.w < 0.85)) continue;
         }
         vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, mIdx), 0);
-        if (m2.w > 0.01) {
-          vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
+        vec4 m0Test = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
+        vec4 m1Test = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
+        bool isBlendCard = m0Test.w >= 0.0 && m1Test.w < 0.1;
+        if (m2.w > 0.01 || isBlendCard) {
           vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, mIdx), 0);
           vec2 uv = evalGltfTriUv(tIdx, u, v);
-          vec4 alb = sampleGltfAlbedo(mIdx, uv, m0, m3);
-          if (alb.a < m2.w) continue;
+          vec4 alb = sampleGltfAlbedo(mIdx, uv, m0Test, m3);
+          float cutoff = m2.w > 0.01 ? m2.w : 0.06;
+          if (alb.a < cutoff) continue;
         }
 
         bestLocalT = tHit;
@@ -449,18 +461,20 @@ vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 
         vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
         vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, mIdx), 0);
 
-        if (m2.w > 0.01) {
+        bool isBlendCardS = m0.w >= 0.0 && m1.w < 0.1;
+        if (m2.w > 0.01 || isBlendCardS) {
           vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, mIdx), 0);
           vec2 uv = evalGltfTriUv(tIdx, u, v);
           vec4 alb = sampleGltfAlbedo(mIdx, uv, m0, m3);
-          if (alb.a < m2.w) continue;
+          float cutoff = m2.w > 0.01 ? m2.w : 0.06;
+          if (alb.a < cutoff) continue;
         }
 
         if (ignoreEmissive && (m2.r + m2.g + m2.b) > 0.25) {
           continue;
         }
 
-        if (m1.w > 0.25 || m0.w < 0.85) {
+        if (m1.w > 0.25 || (m0.w >= 0.0 && m0.w < 0.85)) {
           float glassAtten = mix(0.92, 0.72, clamp(m0.w, 0.1, 1.0));
           trans *= mix(vec3(1.0), m0.rgb, 0.28) * glassAtten;
           if (max(trans.r, max(trans.g, trans.b)) < 0.04) return vec3(0.0);
@@ -1513,7 +1527,7 @@ void main() {
 
       albedo = uFloorColor;
       roughness = (uFloorMode == 1) ? clamp(uFloorRoughness, 0.05, 0.75) : 0.88;
-      metalness = (uFloorMode == 1) ? 0.38 : 0.02;
+      metalness = (uFloorMode == 1) ? 0.35 : 0.0;
       emissive = 0.0;
       opacity = 1.0;
       matType = 0;
@@ -1527,21 +1541,48 @@ void main() {
       vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, hit.gltfMatIdx), 0);
       vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, hit.gltfMatIdx), 0);
       vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, hit.gltfMatIdx), 0);
+      vec4 m4 = texelFetch(uGltfMatTex, ivec2(4, hit.gltfMatIdx), 0);
+      vec4 m5 = texelFetch(uGltfMatTex, ivec2(5, hit.gltfMatIdx), 0);
       vec2 uv = evalGltfTriUv(hit.gltfTriIdx, hit.gltfBaryU, hit.gltfBaryV);
+      vec2 wUv = wrapGltfUv(uv);
       vec4 sampledAlb = sampleGltfAlbedo(hit.gltfMatIdx, uv, m0, m3);
 
-      albedo = clamp(sampledAlb.rgb, vec3(0.005), vec3(1.0));
+      albedo = clamp(sampledAlb.rgb, vec3(0.004), vec3(1.0));
       roughness = clamp(m1.x, 0.04, 0.99);
       metalness = clamp(m1.y, 0.0, 1.0);
       dielectricIor = clamp(m1.z, 1.05, 2.4);
       float transFactor = clamp(m1.w, 0.0, 1.0);
-      opacity = clamp(sampledAlb.a, 0.05, 1.0);
       gltfEmissiveCol = max(m2.rgb, vec3(0.0));
+
+      // Per-texel PBR atlas (G = roughness, B = metalness, A = AO)
+      if (m4.z > m4.x && m4.w > m4.y) {
+        vec2 pbrUv = mix(m4.xy, m4.zw, wUv);
+        vec4 pbrC = textureLod(uGltfPbrAtlas, pbrUv, 0.0);
+        roughness = clamp(pbrC.g, 0.04, 0.99);
+        metalness = clamp(pbrC.b, 0.0, 1.0);
+        albedo *= mix(1.0, pbrC.a, 0.72);
+      }
+
+      // Exact per-texel RGB emissive map (dedicated lossless native-res atlas preserves every 1-texel LED!)
+      if (m5.z > m5.x && m5.w > m5.y) {
+        vec2 emUv = mix(m5.xy, m5.zw, wUv);
+        vec3 emTex = srgbToLinear(textureLod(uGltfEmissiveAtlas, emUv, 0.0).rgb);
+        gltfEmissiveCol *= emTex;
+      }
+
+      bool gltfOpaque = m0.w < 0.0;
+      opacity = gltfOpaque ? 1.0 : clamp(sampledAlb.a, 0.05, 1.0);
       emissive = 0.0;
-      matType = (transFactor > 0.25 || opacity < 0.85) ? 1 : 0;
+      matType = (!gltfOpaque && (transFactor > 0.25 || opacity < 0.85)) ? 1 : 0;
 
       if (bounce == 0) {
-        primaryMatId = 300.0 + float(hit.gltfMatIdx);
+        // Pack quantized perceptual surface+emissive color bin (300..811, exact integer in Float16 & Float32)
+        // so the À-Trous denoiser & firefly filter NEVER smear crisp texture lines, letters, or pixel art!
+        vec3 surfVis = sqrt(clamp(albedo + gltfEmissiveCol * 0.65, vec3(0.0), vec3(1.0)));
+        float qR = floor(surfVis.r * 7.0 + 0.5);
+        float qG = floor(surfVis.g * 7.0 + 0.5);
+        float qB = floor(surfVis.b * 7.0 + 0.5);
+        primaryMatId = 300.0 + qR * 64.0 + qG * 8.0 + qB;
       }
     } else {
       fetchMaterial(hit.colorIdx, albedo, roughness, metalness, emissive, opacity, matType);
@@ -1566,11 +1607,14 @@ void main() {
       primaryMatId = hit.isPedestalGlow ? 261.0 : 260.0;
     }
 
-    // Native glTF RGB Self-Emission (independent of baseColor albedo!)
+    // Native glTF RGB Self-Emission (faithful PBR color saturation on primary hits + vivid colored GI bounce!)
     if (hit.isGltf && (gltfEmissiveCol.r + gltfEmissiveCol.g + gltfEmissiveCol.b) > 0.005) {
-      vec3 emContrib = throughput * gltfEmissiveCol * 1.85 * max(0.0, uEmissiveMultiplier);
+      float emScale = (bounce == 0)
+        ? clamp(uEmissiveMultiplier, 0.0, 2.0) * 0.95
+        : clamp(uEmissiveMultiplier, 0.0, 4.0) * 1.65;
+      vec3 emContrib = throughput * gltfEmissiveCol * emScale;
       if (bounce > 0) {
-        emContrib = min(emContrib, vec3(4.8));
+        emContrib = min(emContrib, vec3(4.5));
       }
       radiance += emContrib;
     }
@@ -1712,10 +1756,13 @@ void main() {
       }
     }
 
-    // Indirect Bounce Direction Selection (Specular Reflection vs Cosine-Weighted Diffuse GI)
+    // Indirect Bounce Direction Selection (Energy-Conserving Cook-Torrance Fresnel Specular vs Diffuse GI)
     float cosV = clamp(dot(-rd, N), 0.0, 1.0);
-    float dielectricFresnel = schlickFresnel(cosV, 0.04) * (1.0 - roughness * 0.7);
-    float specProb = clamp(mix(dielectricFresnel, 0.92, metalness), 0.02, 0.96);
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    vec3 F = F0 + (vec3(1.0) - F0) * pow(clamp(1.0 - cosV, 0.0, 1.0), 5.0);
+    // Rough surfaces attenuate grazing Fresnel so dark matte floors & models stay rich without milky haze
+    F = mix(F, F0, roughness * roughness * 0.58);
+    float specProb = clamp(mix(max(F.r, max(F.g, F.b)), 0.88, metalness), 0.04, 0.96);
 
     if (rand(rng) < specProb) {
       vec3 reflDir = reflect(rd, N);
@@ -1723,11 +1770,12 @@ void main() {
       if (dot(glossDir, N) <= 0.001) {
         glossDir = sampleCosineHemisphere(N, rng);
       }
-      vec3 specTint = mix(vec3(1.0), albedo, metalness);
-      throughput *= specTint;
+      throughput *= min(F / specProb, vec3(1.15));
       rd = glossDir;
     } else {
-      throughput *= albedo;
+      vec3 kD = (vec3(1.0) - F) * (1.0 - metalness);
+      if (max(kD.r, max(kD.g, kD.b)) < 0.002) break;
+      throughput *= albedo * min(kD / max(0.04, 1.0 - specProb), vec3(1.25));
       rd = sampleCosineHemisphere(N, rng);
     }
 
@@ -1909,9 +1957,12 @@ void main() {
   // Exact G-Buffer Material-ID + Normal + Depth Edge-Stopping À-Trous Wavelet Denoiser:
   // Because different colors, grid seams, 90-degree faces, and depth edges are 100% hard-gated out,
   // we can smoothly denoise lighting noise INSIDE every flat voxel face & studio floor with ZERO edge blur!
+  bool isGltfSurf = !isFloor && cMatId >= 299.5;
   float sigma = isFloor
     ? mix(0.65, 0.26, sampleT) * (uStepSize > 1.5 ? 0.92 : 1.0)
-    : mix(0.52, 0.20, sampleT) * (uStepSize > 1.5 ? 0.90 : 1.0);
+    : isGltfSurf
+      ? mix(0.32, 0.12, sampleT) * (uStepSize > 1.5 ? 0.85 : 1.0)
+      : mix(0.52, 0.20, sampleT) * (uStepSize > 1.5 ? 0.90 : 1.0);
   float invTwoSigmaSq = 1.0 / max(0.001, 2.0 * sigma * sigma);
 
   vec3 pCenter = toPerceptual(center.rgb);
@@ -2053,7 +2104,12 @@ void main() {
     vec3 cN = isFloor ? vec3(0.0, 1.0, 0.0) : octDecodeDisplay(cGuide.rg);
     float cMatId = cGuide.b;
     float sampleT = clamp(log2(max(1.0, float(uSampleCount))) / 7.5, 0.0, 1.0);
-    float sigma = isFloor ? mix(0.54, 0.22, sampleT) : mix(0.42, 0.15, sampleT);
+    bool isGltfSurf = !isFloor && cMatId >= 299.5;
+    float sigma = isFloor
+      ? mix(0.54, 0.22, sampleT)
+      : isGltfSurf
+        ? mix(0.24, 0.09, sampleT)
+        : mix(0.42, 0.15, sampleT);
     float invTwoSigmaSq = 1.0 / max(0.001, 2.0 * sigma * sigma);
     vec3 pCenter = toPerceptual(center.rgb);
     vec4 sum = center * 0.25;
@@ -2086,7 +2142,11 @@ void main() {
       }
     }
     vec4 filtered = sum / max(wSum, 0.0001);
-    float blend = isFloor ? mix(0.95, 0.85, sampleT) : mix(0.88, 0.72, sampleT);
+    float blend = isFloor
+      ? mix(0.95, 0.85, sampleT)
+      : isGltfSurf
+        ? mix(0.68, 0.32, sampleT)
+        : mix(0.88, 0.72, sampleT);
     accum = mix(center, filtered, blend);
   }
 
@@ -2372,6 +2432,8 @@ export class VoxelPathTracer {
         uGltfTriAttrTex: { value: this.dummyFloatTex },
         uGltfMatTex: { value: this.dummyFloatTex },
         uGltfAlbedoAtlas: { value: this.dummyWhiteTex },
+        uGltfEmissiveAtlas: { value: this.dummyWhiteTex },
+        uGltfPbrAtlas: { value: this.dummyWhiteTex },
       },
     });
 
@@ -2950,6 +3012,8 @@ export class VoxelPathTracer {
       u.uGltfTriAttrTex.value = bvh.triAttrTex;
       u.uGltfMatTex.value = bvh.matDataTex;
       u.uGltfAlbedoAtlas.value = bvh.albedoAtlasTex;
+      u.uGltfEmissiveAtlas.value = bvh.emissiveAtlasTex;
+      u.uGltfPbrAtlas.value = bvh.pbrAtlasTex;
     } else {
       u.uHasGltf.value = 0.0;
       u.uGltfAabbMin.value.set(-1, -1, -1);
@@ -2959,6 +3023,8 @@ export class VoxelPathTracer {
       u.uGltfTriAttrTex.value = this.dummyFloatTex;
       u.uGltfMatTex.value = this.dummyFloatTex;
       u.uGltfAlbedoAtlas.value = this.dummyWhiteTex;
+      u.uGltfEmissiveAtlas.value = this.dummyWhiteTex;
+      u.uGltfPbrAtlas.value = this.dummyWhiteTex;
     }
     this.resetAccumulation();
   }
@@ -2975,7 +3041,7 @@ export class VoxelPathTracer {
     this.gltfWorldMat.copy(mountObj.matrixWorld);
     this.tmpInvMat.copy(mountObj.matrixWorld).invert();
     u.uGltfInvMat.value.copy(this.tmpInvMat);
-    this.tmpNormalMat.setFromMatrix4(mountObj.matrixWorld);
+    this.tmpNormalMat.getNormalMatrix(mountObj.matrixWorld);
     u.uGltfNormalMat.value.copy(this.tmpNormalMat);
   }
 

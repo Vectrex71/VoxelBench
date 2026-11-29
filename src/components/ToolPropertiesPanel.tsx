@@ -549,8 +549,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   const prevCollapsedRef = useRef(isCollapsed);
   const [animMode, setAnimMode] = useState<'none' | 'in' | 'out'>('none');
 
-  const [activeTab, setActiveTab] = useState<'parts' | 'tools' | 'matter' | 'render' | 'settings'>('tools');
-  const lastNonSettingsTabRef = useRef<'parts' | 'tools' | 'matter' | 'render'>('tools');
+  const [activeTab, setActiveTab] = useState<'parts' | 'tools' | 'matter' | 'light' | 'camera' | 'export' | 'settings'>('tools');
+  const lastNonSettingsTabRef = useRef<'parts' | 'tools' | 'matter' | 'light' | 'camera' | 'export'>('tools');
   const [pinnedColorSlots, setPinnedColorSlots] = useState<number[]>([]);
   const colorCycleIndexRef = useRef(0);
   const activeColorPickerRef = useRef<HTMLInputElement>(null);
@@ -605,8 +605,13 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
   useEffect(() => {
     if (persona === 'render' || persona === 'animate') {
+      lastNonSettingsTabRef.current = 'tools';
+      setActiveTab('tools');
+    } else if (activeTab === 'export') {
+      lastNonSettingsTabRef.current = 'tools';
       setActiveTab('tools');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [persona]);
 
   // Fast O(N) Uint32Array scan keyed ONLY on voxel data mutations (0ms cost during animation or shader edits)
@@ -982,67 +987,135 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
             : undefined
         }
       >
-        {/* Inspector Tab Bar: Parts | Tools | Matter | Light */}
+        {/* Inspector Tab Bar: Render Mode (Stage | Light | Camera | Export) vs Edit/Paint/Animate (Tools | Parts | Matter | Light) */}
         <div className="h-9 px-2 border-b border-[#2a2e36] flex items-center justify-between bg-[#14161a] shrink-0">
-          <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
-            <button
-              onClick={() => {
-                lastNonSettingsTabRef.current = 'parts';
-                setActiveTab('parts');
-              }}
-              className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] transition-colors ${
-                activeTab === 'parts'
-                  ? 'bg-[#253244] text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Parts Library (3D Thumbnail Previews)"
-            >
-              <LayoutGrid className="w-3 h-3" />
-              <span>Parts</span>
-            </button>
-            <button
-              onClick={() => {
-                lastNonSettingsTabRef.current = 'tools';
-                setActiveTab('tools');
-              }}
-              className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] transition-colors ${
-                activeTab === 'tools'
-                  ? 'bg-[#253244] text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {persona === 'render' ? <Camera className="w-3 h-3" /> : <Wrench className="w-3 h-3" />}
-              <span>{persona === 'render' ? 'Studio' : 'Tools'}</span>
-            </button>
-            <button
-              onClick={() => {
-                lastNonSettingsTabRef.current = 'matter';
-                setActiveTab('matter');
-              }}
-              className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] transition-colors ${
-                activeTab === 'matter'
-                  ? 'bg-[#253244] text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Droplets className="w-3 h-3" />
-              <span>Matter</span>
-            </button>
-            <button
-              onClick={() => {
-                lastNonSettingsTabRef.current = 'render';
-                setActiveTab('render');
-              }}
-              className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                activeTab === 'render'
-                  ? 'bg-[#253244] text-white'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <SunMedium className="w-3 h-3" />
-              <span>Light</span>
-            </button>
-          </div>
+          {persona === 'render' ? (
+            <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'tools';
+                  setActiveTab('tools');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'tools'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Render Engine, Native glTF Stage, Floor, Pedestal & Backdrop"
+              >
+                <Layers className="w-3 h-3 shrink-0" />
+                <span>Stage</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'light';
+                  setActiveTab('light');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'light'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Studio Lighting Rigs, Sun, Atmosphere & FX"
+              >
+                <SunMedium className="w-3 h-3 shrink-0" />
+                <span>Light</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'camera';
+                  setActiveTab('camera');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'camera'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Frame, Resolution, FOV, Exposure, Bloom, Focus & Tilt-Shift, Depth of Field"
+              >
+                <Camera className="w-3 h-3 shrink-0" />
+                <span>Camera</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'export';
+                  setActiveTab('export');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === 'export'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="PNG Still, 360° VR Panorama, Video Turntable & Camera Path Movie"
+              >
+                <Video className="w-3 h-3 shrink-0" />
+                <span>Export</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'tools';
+                  setActiveTab('tools');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'tools'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Active Workspace Tool Settings"
+              >
+                <Wrench className="w-3 h-3 shrink-0" />
+                <span>Tools</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'parts';
+                  setActiveTab('parts');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'parts'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Parts Library (3D Thumbnail Previews)"
+              >
+                <LayoutGrid className="w-3 h-3 shrink-0" />
+                <span>Parts</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'matter';
+                  setActiveTab('matter');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'matter'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Scene Color Palette & Physical PBR Materials"
+              >
+                <Droplets className="w-3 h-3 shrink-0" />
+                <span>Matter</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'light';
+                  setActiveTab('light');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === 'light'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Studio Lighting Rigs, Sun, Atmosphere & FX"
+              >
+                <SunMedium className="w-3 h-3 shrink-0" />
+                <span>Light</span>
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center">
             <button
@@ -3475,8 +3548,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
             })()}
 
             {persona === 'render' && (() => {
-              const aspectRatio = renderSettings.aspectRatio || '16:9';
-              const resolutionPreset = renderSettings.resolutionPreset || '1080p';
               const backdropMode = renderSettings.backdropMode || 'solid';
               const floorMode = renderSettings.studioFloorMode || 'matte';
               const renderEngine: RenderEngineMode = renderSettings.renderEngine || 'pathtracer';
@@ -3487,48 +3558,128 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
               return (
                 <div className="space-y-3.5">
-                  {/* PRES-1: 1-Click Studio Lighting & HDRI Rigs */}
+                  {/* Render Engine: MagicaVoxel GI Path Tracer vs Realtime PBR */}
                   <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                      Studio Lighting Rigs
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {STUDIO_LIGHTING_PRESETS.map((rig) => {
-                        const isActive =
-                          renderSettings.studioHdriPreset === rig.hdri &&
-                          (rig.id !== 'shadow-cyclorama'
-                            ? floorMode !== 'shadow'
-                            : floorMode === 'shadow');
-                        return (
-                          <button
-                            key={rig.id}
-                            type="button"
-                            onClick={() => {
-                              onUpdateRenderSettings(rig.patch);
-                              sounds.playClick();
-                            }}
-                            className={`p-1.5 text-left border transition-colors ${
-                              isActive
-                                ? 'bg-[#253244] border-[#4da3ff]'
-                                : 'bg-[#121418] border-[#2a2e36] hover:border-[#3c424e]'
-                            }`}
-                          >
-                            <div
-                              className="h-2.5 w-full mb-1 border border-black/40"
-                              style={{
-                                background: `linear-gradient(110deg, ${rig.swatch[0]} 0%, ${rig.swatch[1]} 100%)`,
-                              }}
-                            />
-                            <div className="text-[10px] font-semibold text-zinc-100 truncate leading-tight">
-                              {rig.name}
-                            </div>
-                          </button>
-                        );
-                      })}
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
+                        <Sparkles className="w-3 h-3 text-[#4da3ff]" />
+                        <span>Render Engine</span>
+                      </span>
+                      {renderEngine === 'pathtracer' && (
+                        <span className="font-mono text-[10px] text-[#4da3ff]">
+                          {ptSamples}/{ptTarget} spp
+                        </span>
+                      )}
                     </div>
+
+                    <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                      {(
+                        [
+                          { id: 'pathtracer', label: 'GI Path Tracer' },
+                          { id: 'pbr', label: 'Realtime PBR' },
+                        ] as { id: RenderEngineMode; label: string }[]
+                      ).map(eng => (
+                        <button
+                          key={eng.id}
+                          onClick={() => {
+                            onUpdateRenderSettings({ renderEngine: eng.id });
+                            sounds.playClick();
+                          }}
+                          className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition-colors ${
+                            renderEngine === eng.id
+                              ? 'bg-[#253244] text-white font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {eng.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {renderEngine === 'pathtracer' && (
+                      <div className="space-y-2 pt-0.5">
+                        {/* Progressive Convergence Progress Bar */}
+                        <div className="flex items-center space-x-1.5">
+                          <div className="flex-1 h-1.5 bg-[#0e1014] border border-[#2a2e36] overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-150 ${
+                                ptStatus?.converged ? 'bg-emerald-400' : 'bg-[#4da3ff]'
+                              }`}
+                              style={{ width: `${ptPct}%` }}
+                            />
+                          </div>
+                          {onResetPathTracer && (
+                            <button
+                              onClick={() => {
+                                onResetPathTracer();
+                                sounds.playClick();
+                              }}
+                              className="px-1.5 py-0.5 bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-[9px] font-mono text-zinc-400 hover:text-zinc-100 transition"
+                              title="Restart Progressive GI Accumulation"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Adaptive Quality Profile + GI Bounces */}
+                        <div className="grid grid-cols-5 gap-1.5">
+                          <div className="col-span-3 space-y-1">
+                            <span className="text-[10px] text-zinc-400 block">Quality Profile</span>
+                            <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                              {(
+                                [
+                                  { id: 'fast', label: 'Fast', title: 'Chromebook / Tablet friendly (64 spp, 2 bounces)' },
+                                  { id: 'balanced', label: 'Std', title: 'Studio balanced (128 spp, 3 bounces)' },
+                                  { id: 'ultra', label: 'Ultra', title: 'Portfolio render (256 spp, 4 bounces)' },
+                                ] as { id: PathTracerQuality; label: string; title: string }[]
+                              ).map(q => (
+                                <button
+                                  key={q.id}
+                                  onClick={() => {
+                                    const bounces = q.id === 'fast' ? 2 : q.id === 'ultra' ? 4 : 3;
+                                    onUpdateRenderSettings({ ptQuality: q.id, ptBounces: bounces });
+                                    sounds.playClick();
+                                  }}
+                                  title={q.title}
+                                  className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition-colors ${
+                                    ptQuality === q.id
+                                      ? 'bg-[#253244] text-white font-semibold'
+                                      : 'text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {q.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="col-span-2 space-y-1">
+                            <span className="text-[10px] text-zinc-400 block">GI Bounces</span>
+                            <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px] font-mono">
+                              {[2, 3, 4].map(b => (
+                                <button
+                                  key={b}
+                                  onClick={() => {
+                                    onUpdateRenderSettings({ ptBounces: b });
+                                    sounds.playClick();
+                                  }}
+                                  className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition ${
+                                    (renderSettings.ptBounces ?? 3) === b
+                                      ? 'bg-[#253244] text-white font-semibold'
+                                      : 'text-zinc-400 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {b}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  {/* PRES-2: Native glTF Showcase Stage (Unvoxelized Lighttracer Mode) */}
+                  {/* Native glTF Stage (Unvoxelized Lighttracer Mode) */}
                   {onLoadNativeGltfFiles && (
                     <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
                       <div className="flex items-center justify-between">
@@ -3736,249 +3887,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     </div>
                   )}
 
-                  {/* Render Engine: MagicaVoxel GI Path Tracer vs Realtime PBR */}
-                  <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                        <Sparkles className="w-3 h-3 text-[#4da3ff]" />
-                        <span>Render Engine</span>
-                      </span>
-                      {renderEngine === 'pathtracer' && (
-                        <span className="font-mono text-[10px] text-[#4da3ff]">
-                          {ptSamples}/{ptTarget} spp
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                      {(
-                        [
-                          { id: 'pathtracer', label: 'GI Path Tracer' },
-                          { id: 'pbr', label: 'Realtime PBR' },
-                        ] as { id: RenderEngineMode; label: string }[]
-                      ).map(eng => (
-                        <button
-                          key={eng.id}
-                          onClick={() => {
-                            onUpdateRenderSettings({ renderEngine: eng.id });
-                            sounds.playClick();
-                          }}
-                          className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition-colors ${
-                            renderEngine === eng.id
-                              ? 'bg-[#253244] text-white font-semibold'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {eng.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {renderEngine === 'pathtracer' && (
-                      <div className="space-y-2 pt-0.5">
-                        {/* Progressive Convergence Progress Bar */}
-                        <div className="flex items-center space-x-1.5">
-                          <div className="flex-1 h-1.5 bg-[#0e1014] border border-[#2a2e36] overflow-hidden">
-                            <div
-                              className={`h-full transition-all duration-150 ${
-                                ptStatus?.converged ? 'bg-emerald-400' : 'bg-[#4da3ff]'
-                              }`}
-                              style={{ width: `${ptPct}%` }}
-                            />
-                          </div>
-                          {onResetPathTracer && (
-                            <button
-                              onClick={() => {
-                                onResetPathTracer();
-                                sounds.playClick();
-                              }}
-                              className="px-1.5 py-0.5 bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-[9px] font-mono text-zinc-400 hover:text-zinc-100 transition"
-                              title="Restart Progressive GI Accumulation"
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Adaptive Quality Profile (Chromebook/Tablet friendly -> Desktop Ultra) */}
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 block">Quality Profile</span>
-                          <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                            {(
-                              [
-                                { id: 'fast', label: 'Fast', title: 'Chromebook / Tablet friendly (64 spp, 2 bounces)' },
-                                { id: 'balanced', label: 'Balanced', title: 'Studio default (128 spp, 3 bounces)' },
-                                { id: 'ultra', label: 'Ultra', title: 'High-detail portfolio render (256 spp, 4 bounces)' },
-                              ] as { id: PathTracerQuality; label: string; title: string }[]
-                            ).map(q => (
-                              <button
-                                key={q.id}
-                                onClick={() => {
-                                  const bounces = q.id === 'fast' ? 2 : q.id === 'ultra' ? 4 : 3;
-                                  onUpdateRenderSettings({ ptQuality: q.id, ptBounces: bounces });
-                                  sounds.playClick();
-                                }}
-                                title={q.title}
-                                className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition-colors ${
-                                  ptQuality === q.id
-                                    ? 'bg-[#253244] text-white font-semibold'
-                                    : 'text-zinc-400 hover:text-zinc-200'
-                                }`}
-                              >
-                                {q.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {/* Soft Area Sun Shadow Penumbra */}
-                        <div>
-                          <div className="flex justify-between text-[10px] mb-0.5">
-                            <span className="text-zinc-400">Sun Softness</span>
-                            <span className="font-mono text-zinc-200">
-                              {(renderSettings.ptSunSoftness ?? 5.5).toFixed(1)}°
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min="0"
-                            max="18"
-                            step="0.5"
-                            value={renderSettings.ptSunSoftness ?? 5.5}
-                            onChange={(e) =>
-                              onUpdateRenderSettings({ ptSunSoftness: parseFloat(e.target.value) })
-                            }
-                            className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                          />
-                        </div>
-
-                        {/* GI Bounces + Exposure */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <span className="text-[10px] text-zinc-400 block mb-0.5">GI Bounces</span>
-                            <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px] font-mono">
-                              {[2, 3, 4].map(b => (
-                                <button
-                                  key={b}
-                                  onClick={() => {
-                                    onUpdateRenderSettings({ ptBounces: b });
-                                    sounds.playClick();
-                                  }}
-                                  className={`py-0.5 border-r last:border-r-0 border-[#2a2e36] transition ${
-                                    (renderSettings.ptBounces ?? 3) === b
-                                      ? 'bg-[#253244] text-white font-semibold'
-                                      : 'text-zinc-400 hover:text-zinc-200'
-                                  }`}
-                                >
-                                  {b}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="flex justify-between text-[10px] mb-0.5">
-                              <span className="text-zinc-400">Exposure</span>
-                              <span className="font-mono text-zinc-200">
-                                {(renderSettings.ptExposure ?? 1.08).toFixed(2)}
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min="0.6"
-                              max="1.8"
-                              step="0.04"
-                              value={renderSettings.ptExposure ?? 1.08}
-                              onChange={(e) =>
-                                onUpdateRenderSettings({ ptExposure: parseFloat(e.target.value) })
-                              }
-                              className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer mt-1"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Output Format & Export Resolution */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                        Frame &amp; Resolution
-                      </span>
-                      <span className="font-mono text-[10px] text-[#4da3ff]">
-                        {exportDims.width} × {exportDims.height}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-4 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                      {(['free', '16:9', '9:16', '1:1'] as RenderAspectRatio[]).map(ratio => (
-                        <button
-                          key={ratio}
-                          onClick={() => {
-                            onUpdateRenderSettings({ aspectRatio: ratio });
-                            sounds.playClick();
-                          }}
-                          className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono transition-colors ${
-                            aspectRatio === ratio
-                              ? 'bg-[#253244] text-white font-semibold'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {ratio === 'free' ? 'Free' : ratio}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="grid grid-cols-5 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                      {(['720p', '1080p', '1440p', '4k', '8k'] as RenderResolutionPreset[]).map(res => (
-                        <button
-                          key={res}
-                          onClick={() => {
-                            onUpdateRenderSettings({ resolutionPreset: res });
-                            sounds.playClick();
-                          }}
-                          className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono uppercase transition-colors ${
-                            resolutionPreset === res
-                              ? 'bg-[#253244] text-white font-semibold'
-                              : 'text-zinc-400 hover:text-zinc-200'
-                          }`}
-                          title={
-                            res === '4k' || res === '8k'
-                              ? `${res.toUpperCase()} Seamless Tiled High-Res Render (timeout-safe)`
-                              : res.toUpperCase()
-                          }
-                        >
-                          {res}
-                        </button>
-                      ))}
-                    </div>
-                    {(exportDims.width > 1920 || exportDims.height > 1920) && (
-                      <div className="text-[9px] text-zinc-400 flex items-center justify-between">
-                        <span>Auto-Tiled High-Res Export</span>
-                        <span className="font-mono text-[#4da3ff]">GPU-Safe Stitch</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Camera Lens */}
-                  <div className="pt-2 border-t border-[#2a2e36] space-y-1">
-                    <div className="flex justify-between text-[10px]">
-                      <span className="text-zinc-400">Camera FOV</span>
-                      <span className="font-mono text-zinc-200">{renderSettings.fov}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="20"
-                      max="85"
-                      step="1"
-                      value={renderSettings.fov}
-                      onChange={(e) => onUpdateRenderSettings({ fov: parseInt(e.target.value, 10) })}
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-
                   {/* Virtual Studio Floor */}
-                  <div className="pt-2 border-t border-[#2a2e36] space-y-2">
+                  <div className="space-y-2">
                     <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
                       Studio Floor
                     </span>
@@ -4454,463 +4364,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </div>
                     )}
                   </div>
-
-                  {/* Export Action */}
-                  <div className="pt-2 border-t border-[#2a2e36] space-y-2">
-                    <label className="flex items-center space-x-2 cursor-pointer text-[11px] text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={transparentSnapshot}
-                        onChange={(e) => setTransparentSnapshot(e.target.checked)}
-                        className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                      />
-                      <span>Transparent Alpha PNG</span>
-                    </label>
-
-                    <button
-                      disabled={Boolean(snapshotProgress?.active)}
-                      onClick={() => onCaptureSnapshot(transparentSnapshot)}
-                      className={`w-full py-1.5 px-2 font-medium text-[11px] flex items-center justify-center space-x-1.5 transition border ${
-                        snapshotProgress?.done
-                          ? 'bg-emerald-950/80 border-emerald-500/70 text-emerald-200'
-                          : snapshotProgress?.active
-                            ? 'bg-[#1b2738] border-[#4da3ff]/70 text-zinc-100 cursor-wait'
-                            : 'bg-[#253244] hover:bg-[#2d3d52] text-white border-[#3b5272]'
-                      }`}
-                    >
-                      {snapshotProgress?.done ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <ImageIcon className="w-3.5 h-3.5 text-[#4da3ff]" />
-                      )}
-                      <span>
-                        {snapshotProgress?.active
-                          ? `Rendering PNG… ${snapshotProgress.percent}%`
-                          : snapshotProgress?.done
-                            ? 'PNG Shot Saved!'
-                            : `Render PNG (${exportDims.width}×${exportDims.height})`}
-                      </span>
-                    </button>
-
-                    {snapshotProgress?.active && (
-                      <div className="space-y-1 bg-[#121418] border border-[#2a2e36] px-2 py-1.5">
-                        <div className="w-full h-1.5 bg-[#1e222b] overflow-hidden">
-                          <div
-                            className="h-full bg-[#4da3ff] transition-[width] duration-75"
-                            style={{ width: `${Math.max(4, Math.min(100, snapshotProgress.percent))}%` }}
-                          />
-                        </div>
-                        <div className="flex items-center justify-between text-[9px] text-zinc-400 font-mono">
-                          <span>
-                            {snapshotProgress.totalTiles && snapshotProgress.totalTiles > 1
-                              ? `Tile ${snapshotProgress.currentTile ?? 1}/${snapshotProgress.totalTiles}${
-                                  snapshotProgress.engine === 'pathtracer'
-                                    ? ` · ${snapshotProgress.currentSample}/${snapshotProgress.totalSamples} spp`
-                                    : ''
-                                }`
-                              : snapshotProgress.engine === 'pathtracer'
-                                ? `GI ${snapshotProgress.currentSample}/${snapshotProgress.totalSamples} spp`
-                                : 'Capturing PBR…'}
-                          </span>
-                          <div className="flex items-center space-x-1.5">
-                            <span>{snapshotProgress.percent}%</span>
-                            {onCancelSnapshot && (
-                              <button
-                                type="button"
-                                onClick={onCancelSnapshot}
-                                className="px-1 py-0.5 text-[9px] bg-[#2a181c] hover:bg-[#3f2027] border border-rose-500/50 text-rose-200"
-                              >
-                                Stop
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* AV-4: 360° Equirectangular Panorama Export (VR & Skybox) */}
-                    {(() => {
-                      const panoDims = getPanoramaDimensions(panoResolution);
-                      return (
-                        <div className="pt-2 mt-1 border-t border-[#232730] space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                              <Globe className="w-3 h-3 text-[#4da3ff]" />
-                              <span>360° VR / Skybox</span>
-                            </span>
-                            <span className="font-mono text-[9px] text-zinc-400">
-                              {panoDims.width}×{panoDims.height}
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                            {(['2k', '4k', '8k'] as PanoramaResolutionPreset[]).map((pr) => (
-                              <button
-                                key={pr}
-                                type="button"
-                                onClick={() => {
-                                  setPanoResolution(pr);
-                                  sounds.playClick();
-                                }}
-                                className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono uppercase transition-colors ${
-                                  panoResolution === pr
-                                    ? 'bg-[#253244] text-white font-semibold'
-                                    : 'text-zinc-400 hover:text-zinc-200'
-                                }`}
-                              >
-                                {pr} 2:1
-                              </button>
-                            ))}
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={Boolean(snapshotProgress?.active)}
-                            onClick={() =>
-                              onCaptureSnapshot(false, {
-                                panorama360: true,
-                                panoramaResolution: panoResolution,
-                              })
-                            }
-                            className="w-full py-1.5 px-2 bg-[#161c26] hover:bg-[#223044] disabled:opacity-50 border border-[#2f3d52] hover:border-[#4da3ff] text-zinc-100 text-[11px] font-medium flex items-center justify-center space-x-1.5 transition-colors"
-                            title="Render seamless 2:1 equirectangular 360° PNG from current camera position (for VR viewers, YouTube 360°, Unity/Godot/Unreal skyboxes)"
-                          >
-                            <Globe className="w-3.5 h-3.5 text-[#4da3ff]" />
-                            <span>Render 360° Panorama ({panoResolution.toUpperCase()})</span>
-                          </button>
-                        </div>
-                      );
-                    })()}
-
-                    {/* CAM-1 & CAM-2: 3D Camera Flythrough Path & MP4/WebM/GIF Export */}
-                    {cameraPath &&
-                      onChangeCameraPath &&
-                      onScrubCameraTime &&
-                      onToggleCameraPlay &&
-                      onStopCameraPlay &&
-                      onToggleCameraPreview &&
-                      onSelectCameraWaypoint &&
-                      onCaptureCameraWaypointFromView &&
-                      onUpdateCameraWaypointFromView &&
-                      onJumpToCameraWaypoint &&
-                      onGenerateStarterCameraPath &&
-                      cameraExportConfig &&
-                      onChangeCameraExportConfig &&
-                      onStartCameraExport &&
-                      onCancelCameraExport && (
-                        <div className="pt-2.5 mt-1 border-t border-[#2a2e36]">
-                          <CameraPathPanel
-                            cameraPath={cameraPath}
-                            onChangeCameraPath={onChangeCameraPath}
-                            cameraTime={cameraTime}
-                            onScrubCameraTime={onScrubCameraTime}
-                            isCameraPlaying={isCameraPlaying}
-                            onToggleCameraPlay={onToggleCameraPlay}
-                            onStopCameraPlay={onStopCameraPlay}
-                            isCameraPreview={isCameraPreview}
-                            onToggleCameraPreview={onToggleCameraPreview}
-                            selectedWaypointId={selectedCameraWaypointId}
-                            selectedHandleType={selectedCameraHandle}
-                            onSelectWaypoint={onSelectCameraWaypoint}
-                            onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
-                            onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
-                            onJumpToWaypoint={onJumpToCameraWaypoint}
-                            onGenerateStarterPath={onGenerateStarterCameraPath}
-                            clips={clips}
-                            exportConfig={cameraExportConfig}
-                            onChangeExportConfig={onChangeCameraExportConfig}
-                            exportProgress={cameraExportProgress}
-                            onStartExport={onStartCameraExport}
-                            onCancelExport={onCancelCameraExport}
-                            director={director}
-                            onChangeDirector={onChangeDirector}
-                            onSelectDirectorCamera={onSelectDirectorCamera}
-                            onAddDirectorCamera={onAddDirectorCamera}
-                            onDeleteDirectorCamera={onDeleteDirectorCamera}
-                            onGenerateAutoFilm={onGenerateAutoFilm}
-                            renderSettings={renderSettings}
-                          />
-                        </div>
-                      )}
-
-                    {onExportTurntable && turntableConfig && onChangeTurntableConfig && (
-                      <div className="pt-2.5 mt-1 border-t border-[#2a2e36] space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                            <Video className="w-3 h-3 text-emerald-400" />
-                            <span>Video Export (.webm)</span>
-                          </span>
-                          <span className="font-mono text-[10px] text-[#4da3ff]">
-                            {turntableConfig.durationSec.toFixed(1)}s
-                          </span>
-                        </div>
-
-                        {/* Camera Motion: 360° Orbit vs Fixed Angle */}
-                        <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onChangeTurntableConfig({ spinEnabled: true });
-                              sounds.playClick();
-                            }}
-                            className={`py-1 border-r border-[#2a2e36] transition-colors ${
-                              turntableConfig.spinEnabled
-                                ? 'bg-[#253244] text-white font-semibold'
-                                : 'text-zinc-400 hover:text-zinc-200'
-                            }`}
-                            title="Orbit camera 360° smoothly around model"
-                          >
-                            360° Turntable
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onChangeTurntableConfig({ spinEnabled: false });
-                              sounds.playClick();
-                            }}
-                            className={`py-1 transition-colors ${
-                              !turntableConfig.spinEnabled
-                                ? 'bg-[#253244] text-white font-semibold'
-                                : 'text-zinc-400 hover:text-zinc-200'
-                            }`}
-                            title="Keep current camera angle fixed (ideal for animation showcase)"
-                          >
-                            Fixed Camera
-                          </button>
-                        </div>
-
-                        {/* Duration Slider + Quick Presets */}
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-zinc-400">
-                              {turntableConfig.spinEnabled ? 'Rotation Duration' : 'Clip Duration'}
-                            </span>
-                            <div className="flex items-center space-x-1">
-                              {[3, 5, 8, 12].map(sec => (
-                                <button
-                                  key={sec}
-                                  type="button"
-                                  onClick={() => onChangeTurntableConfig({ durationSec: sec })}
-                                  className={`px-1 py-0 font-mono text-[9px] border transition ${
-                                    Math.abs(turntableConfig.durationSec - sec) < 0.05
-                                      ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
-                                      : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
-                                  }`}
-                                >
-                                  {sec}s
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <input
-                            type="range"
-                            min={1}
-                            max={15}
-                            step={0.5}
-                            value={turntableConfig.durationSec}
-                            onChange={(e) =>
-                              onChangeTurntableConfig({ durationSec: parseFloat(e.target.value) })
-                            }
-                            className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                          />
-                        </div>
-
-                        {/* Animation Clip Selection */}
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-zinc-400 block">
-                            Play Animation During Export
-                          </span>
-                          <select
-                            value={turntableConfig.clipId ?? ''}
-                            onChange={(e) =>
-                              onChangeTurntableConfig({
-                                clipId: e.target.value ? e.target.value : null,
-                              })
-                            }
-                            className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
-                          >
-                            <option value="">None (Static Pose)</option>
-                            {clips.map(cl => (
-                              <option key={cl.id} value={cl.id}>
-                                {cl.name} ({cl.duration.toFixed(1)}s loop)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {/* Custom Logo / Watermark Upload */}
-                        <div className="space-y-1.5 bg-[#121418] border border-[#2a2e36] p-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] text-zinc-400">Custom Logo Overlay</span>
-                            {turntableConfig.logoDataUrl ? (
-                              <div className="flex items-center space-x-1">
-                                <button
-                                  type="button"
-                                  onClick={() => logoFileInputRef.current?.click()}
-                                  className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] text-[9px] text-zinc-300 hover:text-white transition"
-                                >
-                                  Change
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onChangeTurntableConfig({ logoDataUrl: null })}
-                                  className="p-0.5 text-zinc-500 hover:text-red-400 transition"
-                                  title="Remove Logo"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => logoFileInputRef.current?.click()}
-                                className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] text-zinc-200 transition"
-                              >
-                                <Upload className="w-2.5 h-2.5 text-[#4da3ff]" />
-                                <span>Upload PNG</span>
-                              </button>
-                            )}
-                            <input
-                              ref={logoFileInputRef}
-                              type="file"
-                              accept="image/png,image/svg+xml,image/webp,image/jpeg"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (!file) return;
-                                const reader = new FileReader();
-                                reader.onload = (ev) => {
-                                  const url = ev.target?.result as string;
-                                  if (url) onChangeTurntableConfig({ logoDataUrl: url });
-                                };
-                                reader.readAsDataURL(file);
-                                e.target.value = '';
-                              }}
-                              className="hidden"
-                            />
-                          </div>
-
-                          {turntableConfig.logoDataUrl && (
-                            <div className="space-y-1.5 pt-1 border-t border-[#232730]">
-                              <div className="flex items-center space-x-2">
-                                <div className="w-8 h-8 bg-[#0c0e12] border border-[#2a2e36] flex items-center justify-center p-0.5 shrink-0">
-                                  <img
-                                    src={turntableConfig.logoDataUrl}
-                                    alt="Logo"
-                                    className="max-w-full max-h-full object-contain"
-                                  />
-                                </div>
-                                <div className="flex-1 grid grid-cols-4 gap-0.5 text-[9px] font-mono">
-                                  {(
-                                    [
-                                      { id: 'top-left', label: 'TL' },
-                                      { id: 'top-right', label: 'TR' },
-                                      { id: 'bottom-left', label: 'BL' },
-                                      { id: 'bottom-right', label: 'BR' },
-                                    ] as { id: TurntableLogoPosition; label: string }[]
-                                  ).map(pos => (
-                                    <button
-                                      key={pos.id}
-                                      type="button"
-                                      onClick={() => onChangeTurntableConfig({ logoPosition: pos.id })}
-                                      className={`py-1 border transition ${
-                                        turntableConfig.logoPosition === pos.id
-                                          ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
-                                          : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
-                                      }`}
-                                      title={`Logo corner: ${pos.id}`}
-                                    >
-                                      {pos.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-2 gap-2">
-                                <div>
-                                  <div className="flex justify-between text-[9px] text-zinc-400 mb-0.5">
-                                    <span>Size</span>
-                                    <span className="font-mono text-zinc-200">
-                                      {Math.round(turntableConfig.logoScale * 100)}%
-                                    </span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min={0.06}
-                                    max={0.32}
-                                    step={0.01}
-                                    value={turntableConfig.logoScale}
-                                    onChange={(e) =>
-                                      onChangeTurntableConfig({ logoScale: parseFloat(e.target.value) })
-                                    }
-                                    className="w-full accent-[#4da3ff] bg-[#181a1f] h-1 cursor-pointer"
-                                  />
-                                </div>
-                                <div>
-                                  <div className="flex justify-between text-[9px] text-zinc-400 mb-0.5">
-                                    <span>Opacity</span>
-                                    <span className="font-mono text-zinc-200">
-                                      {Math.round(turntableConfig.logoOpacity * 100)}%
-                                    </span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min={0.15}
-                                    max={1.0}
-                                    step={0.05}
-                                    value={turntableConfig.logoOpacity}
-                                    onChange={(e) =>
-                                      onChangeTurntableConfig({ logoOpacity: parseFloat(e.target.value) })
-                                    }
-                                    className="w-full accent-[#4da3ff] bg-[#181a1f] h-1 cursor-pointer"
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="space-y-1">
-                          <button
-                            type="button"
-                            disabled={isRecordingTurntable}
-                            onClick={() => {
-                              onExportTurntable();
-                              sounds.playClick();
-                            }}
-                            className={`w-full py-1.5 px-2 border font-medium text-[11px] flex items-center justify-center space-x-1.5 transition ${
-                              isRecordingTurntable
-                                ? 'bg-amber-950/60 border-amber-500/50 text-amber-200 cursor-wait'
-                                : 'bg-[#1a2924] hover:bg-[#21362f] text-emerald-100 hover:text-white border-emerald-600/60 hover:border-emerald-400'
-                            }`}
-                            title="Render offline frame-by-frame WebM showcase video at full denoised quality"
-                          >
-                            <Video className={`w-3.5 h-3.5 ${isRecordingTurntable ? 'text-amber-400 animate-pulse' : 'text-emerald-400'}`} />
-                            <span>
-                              {isRecordingTurntable
-                                ? turntableProgress && turntableProgress.totalFrames > 1
-                                  ? `Rendering ${turntableProgress.currentFrame}/${turntableProgress.totalFrames} (${turntableProgress.percent}%)`
-                                  : `Rendering (${turntableConfig.durationSec.toFixed(1)}s)...`
-                                : turntableConfig.spinEnabled
-                                  ? turntableConfig.clipId
-                                    ? 'Export 360° + Anim (.webm)'
-                                    : 'Export 360° Turntable (.webm)'
-                                  : turntableConfig.clipId
-                                    ? 'Export Animation Video (.webm)'
-                                    : 'Export Fixed Angle (.webm)'}
-                            </span>
-                          </button>
-                          {isRecordingTurntable && turntableProgress && turntableProgress.totalFrames > 1 && (
-                            <div className="w-full h-1 bg-[#121418] border border-[#2a2e36] overflow-hidden">
-                              <div
-                                className="h-full bg-[#4da3ff] transition-all duration-150"
-                                style={{ width: `${Math.max(2, turntableProgress.percent)}%` }}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
                 </div>
               );
             })()}
@@ -5176,13 +4629,55 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
           </div>
         )}
 
-        {/* ================= TAB 3: RENDER (Lighting, Sun, Shadows, Bloom, Seams) ================= */}
-        {activeTab === 'render' && (
+        {/* ================= TAB 3: LIGHT (Studio Rigs, Sun, Atmosphere, Fog, Water & FX) ================= */}
+        {activeTab === 'light' && (
           <div className="space-y-3">
-            {/* Sun & Lighting */}
+            {/* 1-Click Studio Lighting & HDRI Rigs */}
+            <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                Studio Lighting Rigs
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {STUDIO_LIGHTING_PRESETS.map((rig) => {
+                  const floorMode = renderSettings.studioFloorMode || 'matte';
+                  const isActive =
+                    renderSettings.studioHdriPreset === rig.hdri &&
+                    (rig.id !== 'shadow-cyclorama'
+                      ? floorMode !== 'shadow'
+                      : floorMode === 'shadow');
+                  return (
+                    <button
+                      key={rig.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdateRenderSettings(rig.patch);
+                        sounds.playClick();
+                      }}
+                      className={`p-1.5 text-left border transition-colors ${
+                        isActive
+                          ? 'bg-[#253244] border-[#4da3ff]'
+                          : 'bg-[#121418] border-[#2a2e36] hover:border-[#3c424e]'
+                      }`}
+                    >
+                      <div
+                        className="h-2.5 w-full mb-1 border border-black/40"
+                        style={{
+                          background: `linear-gradient(110deg, ${rig.swatch[0]} 0%, ${rig.swatch[1]} 100%)`,
+                        }}
+                      />
+                      <div className="text-[10px] font-semibold text-zinc-100 truncate leading-tight">
+                        {rig.name}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sun & Environment */}
             <div className="space-y-2">
               <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                Studio Light &amp; Sun
+                Sun &amp; Environment
               </span>
 
               <div>
@@ -5197,6 +4692,26 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                   step="0.1"
                   value={renderSettings.keyLightIntensity}
                   onChange={(e) => onUpdateRenderSettings({ keyLightIntensity: parseFloat(e.target.value) })}
+                  className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[10px] mb-0.5">
+                  <span className="text-zinc-400">Sun Softness (GI)</span>
+                  <span className="font-mono text-zinc-200">
+                    {(renderSettings.ptSunSoftness ?? 5.5).toFixed(1)}°
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="18"
+                  step="0.5"
+                  value={renderSettings.ptSunSoftness ?? 5.5}
+                  onChange={(e) =>
+                    onUpdateRenderSettings({ ptSunSoftness: parseFloat(e.target.value) })
+                  }
                   className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
                 />
               </div>
@@ -5268,42 +4783,14 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
               </div>
             </div>
 
-            {/* Post & Glow */}
+            {/* Atmosphere, Fog & Scene FX */}
             <div className="space-y-2 pt-2 border-t border-[#2a2e36]">
               <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                Atmosphere &amp; Glow
+                Atmosphere &amp; Fog
               </span>
 
-              <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                <span className="text-zinc-300">Emissive Bloom</span>
-                <input
-                  type="checkbox"
-                  checked={renderSettings.bloomGlow}
-                  onChange={(e) => onUpdateRenderSettings({ bloomGlow: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-
-              {renderSettings.bloomGlow && (
-                <div>
-                  <div className="flex justify-between text-[10px] mb-0.5">
-                    <span className="text-zinc-400">Bloom Strength</span>
-                    <span className="font-mono text-zinc-200">{renderSettings.bloomIntensity.toFixed(2)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1.5"
-                    step="0.05"
-                    value={renderSettings.bloomIntensity}
-                    onChange={(e) => onUpdateRenderSettings({ bloomIntensity: parseFloat(e.target.value) })}
-                    className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                  />
-                </div>
-              )}
-
               {/* AV-2: Volumetric Fog & Crepuscular God-Rays */}
-              <label className="flex items-center justify-between cursor-pointer text-[11px] pt-1 border-t border-[#232730]">
+              <label className="flex items-center justify-between cursor-pointer text-[11px]">
                 <span className="text-zinc-200 font-medium">Volumetric Fog &amp; God-Rays</span>
                 <input
                   type="checkbox"
@@ -5515,263 +5002,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                   />
                 </div>
               )}
-
-              {/* MV-7 Depth of Field (Bokeh) */}
-              <label className="flex items-center justify-between cursor-pointer text-[11px] pt-1 border-t border-[#232730]">
-                <span className="text-zinc-300">Depth of Field (Bokeh)</span>
-                <input
-                  type="checkbox"
-                  checked={!!renderSettings.dofEnabled}
-                  onChange={(e) => onUpdateRenderSettings({ dofEnabled: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-
-              {renderSettings.dofEnabled && (
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex justify-between text-[10px] mb-0.5">
-                      <span className="text-zinc-400">Focus Distance</span>
-                      <span className="font-mono text-zinc-200">{Math.round(renderSettings.dofFocus ?? 48)} vx</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="10"
-                      max="160"
-                      step="1"
-                      value={renderSettings.dofFocus ?? 48}
-                      onChange={(e) => onUpdateRenderSettings({ dofFocus: parseFloat(e.target.value) })}
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[10px] mb-0.5">
-                      <span className="text-zinc-400">Bokeh Aperture</span>
-                      <span className="font-mono text-zinc-200">
-                        {Math.round((renderSettings.dofAperture ?? 0.25) * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.05"
-                      max="1.0"
-                      step="0.05"
-                      value={renderSettings.dofAperture ?? 0.25}
-                      onChange={(e) => onUpdateRenderSettings({ dofAperture: parseFloat(e.target.value) })}
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Interactive Focus / Tilt-Shift ("X" Target — Works in GI Tracer & PBR) */}
-              <div className="space-y-2 pt-2 border-t border-[#232730]">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-1.5">
-                    <Crosshair className="w-3 h-3 text-[#4da3ff]" />
-                    <span className="text-[11px] font-medium text-zinc-200">Focus &amp; Tilt-Shift</span>
-                  </div>
-                  {(renderSettings.focusMode || 'off') !== 'off' && (
-                    <span className="font-mono text-[9px] text-zinc-500">
-                      X {Math.round((renderSettings.focusPoint?.[0] ?? 0.5) * 100)}% · Y {Math.round((renderSettings.focusPoint?.[1] ?? 0.5) * 100)}%
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      { id: 'off', label: 'Off' },
-                      { id: 'circle', label: 'Circle' },
-                      { id: 'box', label: 'Box' },
-                      { id: 'tiltshift', label: 'Tilt' },
-                    ] as { id: RenderFocusMode; label: string }[]
-                  ).map((m) => {
-                    const activeMode = renderSettings.focusMode || 'off';
-                    const isSelected = activeMode === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          if (m.id === 'off') {
-                            onUpdateRenderSettings({ focusMode: 'off' });
-                            onTogglePickFocus?.(false);
-                          } else {
-                            onUpdateRenderSettings({
-                              focusMode: m.id,
-                              focusShowGuide: activeMode === 'off' ? true : renderSettings.focusShowGuide ?? true,
-                            });
-                          }
-                          sounds.playClick();
-                        }}
-                        className={`px-1.5 py-1 text-[10px] font-medium border transition ${
-                          isSelected
-                            ? 'bg-[#253244] border-[#4da3ff] text-white'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {(renderSettings.focusMode || 'off') !== 'off' && (
-                  <div className="space-y-2 pt-0.5">
-                    <div className="grid grid-cols-3 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onTogglePickFocus?.(!isPickingFocus);
-                          sounds.playClick();
-                        }}
-                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
-                          isPickingFocus
-                            ? 'bg-[#4da3ff] border-[#7ec0ff] text-[#090b10] font-semibold'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-200 hover:bg-[#1f2229] hover:border-[#4da3ff]'
-                        }`}
-                        title="Click anywhere in the viewport to place the Focus X target"
-                      >
-                        <Crosshair className="w-3 h-3" />
-                        <span>{isPickingFocus ? 'Click View' : 'Set X'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateRenderSettings({ focusPoint: [0.5, 0.5] });
-                          sounds.playTick();
-                        }}
-                        className="flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-zinc-300 hover:text-zinc-100 transition"
-                        title="Reset Focus X to viewport center"
-                      >
-                        <RotateCcw className="w-2.5 h-2.5" />
-                        <span>Center</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateRenderSettings({
-                            focusShowGuide: renderSettings.focusShowGuide === false,
-                          });
-                          sounds.playTick();
-                        }}
-                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
-                          renderSettings.focusShowGuide !== false
-                            ? 'bg-[#1d2532] border-[#3b5272] text-[#7ec0ff]'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-200'
-                        }`}
-                        title="Show or hide the interactive X target & sharp-zone guide"
-                      >
-                        {renderSettings.focusShowGuide !== false ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3" />
-                        )}
-                        <span>Guide</span>
-                      </button>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Sharp Area</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusSize ?? 0.18) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.04"
-                        max="0.55"
-                        step="0.01"
-                        value={renderSettings.focusSize ?? 0.18}
-                        onChange={(e) => onUpdateRenderSettings({ focusSize: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Soft Falloff</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusFeather ?? 0.22) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.04"
-                        max="0.55"
-                        step="0.01"
-                        value={renderSettings.focusFeather ?? 0.22}
-                        onChange={(e) => onUpdateRenderSettings({ focusFeather: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Outer Blur</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusBlur ?? 0.65) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.05"
-                        max="1.0"
-                        step="0.02"
-                        value={renderSettings.focusBlur ?? 0.65}
-                        onChange={(e) => onUpdateRenderSettings({ focusBlur: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    {renderSettings.focusMode === 'box' && (
-                      <div>
-                        <div className="flex justify-between text-[10px] mb-0.5">
-                          <span className="text-zinc-400">Box Aspect</span>
-                          <span className="font-mono text-zinc-200">
-                            {(renderSettings.focusAspect ?? 1.35).toFixed(2)}×
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.4"
-                          max="2.5"
-                          step="0.05"
-                          value={renderSettings.focusAspect ?? 1.35}
-                          onChange={(e) => onUpdateRenderSettings({ focusAspect: parseFloat(e.target.value) })}
-                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    {(renderSettings.focusMode === 'box' || renderSettings.focusMode === 'tiltshift') && (
-                      <div>
-                        <div className="flex justify-between text-[10px] mb-0.5">
-                          <span className="text-zinc-400">Angle</span>
-                          <span className="font-mono text-zinc-200">
-                            {Math.round(renderSettings.focusAngle ?? 0)}°
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="-90"
-                          max="90"
-                          step="1"
-                          value={renderSettings.focusAngle ?? 0}
-                          onChange={(e) => onUpdateRenderSettings({ focusAngle: parseFloat(e.target.value) })}
-                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    <p className="text-[10px] text-zinc-500 leading-snug">
-                      Drag the <span className="text-zinc-300 font-semibold">X</span> target directly on the viewport to focus any detail in real time.
-                    </p>
-                  </div>
-                )}
-              </div>
 
               {/* FX-1: Voxel Particle Emitters (Fire, Smoke, Sparks, Rain, Snow) */}
               {onChangeParticleEmitters && (
@@ -6034,7 +5264,907 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
           </div>
         )}
 
-        {/* ================= TAB 4: SETTINGS (Grid, Raster, Viewport, Audio, Engine) ================= */}
+        {/* ================= TAB 4: CAMERA (Frame, Lens, Exposure, Bloom, Focus & Tilt-Shift, Bokeh) ================= */}
+        {activeTab === 'camera' && (() => {
+          const aspectRatio = renderSettings.aspectRatio || '16:9';
+          const resolutionPreset = renderSettings.resolutionPreset || '1080p';
+          return (
+            <div className="space-y-3.5">
+              {/* Frame & Resolution */}
+              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                    Frame &amp; Resolution
+                  </span>
+                  <span className="font-mono text-[10px] text-[#4da3ff]">
+                    {exportDims.width} × {exportDims.height}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-4 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                  {(['free', '16:9', '9:16', '1:1'] as RenderAspectRatio[]).map(ratio => (
+                    <button
+                      key={ratio}
+                      onClick={() => {
+                        onUpdateRenderSettings({ aspectRatio: ratio });
+                        sounds.playClick();
+                      }}
+                      className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono transition-colors ${
+                        aspectRatio === ratio
+                          ? 'bg-[#253244] text-white font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {ratio === 'free' ? 'Free' : ratio}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-5 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                  {(['720p', '1080p', '1440p', '4k', '8k'] as RenderResolutionPreset[]).map(res => (
+                    <button
+                      key={res}
+                      onClick={() => {
+                        onUpdateRenderSettings({ resolutionPreset: res });
+                        sounds.playClick();
+                      }}
+                      className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono uppercase transition-colors ${
+                        resolutionPreset === res
+                          ? 'bg-[#253244] text-white font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title={
+                        res === '4k' || res === '8k'
+                          ? `${res.toUpperCase()} Seamless Tiled High-Res Render (timeout-safe)`
+                          : res.toUpperCase()
+                      }
+                    >
+                      {res}
+                    </button>
+                  ))}
+                </div>
+                {(exportDims.width > 1920 || exportDims.height > 1920) && (
+                  <div className="text-[9px] text-zinc-400 flex items-center justify-between">
+                    <span>Auto-Tiled High-Res Export</span>
+                    <span className="font-mono text-[#4da3ff]">GPU-Safe Stitch</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Lens, Exposure & Optical Bloom */}
+              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+                <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                  Lens &amp; Exposure
+                </span>
+
+                <div>
+                  <div className="flex justify-between text-[10px] mb-0.5">
+                    <span className="text-zinc-400">Camera FOV</span>
+                    <span className="font-mono text-zinc-200">{renderSettings.fov}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="20"
+                    max="85"
+                    step="1"
+                    value={renderSettings.fov}
+                    onChange={(e) => onUpdateRenderSettings({ fov: parseInt(e.target.value, 10) })}
+                    className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] mb-0.5">
+                    <span className="text-zinc-400">Exposure (GI)</span>
+                    <span className="font-mono text-zinc-200">
+                      {(renderSettings.ptExposure ?? 1.08).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.6"
+                    max="1.8"
+                    step="0.04"
+                    value={renderSettings.ptExposure ?? 1.08}
+                    onChange={(e) =>
+                      onUpdateRenderSettings({ ptExposure: parseFloat(e.target.value) })
+                    }
+                    className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                  />
+                </div>
+
+                <label className="flex items-center justify-between cursor-pointer text-[11px] pt-1 border-t border-[#232730]">
+                  <span className="text-zinc-300">Optical Lens Bloom</span>
+                  <input
+                    type="checkbox"
+                    checked={renderSettings.bloomGlow}
+                    onChange={(e) => onUpdateRenderSettings({ bloomGlow: e.target.checked })}
+                    className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
+                  />
+                </label>
+
+                {renderSettings.bloomGlow && (
+                  <div>
+                    <div className="flex justify-between text-[10px] mb-0.5">
+                      <span className="text-zinc-400">Bloom Strength</span>
+                      <span className="font-mono text-zinc-200">{renderSettings.bloomIntensity.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1.5"
+                      step="0.05"
+                      value={renderSettings.bloomIntensity}
+                      onChange={(e) => onUpdateRenderSettings({ bloomIntensity: parseFloat(e.target.value) })}
+                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Interactive Focus & Tilt-Shift ("X" Target) */}
+              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-1.5">
+                    <Crosshair className="w-3 h-3 text-[#4da3ff]" />
+                    <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">
+                      Focus &amp; Tilt-Shift
+                    </span>
+                  </div>
+                  {(renderSettings.focusMode || 'off') !== 'off' && (
+                    <span className="font-mono text-[9px] text-zinc-500">
+                      X {Math.round((renderSettings.focusPoint?.[0] ?? 0.5) * 100)}% · Y {Math.round((renderSettings.focusPoint?.[1] ?? 0.5) * 100)}%
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'off', label: 'Off' },
+                      { id: 'circle', label: 'Circle' },
+                      { id: 'box', label: 'Box' },
+                      { id: 'tiltshift', label: 'Tilt' },
+                    ] as { id: RenderFocusMode; label: string }[]
+                  ).map((m) => {
+                    const activeMode = renderSettings.focusMode || 'off';
+                    const isSelected = activeMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          if (m.id === 'off') {
+                            onUpdateRenderSettings({ focusMode: 'off' });
+                            onTogglePickFocus?.(false);
+                          } else {
+                            onUpdateRenderSettings({
+                              focusMode: m.id,
+                              focusShowGuide: activeMode === 'off' ? true : renderSettings.focusShowGuide ?? true,
+                            });
+                          }
+                          sounds.playClick();
+                        }}
+                        className={`px-1.5 py-1 text-[10px] font-medium border transition ${
+                          isSelected
+                            ? 'bg-[#253244] border-[#4da3ff] text-white'
+                            : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(renderSettings.focusMode || 'off') !== 'off' && (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onTogglePickFocus?.(!isPickingFocus);
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
+                          isPickingFocus
+                            ? 'bg-[#4da3ff] border-[#7ec0ff] text-[#090b10] font-semibold'
+                            : 'bg-[#121418] border-[#2a2e36] text-zinc-200 hover:bg-[#1f2229] hover:border-[#4da3ff]'
+                        }`}
+                        title="Click anywhere in the viewport to place the Focus X target"
+                      >
+                        <Crosshair className="w-3 h-3" />
+                        <span>{isPickingFocus ? 'Click View' : 'Set X'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateRenderSettings({ focusPoint: [0.5, 0.5] });
+                          sounds.playTick();
+                        }}
+                        className="flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-zinc-300 hover:text-zinc-100 transition"
+                        title="Reset Focus X to viewport center"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                        <span>Center</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateRenderSettings({
+                            focusShowGuide: renderSettings.focusShowGuide === false,
+                          });
+                          sounds.playTick();
+                        }}
+                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
+                          renderSettings.focusShowGuide !== false
+                            ? 'bg-[#1d2532] border-[#3b5272] text-[#7ec0ff]'
+                            : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-200'
+                        }`}
+                        title="Show or hide the interactive X target & sharp-zone guide"
+                      >
+                        {renderSettings.focusShowGuide !== false ? (
+                          <Eye className="w-3 h-3" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
+                        <span>Guide</span>
+                      </button>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-zinc-400">Sharp Area</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round((renderSettings.focusSize ?? 0.18) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.04"
+                        max="0.55"
+                        step="0.01"
+                        value={renderSettings.focusSize ?? 0.18}
+                        onChange={(e) => onUpdateRenderSettings({ focusSize: parseFloat(e.target.value) })}
+                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-zinc-400">Soft Falloff</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round((renderSettings.focusFeather ?? 0.22) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.04"
+                        max="0.55"
+                        step="0.01"
+                        value={renderSettings.focusFeather ?? 0.22}
+                        onChange={(e) => onUpdateRenderSettings({ focusFeather: parseFloat(e.target.value) })}
+                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-zinc-400">Outer Blur</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round((renderSettings.focusBlur ?? 0.65) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.05"
+                        max="1.0"
+                        step="0.02"
+                        value={renderSettings.focusBlur ?? 0.65}
+                        onChange={(e) => onUpdateRenderSettings({ focusBlur: parseFloat(e.target.value) })}
+                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                      />
+                    </div>
+
+                    {renderSettings.focusMode === 'box' && (
+                      <div>
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-zinc-400">Box Aspect</span>
+                          <span className="font-mono text-zinc-200">
+                            {(renderSettings.focusAspect ?? 1.35).toFixed(2)}×
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.4"
+                          max="2.5"
+                          step="0.05"
+                          value={renderSettings.focusAspect ?? 1.35}
+                          onChange={(e) => onUpdateRenderSettings({ focusAspect: parseFloat(e.target.value) })}
+                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    {(renderSettings.focusMode === 'box' || renderSettings.focusMode === 'tiltshift') && (
+                      <div>
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span className="text-zinc-400">Angle</span>
+                          <span className="font-mono text-zinc-200">
+                            {Math.round(renderSettings.focusAngle ?? 0)}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-90"
+                          max="90"
+                          step="1"
+                          value={renderSettings.focusAngle ?? 0}
+                          onChange={(e) => onUpdateRenderSettings({ focusAngle: parseFloat(e.target.value) })}
+                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    )}
+
+                    <p className="text-[10px] text-zinc-500 leading-snug">
+                      Drag the <span className="text-zinc-300 font-semibold">X</span> target directly on the viewport to focus any detail in real time.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Physical Depth of Field (Bokeh) */}
+              <div className="space-y-2">
+                <label className="flex items-center justify-between cursor-pointer text-[11px]">
+                  <span className="text-zinc-300 font-medium">Depth of Field (Bokeh)</span>
+                  <input
+                    type="checkbox"
+                    checked={!!renderSettings.dofEnabled}
+                    onChange={(e) => onUpdateRenderSettings({ dofEnabled: e.target.checked })}
+                    className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
+                  />
+                </label>
+
+                {renderSettings.dofEnabled && (
+                  <div className="space-y-2">
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-zinc-400">Focus Distance</span>
+                        <span className="font-mono text-zinc-200">{Math.round(renderSettings.dofFocus ?? 48)} vx</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="10"
+                        max="160"
+                        step="1"
+                        value={renderSettings.dofFocus ?? 48}
+                        onChange={(e) => onUpdateRenderSettings({ dofFocus: parseFloat(e.target.value) })}
+                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] mb-0.5">
+                        <span className="text-zinc-400">Bokeh Aperture</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round((renderSettings.dofAperture ?? 0.25) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.05"
+                        max="1.0"
+                        step="0.05"
+                        value={renderSettings.dofAperture ?? 0.25}
+                        onChange={(e) => onUpdateRenderSettings({ dofAperture: parseFloat(e.target.value) })}
+                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* ================= TAB 5: EXPORT (PNG, 360° VR Panorama, Video Turntable, 3D Camera Path) ================= */}
+        {activeTab === 'export' && (() => {
+          const panoDims = getPanoramaDimensions(panoResolution);
+          const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
+          const hasGltfClips = Boolean(nativeGltfAsset && nativeGltfAsset.animationMetas.length > 0);
+          return (
+            <div className="space-y-3.5">
+              {/* Still Image (PNG) */}
+              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
+                    <ImageIcon className="w-3 h-3 text-[#4da3ff]" />
+                    <span>Still Image (PNG)</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[#4da3ff]">
+                    {exportDims.width}×{exportDims.height}
+                  </span>
+                </div>
+
+                <label className="flex items-center space-x-2 cursor-pointer text-[11px] text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={transparentSnapshot}
+                    onChange={(e) => setTransparentSnapshot(e.target.checked)}
+                    className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span>Transparent Alpha PNG</span>
+                </label>
+
+                <button
+                  disabled={Boolean(snapshotProgress?.active)}
+                  onClick={() => onCaptureSnapshot(transparentSnapshot)}
+                  className={`w-full py-1.5 px-2 font-medium text-[11px] flex items-center justify-center space-x-1.5 transition border ${
+                    snapshotProgress?.done
+                      ? 'bg-emerald-950/80 border-emerald-500/70 text-emerald-200'
+                      : snapshotProgress?.active
+                        ? 'bg-[#1b2738] border-[#4da3ff]/70 text-zinc-100 cursor-wait'
+                        : 'bg-[#253244] hover:bg-[#2d3d52] text-white border-[#3b5272]'
+                  }`}
+                >
+                  {snapshotProgress?.done ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-[#4da3ff]" />
+                  )}
+                  <span>
+                    {snapshotProgress?.active
+                      ? `Rendering PNG… ${snapshotProgress.percent}%`
+                      : snapshotProgress?.done
+                        ? 'PNG Shot Saved!'
+                        : `Render PNG (${exportDims.width}×${exportDims.height})`}
+                  </span>
+                </button>
+
+                {snapshotProgress?.active && (
+                  <div className="space-y-1 bg-[#121418] border border-[#2a2e36] px-2 py-1.5">
+                    <div className="w-full h-1.5 bg-[#1e222b] overflow-hidden">
+                      <div
+                        className="h-full bg-[#4da3ff] transition-[width] duration-75"
+                        style={{ width: `${Math.max(4, Math.min(100, snapshotProgress.percent))}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[9px] text-zinc-400 font-mono">
+                      <span>
+                        {snapshotProgress.totalTiles && snapshotProgress.totalTiles > 1
+                          ? `Tile ${snapshotProgress.currentTile ?? 1}/${snapshotProgress.totalTiles}${
+                              snapshotProgress.engine === 'pathtracer'
+                                ? ` · ${snapshotProgress.currentSample}/${snapshotProgress.totalSamples} spp`
+                                : ''
+                            }`
+                          : snapshotProgress.engine === 'pathtracer'
+                            ? `GI ${snapshotProgress.currentSample}/${snapshotProgress.totalSamples} spp`
+                            : 'Capturing PBR…'}
+                      </span>
+                      <div className="flex items-center space-x-1.5">
+                        <span>{snapshotProgress.percent}%</span>
+                        {onCancelSnapshot && (
+                          <button
+                            type="button"
+                            onClick={onCancelSnapshot}
+                            className="px-1 py-0.5 text-[9px] bg-[#2a181c] hover:bg-[#3f2027] border border-rose-500/50 text-rose-200"
+                          >
+                            Stop
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 360° Equirectangular Panorama Export (VR & Skybox) */}
+              <div className="space-y-1.5 pb-2.5 border-b border-[#2a2e36]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
+                    <Globe className="w-3 h-3 text-[#4da3ff]" />
+                    <span>360° VR / Skybox</span>
+                  </span>
+                  <span className="font-mono text-[9px] text-zinc-400">
+                    {panoDims.width}×{panoDims.height}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                  {(['2k', '4k', '8k'] as PanoramaResolutionPreset[]).map((pr) => (
+                    <button
+                      key={pr}
+                      type="button"
+                      onClick={() => {
+                        setPanoResolution(pr);
+                        sounds.playClick();
+                      }}
+                      className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono uppercase transition-colors ${
+                        panoResolution === pr
+                          ? 'bg-[#253244] text-white font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {pr} 2:1
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={Boolean(snapshotProgress?.active)}
+                  onClick={() =>
+                    onCaptureSnapshot(false, {
+                      panorama360: true,
+                      panoramaResolution: panoResolution,
+                    })
+                  }
+                  className="w-full py-1.5 px-2 bg-[#161c26] hover:bg-[#223044] disabled:opacity-50 border border-[#2f3d52] hover:border-[#4da3ff] text-zinc-100 text-[11px] font-medium flex items-center justify-center space-x-1.5 transition-colors"
+                  title="Render seamless 2:1 equirectangular 360° PNG from current camera position"
+                >
+                  <Globe className="w-3.5 h-3.5 text-[#4da3ff]" />
+                  <span>Render 360° Panorama ({panoResolution.toUpperCase()})</span>
+                </button>
+              </div>
+
+              {/* Video / 360° Turntable Export (.webm) */}
+              {onExportTurntable && turntableConfig && onChangeTurntableConfig && (
+                <div className="space-y-2.5 pb-2.5 border-b border-[#2a2e36]">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
+                      <Video className="w-3 h-3 text-emerald-400" />
+                      <span>Video Export (.webm)</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-[#4da3ff]">
+                      {turntableConfig.durationSec.toFixed(1)}s
+                    </span>
+                  </div>
+
+                  {/* Camera Motion: 360° Orbit vs Fixed Angle */}
+                  <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeTurntableConfig({ spinEnabled: true });
+                        sounds.playClick();
+                      }}
+                      className={`py-1 border-r border-[#2a2e36] transition-colors ${
+                        turntableConfig.spinEnabled
+                          ? 'bg-[#253244] text-white font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Orbit camera 360° smoothly around model"
+                    >
+                      360° Turntable
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeTurntableConfig({ spinEnabled: false });
+                        sounds.playClick();
+                      }}
+                      className={`py-1 transition-colors ${
+                        !turntableConfig.spinEnabled
+                          ? 'bg-[#253244] text-white font-semibold'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Keep current camera angle fixed (ideal for animation showcase)"
+                    >
+                      Fixed Camera
+                    </button>
+                  </div>
+
+                  {/* Duration Slider + Quick Presets */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-zinc-400">
+                        {turntableConfig.spinEnabled ? 'Rotation Duration' : 'Clip Duration'}
+                      </span>
+                      <div className="flex items-center space-x-1">
+                        {[3, 5, 8, 12].map(sec => (
+                          <button
+                            key={sec}
+                            type="button"
+                            onClick={() => onChangeTurntableConfig({ durationSec: sec })}
+                            className={`px-1 py-0 font-mono text-[9px] border transition ${
+                              Math.abs(turntableConfig.durationSec - sec) < 0.05
+                                ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {sec}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={15}
+                      step={0.5}
+                      value={turntableConfig.durationSec}
+                      onChange={(e) =>
+                        onChangeTurntableConfig({ durationSec: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Animation Clip Selection — glTF embedded clips when solo glTF loaded, otherwise voxel rig clips */}
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-zinc-400 block">
+                      {isSoloGltf ? 'glTF Animation During Export' : 'Play Animation During Export'}
+                    </span>
+                    {isSoloGltf ? (
+                      hasGltfClips && nativeGltfAsset ? (
+                        <select
+                          value={nativeGltfSettings.activeClipIndex}
+                          onChange={(e) => {
+                            const idx = parseInt(e.target.value, 10);
+                            onUpdateNativeGltfSettings?.({
+                              activeClipIndex: idx,
+                              animPlaying: idx >= 0,
+                            });
+                          }}
+                          className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
+                        >
+                          <option value={-1}>Bind Pose (Static)</option>
+                          {nativeGltfAsset.animationMetas.map((clip) => (
+                            <option key={clip.index} value={clip.index}>
+                              {clip.name} ({clip.duration.toFixed(1)}s)
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="px-2 py-1 bg-[#121418] border border-[#2a2e36] text-[10px] text-zinc-500">
+                          No embedded animations in this glTF
+                        </div>
+                      )
+                    ) : (
+                      <select
+                        value={turntableConfig.clipId ?? ''}
+                        onChange={(e) =>
+                          onChangeTurntableConfig({
+                            clipId: e.target.value ? e.target.value : null,
+                          })
+                        }
+                        className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
+                      >
+                        <option value="">None (Static Pose)</option>
+                        {clips.map(cl => (
+                          <option key={cl.id} value={cl.id}>
+                            {cl.name} ({cl.duration.toFixed(1)}s loop)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Custom Logo / Watermark Upload */}
+                  <div className="space-y-1.5 bg-[#121418] border border-[#2a2e36] p-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-zinc-400">Custom Logo Overlay</span>
+                      {turntableConfig.logoDataUrl ? (
+                        <div className="flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => logoFileInputRef.current?.click()}
+                            className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] text-[9px] text-zinc-300 hover:text-white transition"
+                          >
+                            Change
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeTurntableConfig({ logoDataUrl: null })}
+                            className="p-0.5 text-zinc-500 hover:text-red-400 transition"
+                            title="Remove Logo"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => logoFileInputRef.current?.click()}
+                          className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] text-zinc-200 transition"
+                        >
+                          <Upload className="w-2.5 h-2.5 text-[#4da3ff]" />
+                          <span>Upload PNG</span>
+                        </button>
+                      )}
+                      <input
+                        ref={logoFileInputRef}
+                        type="file"
+                        accept="image/png,image/svg+xml,image/webp,image/jpeg"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = (ev) => {
+                            const url = ev.target?.result as string;
+                            if (url) onChangeTurntableConfig({ logoDataUrl: url });
+                          };
+                          reader.readAsDataURL(file);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </div>
+
+                    {turntableConfig.logoDataUrl && (
+                      <div className="space-y-1.5 pt-1 border-t border-[#232730]">
+                        <div className="flex items-center space-x-2">
+                          <div className="w-8 h-8 bg-[#0c0e12] border border-[#2a2e36] flex items-center justify-center p-0.5 shrink-0">
+                            <img
+                              src={turntableConfig.logoDataUrl}
+                              alt="Logo"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                          <div className="flex-1 grid grid-cols-4 gap-0.5 text-[9px] font-mono">
+                            {(
+                              [
+                                { id: 'top-left', label: 'TL' },
+                                { id: 'top-right', label: 'TR' },
+                                { id: 'bottom-left', label: 'BL' },
+                                { id: 'bottom-right', label: 'BR' },
+                              ] as { id: TurntableLogoPosition; label: string }[]
+                            ).map(pos => (
+                              <button
+                                key={pos.id}
+                                type="button"
+                                onClick={() => onChangeTurntableConfig({ logoPosition: pos.id })}
+                                className={`py-1 border transition ${
+                                  turntableConfig.logoPosition === pos.id
+                                    ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
+                                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                                title={`Logo corner: ${pos.id}`}
+                              >
+                                {pos.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="flex justify-between text-[9px] text-zinc-400 mb-0.5">
+                              <span>Size</span>
+                              <span className="font-mono text-zinc-200">
+                                {Math.round(turntableConfig.logoScale * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.06}
+                              max={0.32}
+                              step={0.01}
+                              value={turntableConfig.logoScale}
+                              onChange={(e) =>
+                                onChangeTurntableConfig({ logoScale: parseFloat(e.target.value) })
+                              }
+                              className="w-full accent-[#4da3ff] bg-[#181a1f] h-1 cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[9px] text-zinc-400 mb-0.5">
+                              <span>Opacity</span>
+                              <span className="font-mono text-zinc-200">
+                                {Math.round(turntableConfig.logoOpacity * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.15}
+                              max={1.0}
+                              step={0.05}
+                              value={turntableConfig.logoOpacity}
+                              onChange={(e) =>
+                                onChangeTurntableConfig({ logoOpacity: parseFloat(e.target.value) })
+                              }
+                              className="w-full accent-[#4da3ff] bg-[#181a1f] h-1 cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      disabled={isRecordingTurntable}
+                      onClick={() => {
+                        onExportTurntable();
+                        sounds.playClick();
+                      }}
+                      className={`w-full py-1.5 px-2 border font-medium text-[11px] flex items-center justify-center space-x-1.5 transition ${
+                        isRecordingTurntable
+                          ? 'bg-amber-950/60 border-amber-500/50 text-amber-200 cursor-wait'
+                          : 'bg-[#1a2924] hover:bg-[#21362f] text-emerald-100 hover:text-white border-emerald-600/60 hover:border-emerald-400'
+                      }`}
+                      title="Render offline frame-by-frame WebM showcase video at full denoised quality"
+                    >
+                      <Video className={`w-3.5 h-3.5 ${isRecordingTurntable ? 'text-amber-400 animate-pulse' : 'text-emerald-400'}`} />
+                      <span>
+                        {isRecordingTurntable
+                          ? turntableProgress && turntableProgress.totalFrames > 1
+                            ? `Rendering ${turntableProgress.currentFrame}/${turntableProgress.totalFrames} (${turntableProgress.percent}%)`
+                            : `Rendering (${turntableConfig.durationSec.toFixed(1)}s)...`
+                          : turntableConfig.spinEnabled
+                            ? (isSoloGltf ? nativeGltfSettings.activeClipIndex >= 0 : Boolean(turntableConfig.clipId))
+                              ? 'Export 360° + Anim (.webm)'
+                              : 'Export 360° Turntable (.webm)'
+                            : (isSoloGltf ? nativeGltfSettings.activeClipIndex >= 0 : Boolean(turntableConfig.clipId))
+                              ? 'Export Animation Video (.webm)'
+                              : 'Export Fixed Angle (.webm)'}
+                      </span>
+                    </button>
+                    {isRecordingTurntable && turntableProgress && turntableProgress.totalFrames > 1 && (
+                      <div className="w-full h-1 bg-[#121418] border border-[#2a2e36] overflow-hidden">
+                        <div
+                          className="h-full bg-[#4da3ff] transition-all duration-150"
+                          style={{ width: `${Math.max(2, turntableProgress.percent)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 3D Camera Flythrough Path & Director Movie */}
+              {cameraPath &&
+                onChangeCameraPath &&
+                onScrubCameraTime &&
+                onToggleCameraPlay &&
+                onStopCameraPlay &&
+                onToggleCameraPreview &&
+                onSelectCameraWaypoint &&
+                onCaptureCameraWaypointFromView &&
+                onUpdateCameraWaypointFromView &&
+                onJumpToCameraWaypoint &&
+                onGenerateStarterCameraPath &&
+                cameraExportConfig &&
+                onChangeCameraExportConfig &&
+                onStartCameraExport &&
+                onCancelCameraExport && (
+                  <CameraPathPanel
+                    cameraPath={cameraPath}
+                    onChangeCameraPath={onChangeCameraPath}
+                    cameraTime={cameraTime}
+                    onScrubCameraTime={onScrubCameraTime}
+                    isCameraPlaying={isCameraPlaying}
+                    onToggleCameraPlay={onToggleCameraPlay}
+                    onStopCameraPlay={onStopCameraPlay}
+                    isCameraPreview={isCameraPreview}
+                    onToggleCameraPreview={onToggleCameraPreview}
+                    selectedWaypointId={selectedCameraWaypointId}
+                    selectedHandleType={selectedCameraHandle}
+                    onSelectWaypoint={onSelectCameraWaypoint}
+                    onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
+                    onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
+                    onJumpToWaypoint={onJumpToCameraWaypoint}
+                    onGenerateStarterPath={onGenerateStarterCameraPath}
+                    clips={clips}
+                    exportConfig={cameraExportConfig}
+                    onChangeExportConfig={onChangeCameraExportConfig}
+                    exportProgress={cameraExportProgress}
+                    onStartExport={onStartCameraExport}
+                    onCancelExport={onCancelCameraExport}
+                    director={director}
+                    onChangeDirector={onChangeDirector}
+                    onSelectDirectorCamera={onSelectDirectorCamera}
+                    onAddDirectorCamera={onAddDirectorCamera}
+                    onDeleteDirectorCamera={onDeleteDirectorCamera}
+                    onGenerateAutoFilm={onGenerateAutoFilm}
+                    renderSettings={renderSettings}
+                  />
+                )}
+            </div>
+          );
+        })()}
+
+        {/* ================= TAB 6: SETTINGS (Grid, Raster, Viewport, Audio, Modules) ================= */}
         {activeTab === 'settings' && (
           <div className="space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-[#2a2e36]">
@@ -6237,22 +6367,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
               <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
                 Viewport &amp; Engine
               </span>
-
-              <div>
-                <div className="flex justify-between text-[10px] mb-0.5">
-                  <span className="text-zinc-400">Camera FOV</span>
-                  <span className="font-mono text-zinc-200">{renderSettings.fov}°</span>
-                </div>
-                <input
-                  type="range"
-                  min="25"
-                  max="80"
-                  step="1"
-                  value={renderSettings.fov}
-                  onChange={(e) => onUpdateRenderSettings({ fov: parseInt(e.target.value, 10) })}
-                  className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                />
-              </div>
 
               <label className="flex items-center justify-between cursor-pointer text-[11px]">
                 <span className="text-zinc-300">Cast Shadows</span>
@@ -6523,11 +6637,53 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         )}
       </div>
 
-      {/* Bottom Footer Bar with Settings Gear pinned to Bottom-Right */}
+      {/* Bottom Footer Bar: Contextual Quick-Tab (Matter in Render / Camera in Edit) + Settings */}
       <div className="h-8 px-2 border-t border-[#2a2e36] bg-[#14161a] flex items-center justify-between shrink-0">
-        <span className="text-[10px] font-mono text-zinc-500">
-          {activeTab === 'settings' ? 'Settings' : ''}
-        </span>
+        {persona === 'render' ? (
+          <button
+            onClick={() => {
+              if (activeTab === 'matter') {
+                setActiveTab('tools');
+                lastNonSettingsTabRef.current = 'tools';
+              } else {
+                lastNonSettingsTabRef.current = 'matter';
+                setActiveTab('matter');
+              }
+              sounds.playClick();
+            }}
+            className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
+              activeTab === 'matter'
+                ? 'bg-[#253244] border-[#4da3ff] text-white'
+                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+            }`}
+            title="Voxel Scene Palette & Physical Materials"
+          >
+            <Droplets className={`w-3 h-3 ${activeTab === 'matter' ? 'text-[#4da3ff]' : ''}`} />
+            <span>Matter</span>
+          </button>
+        ) : (
+          <button
+            onClick={() => {
+              if (activeTab === 'camera') {
+                setActiveTab('tools');
+                lastNonSettingsTabRef.current = 'tools';
+              } else {
+                lastNonSettingsTabRef.current = 'camera';
+                setActiveTab('camera');
+              }
+              sounds.playClick();
+            }}
+            className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
+              activeTab === 'camera'
+                ? 'bg-[#253244] border-[#4da3ff] text-white'
+                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+            }`}
+            title="Camera FOV, Exposure, Bloom, Focus & Tilt-Shift"
+          >
+            <Camera className={`w-3 h-3 ${activeTab === 'camera' ? 'text-[#4da3ff]' : ''}`} />
+            <span>Camera</span>
+          </button>
+        )}
         <button
           onClick={() => {
             if (activeTab === 'settings') {
@@ -6538,7 +6694,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
             }
             sounds.playClick();
           }}
-          className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium transition ${
+          className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
             activeTab === 'settings'
               ? 'bg-[#253244] border-[#4da3ff] text-white'
               : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'

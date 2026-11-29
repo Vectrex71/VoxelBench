@@ -10656,7 +10656,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 className="px-2 py-0.5 bg-[#181a1f] border border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] text-[10px] font-medium transition"
                 title="Frame Camera to Scene (F)"
               >
-                Focus (F)
+                Frame (F)
               </button>
 
               {onUpdateRenderSettings && (() => {

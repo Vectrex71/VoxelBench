@@ -25,6 +25,8 @@ export interface GltfBvhGpuData {
   triAttrTex: THREE.DataTexture;
   matDataTex: THREE.DataTexture;
   albedoAtlasTex: THREE.Texture;
+  emissiveAtlasTex: THREE.Texture;
+  pbrAtlasTex: THREE.Texture;
   emissiveLights: GltfEmissiveLight[];
   /** Ultra-fast O(log N) CPU BVH raycast in glTF local space (for 60 FPS Play Mode collision) */
   raycastLocal: (
@@ -42,15 +44,23 @@ export interface GltfBvhGpuData {
 interface ExtractedMaterial {
   baseColor: [number, number, number]; // linear RGB
   opacity: number;
+  isTransparent: boolean;
   roughness: number;
   metalness: number;
   ior: number;
   transmission: number;
   emissive: [number, number, number]; // linear RGB * intensity
+  hasEmissiveMap: boolean;
   alphaCutoff: number;
   doubleSided: boolean;
   map: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
+  metalnessMap: THREE.Texture | null;
+  emissiveMap: THREE.Texture | null;
+  aoMap: THREE.Texture | null;
   atlasRect: [number, number, number, number]; // u0, v0, u1, v1
+  emissiveAtlasRect: [number, number, number, number]; // u0, v0, u1, v1
+  pbrAtlasRect: [number, number, number, number]; // u0, v0, u1, v1
 }
 
 function createFloatDataTex(
@@ -69,7 +79,7 @@ function createFloatDataTex(
 }
 
 function getDrawableImageSource(tex: THREE.Texture): CanvasImageSource | null {
-  const img = tex.image as unknown;
+  const img = (tex.image ?? (tex as unknown as { source?: { data?: unknown } }).source?.data) as unknown;
   if (!img) return null;
   if (
     typeof HTMLImageElement !== 'undefined' &&
@@ -128,42 +138,198 @@ function getDrawableImageSource(tex: THREE.Texture): CanvasImageSource | null {
   return null;
 }
 
-function packAlbedoAtlas(
+function getSourceDimensions(src: CanvasImageSource): { w: number; h: number } {
+  const s = src as { naturalWidth?: number; naturalHeight?: number; width?: number; height?: number };
+  return {
+    w: s.naturalWidth || s.width || 0,
+    h: s.naturalHeight || s.height || 0,
+  };
+}
+
+function isPixelArtTexture(tex: THREE.Texture, src: CanvasImageSource): boolean {
+  if (tex.magFilter === THREE.NearestFilter || tex.minFilter === THREE.NearestFilter) {
+    return true;
+  }
+  const { w, h } = getSourceDimensions(src);
+  // Small palette/pixel-art textures (e.g. VoxEdit/Sandbox <= 256px) must stay razor sharp
+  return w > 0 && h > 0 && w <= 256 && h <= 256;
+}
+
+function makeDummyColorTex(r: number, g: number, b: number, a: number): THREE.DataTexture {
+  const dummy = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1, THREE.RGBAFormat);
+  dummy.colorSpace = THREE.NoColorSpace;
+  dummy.minFilter = THREE.LinearFilter;
+  dummy.magFilter = THREE.LinearFilter;
+  dummy.generateMipmaps = false;
+  dummy.needsUpdate = true;
+  return dummy;
+}
+
+function hasNonBlackPixelsInRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): boolean {
+  if (w <= 0 || h <= 0) return false;
+  try {
+    const data = ctx.getImageData(x, y, w, h).data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 10 || data[i + 1] > 10 || data[i + 2] > 10) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Packs either diffuse albedo maps or RGB emissive maps into a dedicated GPU atlas.
+ * - Single unique texture: exact 1:1 native resolution passthrough (zero padding, zero scaling, zero dropped texels).
+ * - Multi-texture: keeps 1:1 native texels whenever they fit in 4096px, and NEVER uses nearest-neighbor downscaling.
+ */
+function packColorAtlas(
   materials: ExtractedMaterial[],
+  channel: 'albedo' | 'emissive',
   maxAtlasSize: number
 ): THREE.Texture {
-  // Deduplicate textures by uuid
   const uniqueTextures: THREE.Texture[] = [];
   const texToIndex = new Map<string, number>();
 
   for (const m of materials) {
-    if (!m.map) continue;
-    const src = getDrawableImageSource(m.map);
+    const tex = channel === 'albedo' ? m.map : m.emissiveMap;
+    if (!tex) continue;
+    const src = getDrawableImageSource(tex);
     if (!src) {
-      m.map = null;
+      if (channel === 'albedo') {
+        m.map = null;
+      } else {
+        m.emissiveMap = null;
+        m.hasEmissiveMap = false;
+        m.emissive = [0, 0, 0];
+      }
       continue;
     }
-    if (!texToIndex.has(m.map.uuid)) {
-      texToIndex.set(m.map.uuid, uniqueTextures.length);
-      uniqueTextures.push(m.map);
+    if (!texToIndex.has(tex.uuid)) {
+      texToIndex.set(tex.uuid, uniqueTextures.length);
+      uniqueTextures.push(tex);
     }
   }
 
   if (uniqueTextures.length === 0) {
-    const dummy = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
-    dummy.colorSpace = THREE.SRGBColorSpace;
-    dummy.minFilter = THREE.LinearFilter;
-    dummy.magFilter = THREE.LinearFilter;
-    dummy.generateMipmaps = false;
-    dummy.needsUpdate = true;
-    return dummy;
+    for (const m of materials) {
+      if (channel === 'albedo') m.atlasRect = [0, 0, -1, -1];
+      else m.emissiveAtlasRect = [0, 0, -1, -1];
+    }
+    return channel === 'albedo'
+      ? makeDummyColorTex(255, 255, 255, 255)
+      : makeDummyColorTex(0, 0, 0, 255);
+  }
+
+  // Fast path: 1 unique texture -> exact 1:1 native resolution passthrough (bit-exact with Three.js PBR!)
+  if (uniqueTextures.length === 1) {
+    const tex = uniqueTextures[0];
+    const src = getDrawableImageSource(tex)!;
+    const { w: srcW, h: srcH } = getSourceDimensions(src);
+    const maxSingleDim = 4096;
+    let dstW = Math.max(1, srcW);
+    let dstH = Math.max(1, srcH);
+    let isDownscaled = false;
+    if (dstW > maxSingleDim || dstH > maxSingleDim) {
+      const sc = Math.min(maxSingleDim / dstW, maxSingleDim / dstH);
+      dstW = Math.max(1, Math.round(dstW * sc));
+      dstH = Math.max(1, Math.round(dstH * sc));
+      isDownscaled = true;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    let hasEmission = true;
+
+    if (ctx) {
+      ctx.clearRect(0, 0, dstW, dstH);
+      ctx.save();
+      ctx.imageSmoothingEnabled = isDownscaled || !isPixelArtTexture(tex, src);
+      if (ctx.imageSmoothingEnabled) {
+        ctx.imageSmoothingQuality = 'high';
+      }
+      if (tex.flipY !== false) {
+        ctx.translate(0, dstH);
+        ctx.scale(1, -1);
+      }
+      ctx.drawImage(src, 0, 0, dstW, dstH);
+      ctx.restore();
+
+      if (channel === 'emissive') {
+        hasEmission = hasNonBlackPixelsInRect(ctx, 0, 0, dstW, dstH);
+      }
+    }
+
+    if (channel === 'emissive' && !hasEmission) {
+      for (const m of materials) {
+        if (m.emissiveMap && m.emissiveMap.uuid === tex.uuid) {
+          m.emissive = [0, 0, 0];
+          m.hasEmissiveMap = false;
+          m.emissiveAtlasRect = [0, 0, -1, -1];
+        }
+      }
+      return makeDummyColorTex(0, 0, 0, 255);
+    }
+
+    for (const m of materials) {
+      if (channel === 'albedo') {
+        m.atlasRect = m.map && m.map.uuid === tex.uuid ? [0, 0, 1, 1] : [0, 0, -1, -1];
+      } else {
+        if (m.emissiveMap && m.emissiveMap.uuid === tex.uuid) {
+          m.emissiveAtlasRect = [0, 0, 1, 1];
+          m.hasEmissiveMap = true;
+        } else {
+          m.emissiveAtlasRect = [0, 0, -1, -1];
+        }
+      }
+    }
+
+    const useNearest = !isDownscaled && isPixelArtTexture(tex, src);
+    const atlasTex = new THREE.CanvasTexture(canvas);
+    atlasTex.colorSpace = THREE.NoColorSpace;
+    atlasTex.flipY = false;
+    atlasTex.minFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
+    atlasTex.magFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
+    atlasTex.wrapS = THREE.ClampToEdgeWrapping;
+    atlasTex.wrapT = THREE.ClampToEdgeWrapping;
+    atlasTex.generateMipmaps = false;
+    atlasTex.needsUpdate = true;
+    return atlasTex;
+  }
+
+  // Multi-texture packing: preserve 1:1 native texels whenever they fit within 4096px, never nearest-downscale
+  let allPixelArt = true;
+  let maxSrcDim = 64;
+  for (const tex of uniqueTextures) {
+    const src = getDrawableImageSource(tex);
+    if (!src) continue;
+    const { w, h } = getSourceDimensions(src);
+    if (w > maxSrcDim) maxSrcDim = w;
+    if (h > maxSrcDim) maxSrcDim = h;
+    if (!isPixelArtTexture(tex, src)) {
+      allPixelArt = false;
+    }
   }
 
   const gridSide = Math.ceil(Math.sqrt(uniqueTextures.length));
-  const atlasDim = Math.max(256, Math.min(maxAtlasSize, 2048));
-  const cellSize = Math.max(32, Math.floor(atlasDim / gridSide));
+  const pad = 2;
+  const maxPackedBudget = Math.max(2048, Math.min(4096, Math.max(maxAtlasSize, 4096)));
+  const idealCell = maxSrcDim + pad * 2;
+  const cellSize =
+    idealCell * gridSide <= maxPackedBudget
+      ? idealCell
+      : Math.max(32, Math.floor(maxPackedBudget / gridSide));
   const finalSize = cellSize * gridSide;
-  const pad = cellSize >= 64 ? 2 : 1;
   const innerSize = cellSize - pad * 2;
 
   const canvas = document.createElement('canvas');
@@ -171,11 +337,24 @@ function packAlbedoAtlas(
   canvas.height = finalSize;
   const ctx = canvas.getContext('2d');
   const rects: [number, number, number, number][] = [];
+  const texHasEmission: boolean[] = [];
+  let anyDownscaled = false;
+
+  // Pre-check if any texture will be downscaled so filter choice & inset stay consistent
+  for (const tex of uniqueTextures) {
+    const src = getDrawableImageSource(tex);
+    if (!src) continue;
+    const { w, h } = getSourceDimensions(src);
+    if (w > innerSize || h > innerSize) {
+      anyDownscaled = true;
+      break;
+    }
+  }
+  const useNearest = allPixelArt && !anyDownscaled;
+  const inset = useNearest ? 0.001 : 0.5;
 
   if (ctx) {
     ctx.clearRect(0, 0, finalSize, finalSize);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
 
     for (let i = 0; i < uniqueTextures.length; i++) {
       const tex = uniqueTextures[i];
@@ -187,51 +366,344 @@ function packAlbedoAtlas(
       const ix = x0 + pad;
       const iy = y0 + pad;
 
+      let drawW = innerSize;
+      let drawH = innerSize;
+      let isDownscaled = false;
+      let nonBlack = true;
+
       if (src) {
-        // Draw slightly oversized into cell for seamless edge-clamp gutter, then crisp inner draw
+        const { w: srcW, h: srcH } = getSourceDimensions(src);
+        if (srcW > 0 && srcH > 0) {
+          if (srcW <= innerSize && srcH <= innerSize) {
+            // Exact 1:1 native texels (preserves non-square aspect ratio and every single 1-texel line!)
+            drawW = srcW;
+            drawH = srcH;
+          } else {
+            const sc = Math.min(innerSize / srcW, innerSize / srcH);
+            drawW = Math.max(1, Math.round(srcW * sc));
+            drawH = Math.max(1, Math.round(srcH * sc));
+            isDownscaled = true;
+          }
+        }
+
+        const pixelArt = isPixelArtTexture(tex, src);
         ctx.save();
+        // NEVER use nearest-neighbor when downscaling or 1-texel lines will vanish!
+        ctx.imageSmoothingEnabled = isDownscaled || !pixelArt;
+        if (ctx.imageSmoothingEnabled) {
+          ctx.imageSmoothingQuality = 'high';
+        }
         if (tex.flipY === false) {
-          // Canvas top-left is V=0 for flipY=false glTF textures — keep orientation consistent with WebGL upload (flipY=false below)
-          ctx.drawImage(src, x0, y0, cellSize, cellSize);
-          ctx.drawImage(src, ix, iy, innerSize, innerSize);
+          ctx.drawImage(src, ix - pad, iy - pad, drawW + pad * 2, drawH + pad * 2);
+          ctx.drawImage(src, ix, iy, drawW, drawH);
         } else {
-          // Flip vertically so V=0 matches bottom of image when canvas texture has flipY=false
-          ctx.translate(0, y0 + cellSize + y0);
+          ctx.translate(0, iy * 2 + drawH);
           ctx.scale(1, -1);
-          ctx.drawImage(src, x0, y0, cellSize, cellSize);
-          ctx.drawImage(src, ix, iy, innerSize, innerSize);
+          ctx.drawImage(src, ix - pad, iy - pad, drawW + pad * 2, drawH + pad * 2);
+          ctx.drawImage(src, ix, iy, drawW, drawH);
         }
         ctx.restore();
+
+        if (channel === 'emissive') {
+          nonBlack = hasNonBlackPixelsInRect(ctx, ix, iy, drawW, drawH);
+        }
       }
 
-      // Compute normalized atlas rect (with flipY=false on CanvasTexture, y=0 at top corresponds to v=0)
-      const u0 = (ix + 0.5) / finalSize;
-      const v0 = (iy + 0.5) / finalSize;
-      const u1 = (ix + innerSize - 0.5) / finalSize;
-      const v1 = (iy + innerSize - 0.5) / finalSize;
+      texHasEmission.push(nonBlack);
+      const u0 = (ix + inset) / finalSize;
+      const v0 = (iy + inset) / finalSize;
+      const u1 = (ix + drawW - inset) / finalSize;
+      const v1 = (iy + drawH - inset) / finalSize;
       rects.push([u0, v0, u1, v1]);
     }
   }
 
   for (const m of materials) {
-    if (m.map && texToIndex.has(m.map.uuid)) {
-      const idx = texToIndex.get(m.map.uuid)!;
-      m.atlasRect = rects[idx] || [0, 0, -1, -1];
+    if (channel === 'albedo') {
+      if (m.map && texToIndex.has(m.map.uuid)) {
+        const idx = texToIndex.get(m.map.uuid)!;
+        m.atlasRect = rects[idx] || [0, 0, -1, -1];
+      } else {
+        m.atlasRect = [0, 0, -1, -1];
+      }
     } else {
-      m.atlasRect = [0, 0, -1, -1];
+      if (m.emissiveMap && texToIndex.has(m.emissiveMap.uuid)) {
+        const idx = texToIndex.get(m.emissiveMap.uuid)!;
+        if (texHasEmission[idx]) {
+          m.emissiveAtlasRect = rects[idx] || [0, 0, -1, -1];
+          m.hasEmissiveMap = true;
+        } else {
+          m.emissive = [0, 0, 0];
+          m.hasEmissiveMap = false;
+          m.emissiveAtlasRect = [0, 0, -1, -1];
+        }
+      } else {
+        m.emissiveAtlasRect = [0, 0, -1, -1];
+      }
     }
   }
 
   const atlasTex = new THREE.CanvasTexture(canvas);
-  atlasTex.colorSpace = THREE.SRGBColorSpace;
+  // Upload raw sRGB bytes and decode explicitly with srgbToLinear() in GLSL for 100% consistent WebGL2 color accuracy
+  atlasTex.colorSpace = THREE.NoColorSpace;
   atlasTex.flipY = false;
-  atlasTex.minFilter = THREE.LinearFilter;
-  atlasTex.magFilter = THREE.LinearFilter;
+  atlasTex.minFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
+  atlasTex.magFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
   atlasTex.wrapS = THREE.ClampToEdgeWrapping;
   atlasTex.wrapT = THREE.ClampToEdgeWrapping;
   atlasTex.generateMipmaps = false;
   atlasTex.needsUpdate = true;
   return atlasTex;
+}
+
+function readTexturePixels(tex: THREE.Texture, width: number, height: number): Uint8ClampedArray | null {
+  const src = getDrawableImageSource(tex);
+  if (!src) return null;
+  const { w: srcW, h: srcH } = getSourceDimensions(src);
+  const isDownscaled = width < srcW || height < srcH;
+  const pixelArt = isPixelArtTexture(tex, src);
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = isDownscaled || !pixelArt;
+  if (ctx.imageSmoothingEnabled) {
+    ctx.imageSmoothingQuality = 'high';
+  }
+  ctx.save();
+  if (tex.flipY !== false) {
+    ctx.translate(0, height);
+    ctx.scale(1, -1);
+  }
+  ctx.drawImage(src, 0, 0, width, height);
+  ctx.restore();
+  try {
+    return ctx.getImageData(0, 0, width, height).data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Packs per-texel glTF PBR maps (roughnessMap.g, metalnessMap.b, aoMap.r)
+ * into a single linear RGBA8 atlas (R=255, G=roughness, B=metalness, A=ao).
+ * Prevents glTF 2.0's default metallicFactor=1 / roughnessFactor=1 from distorting PBR shading.
+ */
+function packPbrAtlas(
+  materials: ExtractedMaterial[],
+  maxAtlasSize: number
+): THREE.Texture {
+  const pbrMatIndices: number[] = [];
+
+  for (let i = 0; i < materials.length; i++) {
+    const m = materials[i];
+    const hasAnyMap = Boolean(m.roughnessMap || m.metalnessMap || m.aoMap);
+    if (!hasAnyMap) {
+      m.pbrAtlasRect = [0, 0, -1, -1];
+      continue;
+    }
+    const rSrc = m.roughnessMap ? getDrawableImageSource(m.roughnessMap) : null;
+    const mSrc = m.metalnessMap ? getDrawableImageSource(m.metalnessMap) : null;
+    const aSrc = m.aoMap ? getDrawableImageSource(m.aoMap) : null;
+
+    if (!rSrc && !mSrc && !aSrc) {
+      // Unreadable GPU-only PBR textures: apply safe dielectric fallbacks
+      if (m.metalnessMap && m.metalness >= 0.9) m.metalness = 0.12;
+      if (m.roughnessMap && m.roughness >= 0.95) m.roughness = 0.62;
+      m.pbrAtlasRect = [0, 0, -1, -1];
+      continue;
+    }
+
+    pbrMatIndices.push(i);
+  }
+
+  if (pbrMatIndices.length === 0) {
+    return makeDummyColorTex(255, 140, 0, 255);
+  }
+
+  // Fast path: 1 PBR material -> exact native resolution (up to 2048px, zero padding)
+  if (pbrMatIndices.length === 1) {
+    const m = materials[pbrMatIndices[0]];
+    const refTex = m.roughnessMap || m.metalnessMap || m.aoMap;
+    const refSrc = refTex ? getDrawableImageSource(refTex) : null;
+    const refDims = refSrc ? getSourceDimensions(refSrc) : { w: 256, h: 256 };
+    const maxSingle = Math.max(256, Math.min(maxAtlasSize, 2048));
+    let w = Math.max(1, refDims.w || 256);
+    let h = Math.max(1, refDims.h || 256);
+    let isDownscaled = false;
+    if (w > maxSingle || h > maxSingle) {
+      const sc = Math.min(maxSingle / w, maxSingle / h);
+      w = Math.max(1, Math.round(w * sc));
+      h = Math.max(1, Math.round(h * sc));
+      isDownscaled = true;
+    }
+
+    const roughPix = m.roughnessMap ? readTexturePixels(m.roughnessMap, w, h) : null;
+    const metalPix = m.metalnessMap ? readTexturePixels(m.metalnessMap, w, h) : null;
+    const aoPix = m.aoMap ? readTexturePixels(m.aoMap, w, h) : null;
+
+    const pxCount = w * h;
+    const outData = new Uint8ClampedArray(pxCount * 4);
+    let sumRough = 0;
+    let sumMetal = 0;
+    const baseR = m.roughness;
+    const baseM = m.metalness;
+
+    for (let p = 0; p < pxCount; p++) {
+      const o = p * 4;
+      const rVal = roughPix ? Math.max(0.04, Math.min(0.99, baseR * (roughPix[o + 1] / 255))) : baseR;
+      const mVal = metalPix ? Math.max(0.0, Math.min(1.0, baseM * (metalPix[o + 2] / 255))) : baseM;
+      const aoVal = aoPix ? aoPix[o + 0] : 255;
+      sumRough += rVal;
+      sumMetal += mVal;
+      outData[o + 0] = 255;
+      outData[o + 1] = Math.round(rVal * 255);
+      outData[o + 2] = Math.round(mVal * 255);
+      outData[o + 3] = aoVal;
+    }
+
+    m.roughness = Math.max(0.04, Math.min(0.99, sumRough / pxCount));
+    m.metalness = Math.max(0.0, Math.min(1.0, sumMetal / pxCount));
+    m.pbrAtlasRect = [0, 0, 1, 1];
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.putImageData(new ImageData(outData, w, h), 0, 0);
+    }
+
+    const useNearest = !isDownscaled && Boolean(refTex && refSrc && isPixelArtTexture(refTex, refSrc));
+    const pbrTex = new THREE.CanvasTexture(canvas);
+    pbrTex.colorSpace = THREE.NoColorSpace;
+    pbrTex.flipY = false;
+    pbrTex.minFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
+    pbrTex.magFilter = useNearest ? THREE.NearestFilter : THREE.LinearFilter;
+    pbrTex.wrapS = THREE.ClampToEdgeWrapping;
+    pbrTex.wrapT = THREE.ClampToEdgeWrapping;
+    pbrTex.generateMipmaps = false;
+    pbrTex.needsUpdate = true;
+    return pbrTex;
+  }
+
+  const gridSide = Math.ceil(Math.sqrt(pbrMatIndices.length));
+  const atlasDim = Math.max(256, Math.min(maxAtlasSize, 2048));
+  const cellSize = Math.max(32, Math.min(512, Math.floor(atlasDim / gridSide)));
+  const finalSize = cellSize * gridSide;
+  const pad = cellSize >= 64 ? 2 : 1;
+  const innerSize = cellSize - pad * 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = finalSize;
+  canvas.height = finalSize;
+  const ctx = canvas.getContext('2d');
+
+  // Cache decoded pixel arrays by texture uuid so shared metallicRoughnessTexture is read once
+  const pixCache = new Map<string, Uint8ClampedArray | null>();
+  const getCachedPix = (tex: THREE.Texture | null): Uint8ClampedArray | null => {
+    if (!tex) return null;
+    const key = `${tex.uuid}:${innerSize}`;
+    if (pixCache.has(key)) return pixCache.get(key)!;
+    const data = readTexturePixels(tex, innerSize, innerSize);
+    pixCache.set(key, data);
+    return data;
+  };
+
+  let allPbrPixelArt = true;
+  let anyPbrDownscaled = false;
+  for (const matIdx of pbrMatIndices) {
+    const m = materials[matIdx];
+    const checkTex = m.roughnessMap || m.metalnessMap || m.aoMap;
+    if (checkTex) {
+      const src = getDrawableImageSource(checkTex);
+      if (!src || !isPixelArtTexture(checkTex, src)) {
+        allPbrPixelArt = false;
+      }
+      if (src) {
+        const { w, h } = getSourceDimensions(src);
+        if (w > innerSize || h > innerSize) anyPbrDownscaled = true;
+      }
+    }
+  }
+  const usePbrNearest = allPbrPixelArt && !anyPbrDownscaled;
+
+  if (ctx) {
+    ctx.clearRect(0, 0, finalSize, finalSize);
+    ctx.imageSmoothingEnabled = !usePbrNearest;
+    const cellCanvas = document.createElement('canvas');
+    cellCanvas.width = innerSize;
+    cellCanvas.height = innerSize;
+    const cellCtx = cellCanvas.getContext('2d');
+
+    for (let k = 0; k < pbrMatIndices.length; k++) {
+      const matIdx = pbrMatIndices[k];
+      const m = materials[matIdx];
+      const gx = k % gridSide;
+      const gy = Math.floor(k / gridSide);
+      const x0 = gx * cellSize;
+      const y0 = gy * cellSize;
+      const ix = x0 + pad;
+      const iy = y0 + pad;
+
+      const roughPix = getCachedPix(m.roughnessMap);
+      const metalPix = getCachedPix(m.metalnessMap);
+      const aoPix = getCachedPix(m.aoMap);
+
+      const outData = new Uint8ClampedArray(innerSize * innerSize * 4);
+      const pxCount = innerSize * innerSize;
+      let sumRough = 0;
+      let sumMetal = 0;
+
+      const baseR = m.roughness;
+      const baseM = m.metalness;
+
+      for (let p = 0; p < pxCount; p++) {
+        const o = p * 4;
+        const rVal = roughPix ? Math.max(0.04, Math.min(0.99, baseR * (roughPix[o + 1] / 255))) : baseR;
+        const mVal = metalPix ? Math.max(0.0, Math.min(1.0, baseM * (metalPix[o + 2] / 255))) : baseM;
+        const aoVal = aoPix ? aoPix[o + 0] : 255;
+
+        sumRough += rVal;
+        sumMetal += mVal;
+
+        outData[o + 0] = 255;
+        outData[o + 1] = Math.round(rVal * 255);
+        outData[o + 2] = Math.round(mVal * 255);
+        outData[o + 3] = aoVal;
+      }
+
+      // Store average roughness/metalness as accurate scalar fallbacks
+      m.roughness = Math.max(0.04, Math.min(0.99, sumRough / pxCount));
+      m.metalness = Math.max(0.0, Math.min(1.0, sumMetal / pxCount));
+
+      if (cellCtx) {
+        cellCtx.putImageData(new ImageData(outData, innerSize, innerSize), 0, 0);
+        ctx.drawImage(cellCanvas, x0, y0, cellSize, cellSize);
+        ctx.drawImage(cellCanvas, ix, iy, innerSize, innerSize);
+      }
+
+      const inset = usePbrNearest ? 0.001 : 0.5;
+      const u0 = (ix + inset) / finalSize;
+      const v0 = (iy + inset) / finalSize;
+      const u1 = (ix + innerSize - inset) / finalSize;
+      const v1 = (iy + innerSize - inset) / finalSize;
+      m.pbrAtlasRect = [u0, v0, u1, v1];
+    }
+  }
+
+  const pbrTex = new THREE.CanvasTexture(canvas);
+  pbrTex.colorSpace = THREE.NoColorSpace;
+  pbrTex.flipY = false;
+  pbrTex.minFilter = usePbrNearest ? THREE.NearestFilter : THREE.LinearFilter;
+  pbrTex.magFilter = usePbrNearest ? THREE.NearestFilter : THREE.LinearFilter;
+  pbrTex.wrapS = THREE.ClampToEdgeWrapping;
+  pbrTex.wrapT = THREE.ClampToEdgeWrapping;
+  pbrTex.generateMipmaps = false;
+  pbrTex.needsUpdate = true;
+  return pbrTex;
 }
 
 function extractMaterialInfo(mat: THREE.Material | undefined): ExtractedMaterial {
@@ -257,16 +729,23 @@ function extractMaterialInfo(mat: THREE.Material | undefined): ExtractedMaterial
     std && 'metalness' in std && typeof std.metalness === 'number'
       ? Math.max(0.0, Math.min(1.0, std.metalness))
       : 0.0;
-  const opacity =
+  const rawOpacity =
     mat && typeof mat.opacity === 'number'
       ? Math.max(0.02, Math.min(1.0, mat.opacity))
       : 1.0;
-  const transmission =
+  const rawTransmission =
     std && 'transmission' in std && typeof (std as THREE.MeshPhysicalMaterial).transmission === 'number'
       ? Math.max(0.0, Math.min(1.0, (std as THREE.MeshPhysicalMaterial).transmission))
-      : mat && mat.transparent && opacity < 0.88
-        ? Math.max(0.35, 1.0 - opacity)
-        : 0.0;
+      : 0.0;
+  const isTransparent = Boolean(mat && (mat.transparent || rawTransmission > 0.05));
+  const opacity = isTransparent ? rawOpacity : 1.0;
+  const transmission = isTransparent
+    ? rawTransmission > 0.05
+      ? rawTransmission
+      : rawOpacity < 0.88
+        ? Math.max(0.35, 1.0 - rawOpacity)
+        : 0.0
+    : 0.0;
   const ior =
     std && 'ior' in std && typeof (std as THREE.MeshPhysicalMaterial).ior === 'number'
       ? Math.max(1.05, Math.min(2.4, (std as THREE.MeshPhysicalMaterial).ior))
@@ -277,19 +756,43 @@ function extractMaterialInfo(mat: THREE.Material | undefined): ExtractedMaterial
       : 0.0;
   const map =
     std && 'map' in std && std.map instanceof THREE.Texture ? std.map : null;
+  const roughnessMap =
+    std && 'roughnessMap' in std && (std as THREE.MeshStandardMaterial).roughnessMap instanceof THREE.Texture
+      ? (std as THREE.MeshStandardMaterial).roughnessMap
+      : null;
+  const metalnessMap =
+    std && 'metalnessMap' in std && (std as THREE.MeshStandardMaterial).metalnessMap instanceof THREE.Texture
+      ? (std as THREE.MeshStandardMaterial).metalnessMap
+      : null;
+  const emissiveMap =
+    std && 'emissiveMap' in std && (std as THREE.MeshStandardMaterial).emissiveMap instanceof THREE.Texture
+      ? (std as THREE.MeshStandardMaterial).emissiveMap
+      : null;
+  const aoMap =
+    std && 'aoMap' in std && (std as THREE.MeshStandardMaterial).aoMap instanceof THREE.Texture
+      ? (std as THREE.MeshStandardMaterial).aoMap
+      : null;
 
   return {
     baseColor: [col.r, col.g, col.b],
     opacity,
+    isTransparent,
     roughness,
     metalness,
     ior,
     transmission,
     emissive: [emCol.r * emInt, emCol.g * emInt, emCol.b * emInt],
+    hasEmissiveMap: Boolean(emissiveMap),
     alphaCutoff,
     doubleSided: mat ? mat.side === THREE.DoubleSide : false,
     map,
+    roughnessMap,
+    metalnessMap,
+    emissiveMap,
+    aoMap,
     atlasRect: [0, 0, -1, -1],
+    emissiveAtlasRect: [0, 0, -1, -1],
+    pbrAtlasRect: [0, 0, -1, -1],
   };
 }
 
@@ -302,7 +805,7 @@ export function buildGltfBvhGpuData(
   options?: { maxTriangles?: number; atlasSize?: number }
 ): GltfBvhGpuData | null {
   const maxTriangles = Math.max(2000, options?.maxTriangles ?? 120000);
-  const atlasSize = Math.max(256, Math.min(2048, options?.atlasSize ?? 2048));
+  const atlasSize = Math.max(256, Math.min(4096, options?.atlasSize ?? 2048));
 
   rootGroup.updateMatrixWorld(true);
   const invRootMat = new THREE.Matrix4().copy(rootGroup.matrixWorld).invert();
@@ -484,11 +987,12 @@ export function buildGltfBvhGpuData(
 
     for (const grp of groups) {
       const grpMat = materials[grp.materialIndex] ?? materials[0];
-      const stdMap = (grpMat as THREE.MeshStandardMaterial | undefined)?.map ?? null;
-      const uvRepeatX = stdMap ? stdMap.repeat.x : 1;
-      const uvRepeatY = stdMap ? stdMap.repeat.y : 1;
-      const uvOffsetX = stdMap ? stdMap.offset.x : 0;
-      const uvOffsetY = stdMap ? stdMap.offset.y : 0;
+      const stdMat = grpMat as THREE.MeshStandardMaterial | undefined;
+      const uvTex = stdMat?.map ?? stdMat?.emissiveMap ?? stdMat?.roughnessMap ?? null;
+      const uvRepeatX = uvTex ? uvTex.repeat.x : 1;
+      const uvRepeatY = uvTex ? uvTex.repeat.y : 1;
+      const uvOffsetX = uvTex ? uvTex.offset.x : 0;
+      const uvOffsetY = uvTex ? uvTex.offset.y : 0;
 
       const baseMatIdx = colAttr ? -1 : registerMaterial(grpMat);
       const grpStart = Math.max(0, grp.start);
@@ -594,28 +1098,6 @@ export function buildGltfBvhGpuData(
         triCenY[triWrite] = cy;
         triCenZ[triWrite] = cz;
 
-        const mInfo = extractedMaterials[matIdx];
-        if (
-          mInfo &&
-          (mInfo.emissive[0] + mInfo.emissive[1] + mInfo.emissive[2]) > 0.35
-        ) {
-          const acc = emAccum.get(matIdx);
-          if (acc) {
-            acc.sumX += cx;
-            acc.sumY += cy;
-            acc.sumZ += cz;
-            acc.count++;
-          } else {
-            emAccum.set(matIdx, {
-              sumX: cx,
-              sumY: cy,
-              sumZ: cz,
-              count: 1,
-              col: [...mInfo.emissive] as [number, number, number],
-            });
-          }
-        }
-
         triWrite++;
       }
     }
@@ -624,8 +1106,37 @@ export function buildGltfBvhGpuData(
   const triCount = triWrite;
   if (triCount === 0) return null;
 
-  // Pack all diffuse/albedo textures into a single 2D atlas
-  const albedoAtlasTex = packAlbedoAtlas(extractedMaterials, atlasSize);
+  // Pack diffuse albedo, RGB emissive, and PBR maps into dedicated lossless native-resolution atlases
+  const albedoAtlasTex = packColorAtlas(extractedMaterials, 'albedo', atlasSize);
+  const emissiveAtlasTex = packColorAtlas(extractedMaterials, 'emissive', atlasSize);
+  const pbrAtlasTex = packPbrAtlas(extractedMaterials, Math.min(atlasSize, 2048));
+
+  // Build emissive point lights ONLY after packPbrAtlas has verified real non-black emission
+  for (let i = 0; i < triCount; i++) {
+    const mIdx = matIdxArr[i];
+    const mInfo = extractedMaterials[mIdx];
+    if (
+      mInfo &&
+      !mInfo.hasEmissiveMap &&
+      (mInfo.emissive[0] + mInfo.emissive[1] + mInfo.emissive[2]) > 0.35
+    ) {
+      const acc = emAccum.get(mIdx);
+      if (acc) {
+        acc.sumX += triCenX[i];
+        acc.sumY += triCenY[i];
+        acc.sumZ += triCenZ[i];
+        acc.count++;
+      } else {
+        emAccum.set(mIdx, {
+          sumX: triCenX[i],
+          sumY: triCenY[i],
+          sumZ: triCenZ[i],
+          count: 1,
+          col: [...mInfo.emissive] as [number, number, number],
+        });
+      }
+    }
+  }
 
   // Build Iterative Binned-SAH BVH (8 bins, leaf <= 4 triangles)
   const triOrder = new Int32Array(triCount);
@@ -945,16 +1456,22 @@ export function buildGltfBvhGpuData(
     attrBuf[aOff + 15] = 0;
   }
 
-  // 4) Material Table: 4 texels wide x matCount rows
+  // 4) Material Table: 6 texels wide x matCount rows
+  //    col 0 (m0): baseColor.rgb, opacity (negative -1.0 encodes strictly OPAQUE material!)
+  //    col 1 (m1): roughness, metalness, ior, transmission
+  //    col 2 (m2): emissive.rgb, alphaCutoff
+  //    col 3 (m3): albedo atlasRect (u0, v0, u1, v1)
+  //    col 4 (m4): pbr atlasRect (u0, v0, u1, v1) — G=roughness, B=metalness, A=ao
+  //    col 5 (m5): emissive RGB atlasRect (u0, v0, u1, v1) inside emissiveAtlasTex
   const matCount = Math.max(1, extractedMaterials.length);
-  const matBuf = new Float32Array(4 * matCount * 4);
+  const matBuf = new Float32Array(6 * matCount * 4);
   for (let m = 0; m < extractedMaterials.length; m++) {
     const info = extractedMaterials[m];
-    const o = m * 16;
+    const o = m * 24;
     matBuf[o + 0] = info.baseColor[0];
     matBuf[o + 1] = info.baseColor[1];
     matBuf[o + 2] = info.baseColor[2];
-    matBuf[o + 3] = info.opacity;
+    matBuf[o + 3] = info.isTransparent ? info.opacity : -1.0;
 
     matBuf[o + 4] = info.roughness;
     matBuf[o + 5] = info.metalness;
@@ -970,12 +1487,22 @@ export function buildGltfBvhGpuData(
     matBuf[o + 13] = info.atlasRect[1];
     matBuf[o + 14] = info.atlasRect[2];
     matBuf[o + 15] = info.atlasRect[3];
+
+    matBuf[o + 16] = info.pbrAtlasRect[0];
+    matBuf[o + 17] = info.pbrAtlasRect[1];
+    matBuf[o + 18] = info.pbrAtlasRect[2];
+    matBuf[o + 19] = info.pbrAtlasRect[3];
+
+    matBuf[o + 20] = info.emissiveAtlasRect[0];
+    matBuf[o + 21] = info.emissiveAtlasRect[1];
+    matBuf[o + 22] = info.emissiveAtlasRect[2];
+    matBuf[o + 23] = info.emissiveAtlasRect[3];
   }
 
   const bvhNodesTex = createFloatDataTex(nodeBuf, W, nodeH);
   const triPosTex = createFloatDataTex(posBuf, W, posH);
   const triAttrTex = createFloatDataTex(attrBuf, W, attrH);
-  const matDataTex = createFloatDataTex(matBuf, 4, matCount);
+  const matDataTex = createFloatDataTex(matBuf, 6, matCount);
 
   const emissiveLights: GltfEmissiveLight[] = Array.from(emAccum.values())
     .sort((a, b) => b.count - a.count)
@@ -1097,6 +1624,8 @@ export function buildGltfBvhGpuData(
     triAttrTex.dispose();
     matDataTex.dispose();
     albedoAtlasTex.dispose();
+    emissiveAtlasTex.dispose();
+    pbrAtlasTex.dispose();
   };
 
   return {
@@ -1112,6 +1641,8 @@ export function buildGltfBvhGpuData(
     triAttrTex,
     matDataTex,
     albedoAtlasTex,
+    emissiveAtlasTex,
+    pbrAtlasTex,
     emissiveLights,
     raycastLocal,
     dispose,

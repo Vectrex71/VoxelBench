@@ -4553,6 +4553,14 @@ export default function App() {
               onLoadNativeGltfFiles={handleLoadNativeGltfFiles}
               onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
               onClearNativeGltfStage={handleClearNativeGltfStage}
+              clips={clips}
+              activeClipId={activeClipId}
+              onSelectClip={(clipId) => {
+                handleSelectClip(clipId);
+                setIsPlaying(true);
+              }}
+              isPlaying={isPlaying}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
             />
           )}
 

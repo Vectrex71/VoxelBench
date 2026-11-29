@@ -11,6 +11,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  Film,
   FolderOpen,
   Image as ImageIcon,
   Layers,
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AnimationClip,
   CameraBookmark,
   RenderSettings,
   RenderStudioFloorMode,
@@ -70,9 +72,15 @@ interface ShowcaseOverlayProps {
   onLoadNativeGltfFiles?: (files: File[]) => Promise<void>;
   onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
   onClearNativeGltfStage?: () => void;
+  // Voxel Rig Animation controls in Showcase Mode
+  clips?: AnimationClip[];
+  activeClipId?: string;
+  onSelectClip?: (clipId: string) => void;
+  isPlaying?: boolean;
+  onTogglePlay?: () => void;
 }
 
-type ShowcaseTab = 'views' | 'lighting' | 'stage' | 'gltf';
+type ShowcaseTab = 'views' | 'animate' | 'lighting' | 'stage' | 'gltf';
 
 export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   projectName,
@@ -98,6 +106,11 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   onLoadNativeGltfFiles,
   onUpdateNativeGltfSettings,
   onClearNativeGltfStage,
+  clips = [],
+  activeClipId,
+  onSelectClip,
+  isPlaying = false,
+  onTogglePlay,
 }) => {
   const [activeTab, setActiveTab] = useState<ShowcaseTab>('views');
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -183,6 +196,14 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   const currentFloor: RenderStudioFloorMode = renderSettings.studioFloorMode || 'matte';
   const currentPedestal: StudioPedestalStyle = renderSettings.studioPedestal || 'none';
   const currentPedestalColor = renderSettings.studioPedestalColor || '#1e222b';
+  const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
+  const gltfClipCount = nativeGltfAsset?.animationMetas.length ?? 0;
+  const voxelClipCount = isSoloGltf ? 0 : clips.length;
+  const totalModelAnimCount = gltfClipCount + voxelClipCount;
+  const isModelAnimPlaying = nativeGltfAsset
+    ? Boolean(nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0) ||
+      (nativeGltfSettings.showWithVoxels && isPlaying)
+    : isPlaying;
 
   const commitBookmark = () => {
     const trimmed = newBookmarkName.trim() || `View ${bookmarks.length + 1}`;
@@ -366,15 +387,15 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
             }`}
           >
             {/* Dock Header Bar */}
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#232833]">
-            <div className="flex items-center space-x-1">
+            <div className="flex items-center justify-between px-3 py-1.5 border-b border-[#232833] gap-2">
+            <div className="flex items-center space-x-1 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('views');
                   setDockCollapsed(false);
                 }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   activeTab === 'views' && !dockCollapsed
                     ? 'bg-[#223044] text-white border border-[#3a5273]'
                     : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
@@ -386,17 +407,37 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setActiveTab('animate');
+                  setDockCollapsed(false);
+                }}
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === 'animate' && !dockCollapsed
+                    ? 'bg-[#223044] text-white border border-[#3a5273]'
+                    : isModelAnimPlaying
+                      ? 'text-emerald-300 hover:text-white border border-emerald-500/40 bg-emerald-950/30'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+                title="Select and play model animations"
+              >
+                <Film className="w-3 h-3 text-violet-400" />
+                <span>
+                  Animate{totalModelAnimCount > 0 ? ` (${totalModelAnimCount})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setActiveTab('lighting');
                   setDockCollapsed(false);
                 }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   activeTab === 'lighting' && !dockCollapsed
                     ? 'bg-[#223044] text-white border border-[#3a5273]'
                     : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                 }`}
               >
                 <Sun className="w-3 h-3 text-amber-400" />
-                <span>Studio Lights</span>
+                <span>Lights</span>
               </button>
               <button
                 type="button"
@@ -404,14 +445,14 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                   setActiveTab('stage');
                   setDockCollapsed(false);
                 }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                   activeTab === 'stage' && !dockCollapsed
                     ? 'bg-[#223044] text-white border border-[#3a5273]'
                     : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                 }`}
               >
                 <Layers className="w-3 h-3 text-emerald-400" />
-                <span>Pedestal &amp; Floor</span>
+                <span>Stage</span>
               </button>
               {onLoadNativeGltfFiles && (
                 <button
@@ -420,30 +461,61 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                     setActiveTab('gltf');
                     setDockCollapsed(false);
                   }}
-                  className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                     activeTab === 'gltf' && !dockCollapsed
                       ? 'bg-[#223044] text-white border border-[#3a5273]'
                       : nativeGltfAsset
                         ? 'text-sky-300 hover:text-white border border-sky-500/40 bg-[#17212e]'
                         : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                   }`}
-                  title="Native glTF / GLB Showcase Stage (Unvoxelized Lighttracer Mode)"
+                  title="Native glTF / GLB Showcase Stage"
                 >
                   <Box className="w-3 h-3 text-sky-400" />
-                  <span>glTF Stage</span>
+                  <span>glTF</span>
                 </button>
               )}
             </div>
 
-            {/* Auto-Orbit Turntable Controls */}
-            <div className="flex items-center space-x-2">
+            {/* Quick Playback + Auto-Orbit Turntable Controls */}
+            <div className="flex items-center space-x-1.5 shrink-0">
+              {totalModelAnimCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (nativeGltfAsset && gltfClipCount > 0 && onUpdateNativeGltfSettings) {
+                      const willPlay = !(nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0);
+                      onUpdateNativeGltfSettings({
+                        animPlaying: willPlay,
+                        ...(willPlay && nativeGltfSettings.activeClipIndex < 0 ? { activeClipIndex: 0 } : {}),
+                      });
+                    } else if (onTogglePlay) {
+                      onTogglePlay();
+                    }
+                    sounds.playClick();
+                  }}
+                  className={`flex items-center space-x-1 px-2 py-1 text-[11px] font-medium border whitespace-nowrap transition-colors ${
+                    isModelAnimPlaying
+                      ? 'bg-[#223044] text-white border-[#4da3ff]'
+                      : 'bg-[#1a1e26] text-zinc-300 hover:text-white border-[#2a2f3a]'
+                  }`}
+                  title={isModelAnimPlaying ? 'Pause Model Animation' : 'Play Model Animation'}
+                >
+                  {isModelAnimPlaying ? (
+                    <Pause className="w-3 h-3 text-[#4da3ff]" />
+                  ) : (
+                    <Play className="w-3 h-3 fill-current text-violet-400" />
+                  )}
+                  <span>{isModelAnimPlaying ? 'Pause' : 'Anim'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
                   onToggleAutoOrbit();
                   sounds.playClick();
                 }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border whitespace-nowrap transition-colors ${
                   autoOrbit
                     ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/60'
                     : 'bg-[#1a1e26] text-zinc-300 hover:text-white border-[#2a2f3a]'
@@ -451,7 +523,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 title="Toggle Smooth Auto-Orbit Turntable (Space)"
               >
                 {autoOrbit ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 fill-current" />}
-                <span>Auto-Orbit</span>
+                <span>Orbit</span>
               </button>
 
               {autoOrbit && (
@@ -463,7 +535,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                     step={0.05}
                     value={orbitSpeed}
                     onChange={(e) => onChangeOrbitSpeed(parseFloat(e.target.value))}
-                    className="w-16 accent-[#4da3ff] cursor-pointer"
+                    className="w-14 accent-[#4da3ff] cursor-pointer"
                     title="Auto-Orbit Speed"
                   />
                   <span className="font-mono text-[10px] text-zinc-400 w-7">
@@ -603,7 +675,180 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 </div>
               )}
 
-              {/* TAB 2: 1-CLICK STUDIO LIGHTING, CLOUD SKY & VOLUMETRIC GOD-RAYS */}
+              {/* TAB 2: MODEL ANIMATION SELECTOR (Native glTF Clips + Voxel Rig Clips) */}
+              {activeTab === 'animate' && (
+                <div className="space-y-2.5">
+                  {nativeGltfAsset ? (
+                    nativeGltfAsset.animationMetas.length > 0 ? (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateNativeGltfSettings?.({
+                                activeClipIndex: -1,
+                                animPlaying: false,
+                              });
+                              sounds.playClick();
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                              nativeGltfSettings.activeClipIndex < 0
+                                ? 'bg-[#223044] border-[#4da3ff] text-white'
+                                : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
+                            }`}
+                          >
+                            Bind Pose
+                          </button>
+                          {nativeGltfAsset.animationMetas.map((clip) => {
+                            const isSelected = nativeGltfSettings.activeClipIndex === clip.index;
+                            return (
+                              <button
+                                key={clip.index}
+                                type="button"
+                                onClick={() => {
+                                  onUpdateNativeGltfSettings?.({
+                                    activeClipIndex: clip.index,
+                                    animPlaying: true,
+                                  });
+                                  sounds.playClick();
+                                }}
+                                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#223044] border-[#4da3ff] text-white'
+                                    : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
+                                }`}
+                              >
+                                <span className="truncate max-w-[160px]">{clip.name}</span>
+                                <span className="font-mono text-[9px] text-zinc-400">
+                                  {clip.duration.toFixed(1)}s
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#232833]">
+                          <div className="flex items-center space-x-2">
+                            <button
+                              type="button"
+                              disabled={nativeGltfSettings.activeClipIndex < 0}
+                              onClick={() => {
+                                onUpdateNativeGltfSettings?.({
+                                  animPlaying: !nativeGltfSettings.animPlaying,
+                                });
+                                sounds.playClick();
+                              }}
+                              className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-100 disabled:opacity-40 transition-colors"
+                            >
+                              {nativeGltfSettings.animPlaying ? (
+                                <Pause className="w-3 h-3 text-[#4da3ff]" />
+                              ) : (
+                                <Play className="w-3 h-3 fill-current text-emerald-400" />
+                              )}
+                              <span>{nativeGltfSettings.animPlaying ? 'Pause' : 'Play'}</span>
+                            </button>
+
+                            {isPathTracer &&
+                              nativeGltfSettings.animPlaying &&
+                              nativeGltfSettings.activeClipIndex >= 0 && (
+                                <span className="text-[10px] text-zinc-400">
+                                  Realtime PBR while playing · Pause for GI Path Tracing
+                                </span>
+                              )}
+                          </div>
+
+                          <div className="flex items-center space-x-2">
+                            <span className="text-[10px] text-zinc-400">Speed</span>
+                            <input
+                              type="range"
+                              min={0.25}
+                              max={2.0}
+                              step={0.05}
+                              value={nativeGltfSettings.animSpeed}
+                              onChange={(e) =>
+                                onUpdateNativeGltfSettings?.({
+                                  animSpeed: parseFloat(e.target.value),
+                                })
+                              }
+                              className="w-24 accent-[#4da3ff] cursor-pointer"
+                            />
+                            <span className="font-mono text-[10px] text-zinc-200 w-9">
+                              {nativeGltfSettings.animSpeed.toFixed(2)}×
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-[#101319] border border-[#262b35] px-3 py-2 text-[11px] text-zinc-400">
+                        This glTF model contains no embedded animation clips.
+                      </div>
+                    )
+                  ) : null}
+
+                  {(!nativeGltfAsset || nativeGltfSettings.showWithVoxels) && (
+                    <div className={nativeGltfAsset ? 'pt-2 border-t border-[#232833] space-y-2' : 'space-y-2'}>
+                      {clips.length > 0 ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {clips.map((clip) => {
+                              const isSelected = clip.id === activeClipId;
+                              return (
+                                <button
+                                  key={clip.id}
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectClip?.(clip.id);
+                                    sounds.playClick();
+                                  }}
+                                  className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                                    isSelected
+                                      ? 'bg-[#223044] border-[#4da3ff] text-white'
+                                      : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
+                                  }`}
+                                >
+                                  <span className="truncate max-w-[160px]">{clip.name}</span>
+                                  <span className="font-mono text-[9px] text-zinc-400">
+                                    {clip.duration.toFixed(1)}s
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {onTogglePlay && (
+                            <div className="flex items-center justify-between pt-1.5 border-t border-[#232833]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onTogglePlay();
+                                  sounds.playClick();
+                                }}
+                                className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-100 transition-colors"
+                              >
+                                {isPlaying ? (
+                                  <Pause className="w-3 h-3 text-[#4da3ff]" />
+                                ) : (
+                                  <Play className="w-3 h-3 fill-current text-emerald-400" />
+                                )}
+                                <span>{isPlaying ? 'Pause Clip' : 'Play Clip'}</span>
+                              </button>
+                              <span className="text-[10px] text-zinc-500">
+                                Select any clip to showcase model motion
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="bg-[#101319] border border-[#262b35] px-3 py-2 text-[11px] text-zinc-400">
+                          No animation clips in this scene yet. Create clips in Animate mode.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: 1-CLICK STUDIO LIGHTING, CLOUD SKY & VOLUMETRIC GOD-RAYS */}
               {activeTab === 'lighting' && (
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -999,66 +1244,6 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                           />
                         </label>
                       </div>
-
-                      {nativeGltfAsset.animationMetas.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#232833]">
-                          <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">
-                            Animation
-                          </span>
-                          <select
-                            value={nativeGltfSettings.activeClipIndex}
-                            onChange={(e) =>
-                              onUpdateNativeGltfSettings?.({
-                                activeClipIndex: parseInt(e.target.value, 10),
-                              })
-                            }
-                            className="bg-[#0f1116] border border-[#2c3340] px-2 py-0.5 text-[10px] text-zinc-100 outline-none"
-                          >
-                            <option value={-1}>Bind Pose (Static)</option>
-                            {nativeGltfAsset.animationMetas.map((clip) => (
-                              <option key={clip.index} value={clip.index}>
-                                {clip.name} ({clip.duration.toFixed(1)}s)
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={nativeGltfSettings.activeClipIndex < 0}
-                            onClick={() =>
-                              onUpdateNativeGltfSettings?.({
-                                animPlaying: !nativeGltfSettings.animPlaying,
-                              })
-                            }
-                            className="flex items-center space-x-1 px-2 py-0.5 text-[10px] bg-[#1a1e26] border border-[#2f3542] text-zinc-200 hover:text-white disabled:opacity-40"
-                          >
-                            {nativeGltfSettings.animPlaying ? (
-                              <Pause className="w-3 h-3" />
-                            ) : (
-                              <Play className="w-3 h-3 fill-current" />
-                            )}
-                            <span>{nativeGltfSettings.animPlaying ? 'Pause' : 'Play'}</span>
-                          </button>
-                          <div className="flex items-center space-x-1.5 ml-auto">
-                            <span className="text-[10px] text-zinc-400">Speed</span>
-                            <input
-                              type="range"
-                              min={0.25}
-                              max={2.0}
-                              step={0.05}
-                              value={nativeGltfSettings.animSpeed}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({
-                                  animSpeed: parseFloat(e.target.value),
-                                })
-                              }
-                              className="w-16 accent-[#4da3ff] cursor-pointer"
-                            />
-                            <span className="font-mono text-[10px] text-zinc-300 w-8">
-                              {nativeGltfSettings.animSpeed.toFixed(2)}×
-                            </span>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
 

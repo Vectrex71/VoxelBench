@@ -566,17 +566,6 @@ export async function loadGltfAssetFromFiles(
     for (const url of blobUrls) URL.revokeObjectURL(url);
     const msg = (err as Error)?.message || 'Failed to parse glTF/GLB asset.';
     throw new Error(`Could not load "${primary.originalName}": ${msg}`);
-  } finally {
-    // Wait briefly before revoking so any async ImageBitmaps finish decoding cleanly
-    window.setTimeout(() => {
-      for (const url of blobUrls) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // ignore
-        }
-      }
-    }, 3000);
   }
 
   const rawScene = gltf.scene || gltf.scenes?.[0] || new THREE.Group();
@@ -629,6 +618,65 @@ export async function loadGltfAssetFromFiles(
       }
     }
   });
+
+  // Ensure all HTMLImageElement textures are completely decoded before returning (prevents white atlas race in GI Path Tracer)
+  const imageWaitPromises: Promise<void>[] = [];
+  for (const tex of textureSet) {
+    const img = (tex.image ?? (tex as unknown as { source?: { data?: unknown } }).source?.data) as unknown;
+    if (typeof HTMLImageElement !== 'undefined' && img instanceof HTMLImageElement) {
+      if (!img.complete || img.naturalWidth === 0) {
+        imageWaitPromises.push(
+          new Promise<void>((resolve) => {
+            const done = () => {
+              tex.needsUpdate = true;
+              resolve();
+            };
+            const timer = window.setTimeout(done, 2500);
+            img.addEventListener(
+              'load',
+              () => {
+                window.clearTimeout(timer);
+                if (typeof img.decode === 'function') {
+                  img.decode().catch(() => undefined).finally(done);
+                } else {
+                  done();
+                }
+              },
+              { once: true }
+            );
+            img.addEventListener(
+              'error',
+              () => {
+                window.clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+          })
+        );
+      } else if (typeof img.decode === 'function') {
+        imageWaitPromises.push(
+          img.decode().catch(() => undefined).then(() => {
+            tex.needsUpdate = true;
+          })
+        );
+      }
+    }
+  }
+  if (imageWaitPromises.length > 0) {
+    await Promise.all(imageWaitPromises);
+  }
+
+  // Revoke temporary blob URLs safely after all texture images have finished decoding
+  window.setTimeout(() => {
+    for (const url of blobUrls) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    }
+  }, 3000);
 
   // Compute bounding box & normalize onto the VoxelBench Studio Stage (bottom-center at 0,0,0)
   const stageRoot = new THREE.Group();
