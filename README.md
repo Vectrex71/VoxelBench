@@ -1,5 +1,7 @@
 # VoxelBench
 
+<img width="960" height="640" alt="Splash (1)" src="https://github.com/user-attachments/assets/a76f4e63-5068-4987-832b-05b2add65ac8" />
+
 **A cross-platform, local-first WebGL2 Voxel Workstation for sculpting, PBR painting, skeletal animation, and GPU Global Illumination path tracing — right in your browser or as an installable PWA.**
 
 ![VoxelBench Workstation](public/Screenshot.jpg)
@@ -16,6 +18,8 @@ VoxelBench brings a complete pure-voxel creation pipeline to **Windows, macOS, L
 - **Selections, Stamps & Booleans:** Box (`V`), Magic Wand (`G`), Color Select (`C`), 3D Copy/Cut/Paste (`Ctrl+C/X/V`), Move/Rotate Gizmo (`W/E/Q`), reusable Voxel Stamps, and Boolean operations (Union, Subtract, Intersect).
 - **Scene Outliner & World Builder:** Hierarchical multi-part scenes, drag-and-drop parenting, part isolation (`I`), linked mirror duplicates, array cloning, procedural generators (trees, rocks, clouds, roads, facades), and a built-in kitbash library.
 
+<img width="1919" height="1026" alt="Screenshot 2026-11-29 17 22 18" src="https://github.com/user-attachments/assets/00d5004f-a214-43b4-a9d3-2509d2de3e3e" />
+
 ### 2. Surface Paint & Physical PBR Materials
 - **Surface Tools:** Surface Brush, Flood Fill, Color Replace, Eyedropper, and an **Auto-Biome Painter** (procedural grass, rock, snow, desert, and moss gradients by slope & height).
 - **Physical Materials (`Matter`):** Assign **Matte**, **Metal**, **Glass**, **Emissive (Glow)**, or **Animated Water** to any of the 256 palette slots with per-material Roughness, Metalness, Emission Strength, IOR, and Transparency.
@@ -24,6 +28,8 @@ VoxelBench brings a complete pure-voxel creation pipeline to **Windows, macOS, L
 - **Articulated Voxel Rigs:** Set joint pivot points per part, build parent-child bone hierarchies, and manage multiple animation clips (*Idle, Walk, Attack, …*) in the bottom Timeline.
 - **Animator QoL:** Keyframe easing curves (Linear, Ease In/Out, Bounce), Onion Skinning (previous/next pose ghosts), and Inverse Symmetry for walk cycles.
 - **3D Camera Paths & Multi-Cam Director:** Catmull-Rom spline flythroughs, multi-camera cut tracks, time remapping, and animated atmosphere/sun keyframes exported directly to **MP4, WebM, or GIF**.
+
+<img width="1919" height="1026" alt="Screenshot 2026-11-29 17 28 18" src="https://github.com/user-attachments/assets/4931e4e2-e75c-47d8-a734-c75e0c5e74fa" />
 
 ### 4. Studio Render, GI Path Tracer & Voxel FX
 - **Dual Render Engines:** Instant **Real-Time PBR** with soft PCF shadows and studio IBL reflections, plus a progressive **WebGL2 Global Illumination Path Tracer** with Material-ID + Normal + Depth À-Trous Wavelet Denoising.
@@ -35,7 +41,9 @@ VoxelBench brings a complete pure-voxel creation pipeline to **Windows, macOS, L
 - **Local Project Library:** Instant browser-internal project shelf (IndexedDB) with visual thumbnails, supporting 1-click **Overwrite** or **Save Copy**.
 - **Searchable Manual & Interactive VoxBot Tour:** Built-in searchable Studio Manual plus **VoxBot**, a floating hover-robot that flies across the interface to point out key panels and controls.
 
----
+
+<img width="1919" height="1026" alt="Screenshot 2026-11-29 17 24 21" src="https://github.com/user-attachments/assets/5489e743-80a5-427e-85c4-2d9212c51608" />
+
 
 ## Supported Formats
 
