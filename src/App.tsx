@@ -3545,6 +3545,11 @@ export default function App() {
       if (isShowcaseMode) {
         if (e.key === 'Escape') {
           e.preventDefault();
+          if (isPickingFocus) {
+            setIsPickingFocus(false);
+            sounds.playClick();
+            return;
+          }
           setIsShowcaseMode(false);
           setShowcaseHudHidden(false);
           setPersona(preShowcasePersonaRef.current);
@@ -3704,7 +3709,7 @@ export default function App() {
       window.removeEventListener('keydown', handleUndoRedoKeyDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showLanding, isShowcaseMode, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, isPickingColor, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
+  }, [showLanding, isShowcaseMode, isPickingFocus, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, isPickingColor, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
 
   // PRES-1: Showcase & Camera Bookmark Handlers
   const handleEnterShowcase = useCallback(() => {
@@ -4561,6 +4566,8 @@ export default function App() {
               }}
               isPlaying={isPlaying}
               onTogglePlay={() => setIsPlaying((p) => !p)}
+              isPickingFocus={isPickingFocus}
+              onTogglePickFocus={setIsPickingFocus}
             />
           )}
 

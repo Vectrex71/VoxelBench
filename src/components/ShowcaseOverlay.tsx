@@ -5,10 +5,13 @@
 
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
+  Aperture,
+  Bookmark,
   Box,
   Camera,
   ChevronDown,
   Cpu,
+  Crosshair,
   Eye,
   EyeOff,
   Film,
@@ -28,6 +31,9 @@ import {
 import {
   AnimationClip,
   CameraBookmark,
+  RenderAspectRatio,
+  RenderFocusMode,
+  RenderResolutionPreset,
   RenderSettings,
   RenderStudioFloorMode,
   StudioPedestalStyle,
@@ -45,6 +51,7 @@ import {
   STUDIO_PEDESTAL_SWATCHES,
 } from '../utils/studioPresets';
 import { TIME_OF_DAY_PRESETS } from '../utils/atmosphere';
+import { getRenderExportDimensions } from '../utils/renderConfig';
 import { sounds } from '../utils/audio';
 
 interface ShowcaseOverlayProps {
@@ -78,9 +85,12 @@ interface ShowcaseOverlayProps {
   onSelectClip?: (clipId: string) => void;
   isPlaying?: boolean;
   onTogglePlay?: () => void;
+  // Interactive Focus Target X picking
+  isPickingFocus?: boolean;
+  onTogglePickFocus?: (picking: boolean) => void;
 }
 
-type ShowcaseTab = 'views' | 'animate' | 'lighting' | 'stage' | 'gltf';
+type ShowcaseTab = 'views' | 'camera' | 'animate' | 'lighting' | 'stage' | 'gltf';
 
 export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   projectName,
@@ -111,6 +121,8 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   onSelectClip,
   isPlaying = false,
   onTogglePlay,
+  isPickingFocus = false,
+  onTogglePickFocus,
 }) => {
   const [activeTab, setActiveTab] = useState<ShowcaseTab>('views');
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -175,7 +187,17 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
     return () => {
       observer?.disconnect();
     };
-  }, [hudHidden, activeTab, bookmarks.length, savingBookmark, nativeGltfAsset?.id, gltfError]);
+  }, [
+    hudHidden,
+    activeTab,
+    bookmarks.length,
+    savingBookmark,
+    nativeGltfAsset?.id,
+    gltfError,
+    renderSettings.focusMode,
+    renderSettings.bloomGlow,
+    renderSettings.dofEnabled,
+  ]);
 
   useLayoutEffect(() => {
     if (prevCollapsedRef.current !== dockCollapsed) {
@@ -204,6 +226,15 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
     ? Boolean(nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0) ||
       (nativeGltfSettings.showWithVoxels && isPlaying)
     : isPlaying;
+  const currentAspect: RenderAspectRatio = renderSettings.aspectRatio || '16:9';
+  const currentResolution: RenderResolutionPreset = renderSettings.resolutionPreset || '1080p';
+  const currentFocusMode: RenderFocusMode = renderSettings.focusMode || 'off';
+  const showcaseExportDims = getRenderExportDimensions(
+    currentAspect,
+    currentResolution,
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+    typeof window !== 'undefined' ? window.innerHeight : 720
+  );
 
   const commitBookmark = () => {
     const trimmed = newBookmarkName.trim() || `View ${bookmarks.length + 1}`;
@@ -348,7 +379,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
       <div className="flex flex-col items-center pointer-events-none">
         <div
           key={animMode !== 'none' ? `showcase-dock-anim-${animKey}` : 'showcase-dock-static'}
-          className={`flex flex-col items-center w-full max-w-[760px] origin-bottom ${animClass}`}
+          className={`flex flex-col items-center w-full max-w-[820px] origin-bottom ${animClass}`}
           style={
             {
               '--dock-hide-y': `${hideOffsetPx}px`,
@@ -401,8 +432,26 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                     : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                 }`}
               >
-                <Camera className="w-3 h-3 text-[#4da3ff]" />
+                <Bookmark className="w-3 h-3 text-[#4da3ff]" />
                 <span>Views ({bookmarks.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('camera');
+                  setDockCollapsed(false);
+                }}
+                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === 'camera' && !dockCollapsed
+                    ? 'bg-[#223044] text-white border border-[#3a5273]'
+                    : currentFocusMode !== 'off' || renderSettings.dofEnabled
+                      ? 'text-cyan-300 hover:text-white border border-cyan-500/40 bg-cyan-950/30'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+                title="Frame ratio, resolution, lens FOV, exposure, bloom, focus & depth of field"
+              >
+                <Aperture className="w-3 h-3 text-cyan-400" />
+                <span>Camera</span>
               </button>
               <button
                 type="button"
@@ -675,7 +724,333 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 </div>
               )}
 
-              {/* TAB 2: MODEL ANIMATION SELECTOR (Native glTF Clips + Voxel Rig Clips) */}
+              {/* TAB 2: CAMERA (Frame & Resolution, Lens & Exposure, Focus & Depth of Field) */}
+              {activeTab === 'camera' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Column 1: Frame & Resolution */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Frame &amp; Resolution
+                      </span>
+                      <span className="font-mono text-[10px] text-[#4da3ff]">
+                        {showcaseExportDims.width}×{showcaseExportDims.height}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 bg-[#101319] border border-[#2a2f3a] text-[10px]">
+                      {(['free', '16:9', '9:16', '1:1'] as RenderAspectRatio[]).map((ratio) => (
+                        <button
+                          key={ratio}
+                          type="button"
+                          onClick={() => {
+                            onUpdateRenderSettings({ aspectRatio: ratio });
+                            sounds.playClick();
+                          }}
+                          className={`py-1 border-r last:border-r-0 border-[#2a2f3a] font-mono transition-colors ${
+                            currentAspect === ratio
+                              ? 'bg-[#223044] text-white font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {ratio === 'free' ? 'Free' : ratio}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-5 bg-[#101319] border border-[#2a2f3a] text-[10px]">
+                      {(['720p', '1080p', '1440p', '4k', '8k'] as RenderResolutionPreset[]).map((res) => (
+                        <button
+                          key={res}
+                          type="button"
+                          onClick={() => {
+                            onUpdateRenderSettings({ resolutionPreset: res });
+                            sounds.playClick();
+                          }}
+                          className={`py-1 border-r last:border-r-0 border-[#2a2f3a] font-mono uppercase transition-colors ${
+                            currentResolution === res
+                              ? 'bg-[#223044] text-white font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Column 2: Lens, Exposure & Bloom */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Lens &amp; Exposure
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                        <span>Camera FOV</span>
+                        <span className="font-mono text-zinc-200">{renderSettings.fov}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={85}
+                        step={1}
+                        value={renderSettings.fov}
+                        onChange={(e) =>
+                          onUpdateRenderSettings({ fov: parseInt(e.target.value, 10) })
+                        }
+                        className="w-full accent-[#4da3ff] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                        <span>Exposure (GI)</span>
+                        <span className="font-mono text-zinc-200">
+                          {(renderSettings.ptExposure ?? 1.08).toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={1.8}
+                        step={0.04}
+                        value={renderSettings.ptExposure ?? 1.08}
+                        onChange={(e) =>
+                          onUpdateRenderSettings({ ptExposure: parseFloat(e.target.value) })
+                        }
+                        className="w-full accent-[#4da3ff] cursor-pointer"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <label className="flex items-center space-x-1.5 text-[10px] text-zinc-300 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={renderSettings.bloomGlow}
+                          onChange={(e) =>
+                            onUpdateRenderSettings({ bloomGlow: e.target.checked })
+                          }
+                          className="accent-[#4da3ff] cursor-pointer"
+                        />
+                        <span>Bloom</span>
+                      </label>
+                      {renderSettings.bloomGlow && (
+                        <div className="flex items-center space-x-1.5 flex-1 min-w-0">
+                          <input
+                            type="range"
+                            min={0}
+                            max={1.5}
+                            step={0.05}
+                            value={renderSettings.bloomIntensity}
+                            onChange={(e) =>
+                              onUpdateRenderSettings({
+                                bloomIntensity: parseFloat(e.target.value),
+                              })
+                            }
+                            className="w-full accent-[#4da3ff] cursor-pointer"
+                            title="Optical Bloom Strength"
+                          />
+                          <span className="font-mono text-[10px] text-zinc-300 w-7 text-right">
+                            {renderSettings.bloomIntensity.toFixed(1)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Column 3: Focus / Tilt-Shift & Depth of Field */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Focus &amp; Bokeh
+                      </span>
+                      {currentFocusMode === 'off' && (
+                        <label className="flex items-center space-x-1 text-[10px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(renderSettings.dofEnabled)}
+                            onChange={(e) =>
+                              onUpdateRenderSettings({ dofEnabled: e.target.checked })
+                            }
+                            className="accent-[#4da3ff] cursor-pointer"
+                          />
+                          <span>DoF</span>
+                        </label>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          { id: 'off', label: 'Off' },
+                          { id: 'circle', label: 'Circle' },
+                          { id: 'box', label: 'Box' },
+                          { id: 'tiltshift', label: 'Tilt' },
+                        ] as { id: RenderFocusMode; label: string }[]
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            if (m.id === 'off') {
+                              onUpdateRenderSettings({ focusMode: 'off' });
+                              onTogglePickFocus?.(false);
+                            } else {
+                              onUpdateRenderSettings({
+                                focusMode: m.id,
+                                focusShowGuide:
+                                  currentFocusMode === 'off'
+                                    ? true
+                                    : renderSettings.focusShowGuide ?? true,
+                              });
+                            }
+                            sounds.playClick();
+                          }}
+                          className={`py-1 text-[10px] font-medium border transition-colors ${
+                            currentFocusMode === m.id
+                              ? 'bg-[#223044] border-[#4da3ff] text-white'
+                              : 'bg-[#1a1e26] border-[#2a2f3a] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {currentFocusMode !== 'off' ? (
+                      <div className="space-y-1">
+                        <div className="grid grid-cols-3 gap-1">
+                          {onTogglePickFocus && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTogglePickFocus(!isPickingFocus);
+                                sounds.playClick();
+                              }}
+                              className={`flex items-center justify-center space-x-1 py-0.5 text-[10px] border transition-colors ${
+                                isPickingFocus
+                                  ? 'bg-[#4da3ff] border-[#7ec0ff] text-[#090b10] font-semibold'
+                                  : 'bg-[#1a1e26] border-[#2a2f3a] text-zinc-200 hover:border-[#4da3ff]'
+                              }`}
+                            >
+                              <Crosshair className="w-2.5 h-2.5" />
+                              <span>{isPickingFocus ? 'Click…' : 'Set X'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateRenderSettings({ focusPoint: [0.5, 0.5] });
+                              sounds.playClick();
+                            }}
+                            className="py-0.5 text-[10px] bg-[#1a1e26] hover:bg-[#232833] border border-[#2a2f3a] text-zinc-300"
+                          >
+                            Center
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateRenderSettings({
+                                focusShowGuide: renderSettings.focusShowGuide === false,
+                              });
+                              sounds.playClick();
+                            }}
+                            className={`py-0.5 text-[10px] border transition-colors ${
+                              renderSettings.focusShowGuide !== false
+                                ? 'bg-[#1d2532] border-[#3b5272] text-[#7ec0ff]'
+                                : 'bg-[#1a1e26] border-[#2a2f3a] text-zinc-500'
+                            }`}
+                          >
+                            Guide
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="flex justify-between text-[9px] text-zinc-400">
+                              <span>Zone</span>
+                              <span className="font-mono text-zinc-200">
+                                {Math.round((renderSettings.focusSize ?? 0.18) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.04}
+                              max={0.55}
+                              step={0.01}
+                              value={renderSettings.focusSize ?? 0.18}
+                              onChange={(e) =>
+                                onUpdateRenderSettings({ focusSize: parseFloat(e.target.value) })
+                              }
+                              className="w-full accent-[#4da3ff] cursor-pointer"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[9px] text-zinc-400">
+                              <span>Blur</span>
+                              <span className="font-mono text-zinc-200">
+                                {Math.round((renderSettings.focusBlur ?? 0.65) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.05}
+                              max={1.0}
+                              step={0.05}
+                              value={renderSettings.focusBlur ?? 0.65}
+                              onChange={(e) =>
+                                onUpdateRenderSettings({ focusBlur: parseFloat(e.target.value) })
+                              }
+                              className="w-full accent-[#4da3ff] cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ) : renderSettings.dofEnabled ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="flex justify-between text-[9px] text-zinc-400">
+                            <span>Focus Dist</span>
+                            <span className="font-mono text-zinc-200">
+                              {Math.round(renderSettings.dofFocus ?? 48)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={6}
+                            max={160}
+                            step={1}
+                            value={renderSettings.dofFocus ?? 48}
+                            onChange={(e) =>
+                              onUpdateRenderSettings({ dofFocus: parseFloat(e.target.value) })
+                            }
+                            className="w-full accent-[#4da3ff] cursor-pointer"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex justify-between text-[9px] text-zinc-400">
+                            <span>Aperture</span>
+                            <span className="font-mono text-zinc-200">
+                              {Math.round((renderSettings.dofAperture ?? 0.28) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.02}
+                            max={1.0}
+                            step={0.02}
+                            value={renderSettings.dofAperture ?? 0.28}
+                            onChange={(e) =>
+                              onUpdateRenderSettings({ dofAperture: parseFloat(e.target.value) })
+                            }
+                            className="w-full accent-[#4da3ff] cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-zinc-500 pt-0.5">
+                        Select Circle, Box, Tilt-Shift or toggle DoF for lens bokeh.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: MODEL ANIMATION SELECTOR (Native glTF Clips + Voxel Rig Clips) */}
               {activeTab === 'animate' && (
                 <div className="space-y-2.5">
                   {nativeGltfAsset ? (

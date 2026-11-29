@@ -9924,9 +9924,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         </div>
       </div>
 
-      {/* Interactive Renderer Focus / Tilt-Shift ("X" Target & Live Sharp-Zone Guide) */}
-      {persona === 'render' &&
-        !isShowcaseMode &&
+      {/* Interactive Renderer & Showcase Focus / Tilt-Shift ("X" Target & Live Sharp-Zone Guide) */}
+      {(persona === 'render' || isShowcaseMode) &&
         !isPlayMode &&
         ((renderSettings.focusMode || 'off') !== 'off' || isPickingFocus) &&
         (() => {
