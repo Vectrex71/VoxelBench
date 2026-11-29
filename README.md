@@ -1,7 +1,5 @@
 # VoxelBench
 
-<img width="960" height="640" alt="Splash (1)" src="https://github.com/user-attachments/assets/a76f4e63-5068-4987-832b-05b2add65ac8" />
-
 **A cross-platform, local-first WebGL2 Voxel Workstation for sculpting, PBR painting, skeletal animation, and GPU Global Illumination path tracing — right in your browser or as an installable PWA.**
 
 ![VoxelBench Workstation](public/Screenshot.jpg)
