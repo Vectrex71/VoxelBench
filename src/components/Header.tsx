@@ -19,7 +19,6 @@ import {
   Square,
   Library,
   Maximize2,
-  Heart,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
 
@@ -59,7 +58,6 @@ interface HeaderProps {
   onOpenExport: () => void;
   onOpenLanding?: () => void;
   onEnterShowcase?: () => void;
-  onOpenSupport?: () => void;
   showPlayMode?: boolean;
 }
 
@@ -81,7 +79,6 @@ export const Header: React.FC<HeaderProps> = memo(({
   onOpenExport,
   onOpenLanding,
   onEnterShowcase,
-  onOpenSupport,
   showPlayMode = true,
 }) => {
   const personas: { id: WorkspacePersona; label: string; icon: React.ReactNode }[] = [
@@ -275,20 +272,6 @@ export const Header: React.FC<HeaderProps> = memo(({
           <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
           <span>Export</span>
         </button>
-
-        {onOpenSupport && (
-          <button
-            onClick={() => {
-              onOpenSupport();
-              sounds.playClick();
-            }}
-            className="flex items-center justify-center px-2 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-400 hover:text-rose-300 border border-[#2a2e36] hover:border-rose-400/50 transition-colors"
-            title="Support VoxelBench (100% Free & Voluntary)"
-            aria-label="Support VoxelBench"
-          >
-            <Heart className="w-3.5 h-3.5" />
-          </button>
-        )}
       </div>
     </header>
   );

@@ -52,7 +52,7 @@ export const UNIT_SCALE_PRESETS: UnitScaleConfig[] = [
 ];
 
 export function getUnitScaleConfig(preset?: UnitScalePreset): UnitScaleConfig {
-  return UNIT_SCALE_PRESETS.find(p => p.id === preset) || UNIT_SCALE_PRESETS[0];
+  return UNIT_SCALE_PRESETS.find(p => p.id === preset) || UNIT_SCALE_PRESETS[1];
 }
 
 export function getVoxelsPerMeter(preset?: UnitScalePreset): number | null {

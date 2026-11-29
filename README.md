@@ -119,4 +119,4 @@ VoxelBench is 100% free. If it helps your projects and you would like to support
 
 ## License
 
-Released under the [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) license.
+Released under the [MIT License](LICENSE) — completely free for personal and commercial use.

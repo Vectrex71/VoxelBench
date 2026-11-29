@@ -422,14 +422,14 @@ export default function App() {
     sunElevation: 54,
     groundShadow: true,
     groundGrid: true,
-    groundGridBrightness: 0.12,
-    groundGridRange: 1.5,
-    unitScale: 'none',
+    groundGridBrightness: 0.06,
+    groundGridRange: 0.5,
+    unitScale: 'voxedit32',
     showScaleRuler: false,
     cameraProjection: 'perspective',
     editorBgMode: 'gradient',
-    editorBgColor: '#090b10',
-    editorBgColor2: '#1b2230',
+    editorBgColor: '#06070a',
+    editorBgColor2: '#181e28',
     editorBgGradientStyle: 'vertical',
     backdropColor: '#111317',
     backdropMode: 'solid',
@@ -470,8 +470,8 @@ export default function App() {
     focusAspect: 1.35,
     focusShowGuide: true,
     fov: 45,
-    voxelGrid: true,
-    edgeDarkness: 0.08,
+    voxelGrid: false,
+    edgeDarkness: 0,
     studs: false,
     meshingMode: 'greedy',
     ...(initialData.renderSettings || {}),
@@ -4543,7 +4543,6 @@ export default function App() {
             setActiveModal('import');
           }}
           onOpenExport={() => setActiveModal('export')}
-          onOpenSupport={() => setActiveModal('support')}
           onOpenLanding={() => {
             setIsPlayMode(false);
             setShowLanding(true);
@@ -4856,7 +4855,7 @@ export default function App() {
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onFitPartBounds={handleFitPartBounds}
             onFitAllPartsBounds={handleFitAllPartsBounds}
-            unitScale={renderSettings.unitScale || 'none'}
+            unitScale={renderSettings.unitScale || 'voxedit32'}
             isCollapsed={isLeftPanelCollapsed}
             onToggleCollapsed={setIsLeftPanelCollapsed}
             particleEmitters={particleEmitters}
@@ -5050,6 +5049,7 @@ export default function App() {
               setActiveModal(null);
               setShowBotTour(true);
             }}
+            onOpenSupport={() => setActiveModal('support')}
           />
         )}
       </div>
@@ -5069,7 +5069,7 @@ export default function App() {
         turntableConfig={turntableConfig}
         blueprints={blueprints}
         particleEmitters={particleEmitters}
-        unitScale={renderSettings.unitScale || 'none'}
+        unitScale={renderSettings.unitScale || 'voxedit32'}
         projectName={activeNode?.name || 'Untitled Project'}
         onLoadProject={handleLoadProject}
         defaultImportMode={modalImportMode}

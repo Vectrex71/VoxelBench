@@ -103,7 +103,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   onUpdateNodeTransform,
   onFitPartBounds,
   onFitAllPartsBounds,
-  unitScale = 'none',
+  unitScale = 'voxedit32',
   isCollapsed: controlledCollapsed,
   onToggleCollapsed,
   particleEmitters = [],

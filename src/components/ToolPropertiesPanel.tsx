@@ -137,6 +137,7 @@ import {
   Link,
   BookOpen,
   Bot,
+  Heart,
 } from 'lucide-react';
 import { PartsLibraryView } from './PartsLibraryView';
 import { WorldBuilderPanel } from './WorldBuilderPanel';
@@ -415,6 +416,7 @@ interface ToolPropertiesPanelProps {
   onTogglePickColor?: (active: boolean) => void;
   onOpenManual?: () => void;
   onStartTour?: () => void;
+  onOpenSupport?: () => void;
 }
 
 export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
@@ -553,6 +555,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   onTogglePickColor,
   onOpenManual,
   onStartTour,
+  onOpenSupport,
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [showAnimateCameraPath, setShowAnimateCameraPath] = useState(false);
@@ -5938,17 +5941,19 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 onClick={() => {
                   onUpdateRenderSettings({
                     groundGrid: true,
-                    groundGridBrightness: 0.12,
-                    groundGridRange: 1.5,
-                    voxelGrid: true,
-                    edgeDarkness: 0.08,
+                    groundGridBrightness: 0.06,
+                    groundGridRange: 0.5,
+                    voxelGrid: false,
+                    edgeDarkness: 0,
                     studs: false,
+                    unitScale: 'voxedit32',
+                    showScaleRuler: false,
                     groundShadow: true,
                     fov: 45,
                     meshingMode: 'greedy',
                     editorBgMode: 'gradient',
-                    editorBgColor: '#090b10',
-                    editorBgColor2: '#1b2230',
+                    editorBgColor: '#06070a',
+                    editorBgColor2: '#181e28',
                     editorBgGradientStyle: 'vertical',
                   });
                   setSoundEnabled(true);
@@ -5985,7 +5990,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     <div className="flex justify-between text-[10px] mb-0.5">
                       <span className="text-zinc-400">Floor Grid Brightness</span>
                       <span className="font-mono text-zinc-200">
-                        {Math.round((renderSettings.groundGridBrightness ?? 0.12) * 100)}%
+                        {Math.round((renderSettings.groundGridBrightness ?? 0.06) * 100)}%
                       </span>
                     </div>
                     <input
@@ -5993,7 +5998,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       min="0.01"
                       max="1.0"
                       step="0.01"
-                      value={renderSettings.groundGridBrightness ?? 0.12}
+                      value={renderSettings.groundGridBrightness ?? 0.06}
                       onChange={(e) =>
                         onUpdateRenderSettings({ groundGridBrightness: parseFloat(e.target.value) })
                       }
@@ -6004,7 +6009,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     <div className="flex justify-between text-[10px] mb-0.5">
                       <span className="text-zinc-400">Grid Horizon Distance</span>
                       <span className="font-mono text-zinc-200">
-                        {(renderSettings.groundGridRange ?? 1.5).toFixed(1)}×
+                        {(renderSettings.groundGridRange ?? 0.5).toFixed(1)}×
                       </span>
                     </div>
                     <input
@@ -6012,7 +6017,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       min="0.5"
                       max="3.0"
                       step="0.1"
-                      value={renderSettings.groundGridRange ?? 1.5}
+                      value={renderSettings.groundGridRange ?? 0.5}
                       onChange={(e) =>
                         onUpdateRenderSettings({ groundGridRange: parseFloat(e.target.value) })
                       }
@@ -6061,7 +6066,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {UNIT_SCALE_PRESETS.map(preset => {
-                    const active = (renderSettings.unitScale || 'none') === preset.id;
+                    const active = (renderSettings.unitScale || 'voxedit32') === preset.id;
                     const meta =
                       preset.id === 'none'
                         ? { name: 'Voxels', badge: 'Free', Icon: Grid3x3 }
@@ -6203,8 +6208,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         { label: 'Cyber Dusk', c1: '#0a0b16', c2: '#231b35' },
                       ].map(preset => {
                         const active =
-                          (renderSettings.editorBgColor || '#090b10').toLowerCase() === preset.c1 &&
-                          (renderSettings.editorBgColor2 || '#1b2230').toLowerCase() === preset.c2;
+                          (renderSettings.editorBgColor || '#06070a').toLowerCase() === preset.c1 &&
+                          (renderSettings.editorBgColor2 || '#181e28').toLowerCase() === preset.c2;
                         return (
                           <button
                             key={preset.label}
@@ -6240,13 +6245,13 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         <span className="flex items-center space-x-1 font-mono text-[9px] text-zinc-300">
                           <span
                             className="w-3 h-3 border border-white/20 inline-block"
-                            style={{ backgroundColor: renderSettings.editorBgColor || '#090b10' }}
+                            style={{ backgroundColor: renderSettings.editorBgColor || '#06070a' }}
                           />
-                          <span>{(renderSettings.editorBgColor || '#090b10').toUpperCase()}</span>
+                          <span>{(renderSettings.editorBgColor || '#06070a').toUpperCase()}</span>
                         </span>
                         <input
                           type="color"
-                          value={renderSettings.editorBgColor || '#090b10'}
+                          value={renderSettings.editorBgColor || '#06070a'}
                           onChange={(e) =>
                             onUpdateRenderSettings({ editorBgColor: e.target.value, editorBgMode: 'gradient' })
                           }
@@ -6258,13 +6263,13 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         <span className="flex items-center space-x-1 font-mono text-[9px] text-zinc-300">
                           <span
                             className="w-3 h-3 border border-white/20 inline-block"
-                            style={{ backgroundColor: renderSettings.editorBgColor2 || '#1b2230' }}
+                            style={{ backgroundColor: renderSettings.editorBgColor2 || '#181e28' }}
                           />
-                          <span>{(renderSettings.editorBgColor2 || '#1b2230').toUpperCase()}</span>
+                          <span>{(renderSettings.editorBgColor2 || '#181e28').toUpperCase()}</span>
                         </span>
                         <input
                           type="color"
-                          value={renderSettings.editorBgColor2 || '#1b2230'}
+                          value={renderSettings.editorBgColor2 || '#181e28'}
                           onChange={(e) =>
                             onUpdateRenderSettings({ editorBgColor2: e.target.value, editorBgMode: 'gradient' })
                           }
@@ -6283,7 +6288,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           sounds.playClick();
                         }}
                         className={`w-6 h-5 border transition ${
-                          (renderSettings.editorBgColor || '#090b10').toLowerCase() === hex
+                          (renderSettings.editorBgColor || '#06070a').toLowerCase() === hex
                             ? 'border-[#4da3ff] ring-1 ring-[#4da3ff]/60'
                             : 'border-[#2a2e36] hover:border-zinc-400'
                         }`}
@@ -6298,7 +6303,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       <span>Custom</span>
                       <input
                         type="color"
-                        value={renderSettings.editorBgColor || '#090b10'}
+                        value={renderSettings.editorBgColor || '#06070a'}
                         onChange={(e) =>
                           onUpdateRenderSettings({ editorBgColor: e.target.value, editorBgMode: 'solid' })
                         }
@@ -6486,95 +6491,130 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         </div>
       </div>
 
-      {/* Bottom Footer Bar: Manual, Controls/Shortcuts (?) & Workspace Settings */}
+      {/* Bottom Footer Bar: Left-aligned Tools/Help/Settings + Right SYNLABS Logo */}
       <div
         data-tour="bottom-help"
-        className="h-8 px-2 border-t border-[#2a2e36] bg-[#14161a] flex items-center justify-end gap-1.5 shrink-0 relative z-40"
+        className="h-8 px-1.5 border-t border-[#2a2e36] bg-[#14161a] flex items-center justify-between gap-1 shrink-0 relative z-40"
       >
-        {onStartTour && (
-          <button
-            type="button"
-            onClick={() => {
-              setShowShortcutsDrawer(false);
-              onStartTour();
-              sounds.playClick();
-            }}
-            className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-[#4da3ff] hover:border-[#3c424e] transition"
-            title="Start Interactive VoxBot GUI Tour"
-            aria-label="Start VoxBot Tour"
-          >
-            <Bot className="w-3.5 h-3.5" />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {onStartTour && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowShortcutsDrawer(false);
+                onStartTour();
+                sounds.playClick();
+              }}
+              className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-[#4da3ff] hover:border-[#3c424e] transition shrink-0"
+              title="Start Interactive VoxBot GUI Tour"
+              aria-label="Start VoxBot Tour"
+            >
+              <Bot className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-        {onOpenManual && (
+          {onOpenManual && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowShortcutsDrawer(false);
+                onOpenManual();
+                sounds.playClick();
+              }}
+              className="flex items-center space-x-1 px-1.5 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] text-[10px] font-medium whitespace-nowrap transition shrink-0"
+              title="Open Searchable Studio Manual"
+            >
+              <BookOpen className="w-3 h-3" />
+              <span>Manual</span>
+            </button>
+          )}
+
+          {onOpenSupport && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowShortcutsDrawer(false);
+                onOpenSupport();
+                sounds.playClick();
+              }}
+              className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-rose-300 hover:border-rose-400/50 transition shrink-0"
+              title="Support VoxelBench (100% Free & Voluntary)"
+              aria-label="Support VoxelBench"
+            >
+              <Heart className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <a
+            href="https://github.com/Vectrex71/VoxelBench"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => sounds.playClick()}
+            className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] transition shrink-0"
+            title="VoxelBench on GitHub"
+            aria-label="VoxelBench on GitHub"
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+          </a>
+
           <button
             type="button"
             onClick={() => {
-              setShowShortcutsDrawer(false);
-              onOpenManual();
+              setShowShortcutsDrawer(s => !s);
               sounds.playClick();
             }}
-            className="flex items-center space-x-1 px-2 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] text-[10px] font-medium whitespace-nowrap transition"
-            title="Open Searchable Studio Manual"
+            className={`flex items-center justify-center w-6 h-6 border transition shrink-0 ${
+              showShortcutsDrawer
+                ? 'bg-[#253244] border-[#4da3ff] text-white'
+                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+            }`}
+            title={showShortcutsDrawer ? 'Hide Shortcuts (Esc)' : 'Controls & Shortcuts'}
+            aria-label="Controls & Shortcuts"
+            aria-expanded={showShortcutsDrawer}
           >
-            <BookOpen className="w-3 h-3" />
-            <span>Manual</span>
+            <HelpCircle className={`w-3.5 h-3.5 ${showShortcutsDrawer ? 'text-[#4da3ff]' : ''}`} />
           </button>
-        )}
+
+          <button
+            onClick={() => {
+              if (activeTab === 'settings') {
+                setActiveTab(lastNonSettingsTabRef.current);
+              } else {
+                lastNonSettingsTabRef.current = activeTab;
+                setActiveTab('settings');
+              }
+              sounds.playClick();
+            }}
+            className={`flex items-center space-x-1 px-1.5 h-6 border text-[10px] font-medium whitespace-nowrap transition shrink-0 ${
+              activeTab === 'settings'
+                ? 'bg-[#253244] border-[#4da3ff] text-white'
+                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+            }`}
+            title={activeTab === 'settings' ? 'Close Settings' : 'Workspace Settings'}
+          >
+            <Settings className={`w-3 h-3 ${activeTab === 'settings' ? 'text-[#4da3ff]' : ''}`} />
+            <span>Settings</span>
+          </button>
+        </div>
 
         <a
-          href="https://github.com/Vectrex71/VoxelBench"
+          href="https://hj-wuethrich.cv"
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => sounds.playClick()}
-          className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] transition"
-          title="VoxelBench on GitHub"
-          aria-label="VoxelBench on GitHub"
+          className="flex-1 min-w-0 h-6 px-1 border bg-[#121418] border-[#2a2e36] hover:border-[#3c424e] flex items-center justify-center overflow-hidden transition opacity-90 hover:opacity-100"
+          title="SYNLABS — hj-wuethrich.cv"
+          aria-label="SYNLABS"
         >
-          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current" aria-hidden="true">
-            <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-          </svg>
+          <img
+            src="/assets/aistudio/SynLabsLogo_abed967b.png"
+            alt="SYNLABS"
+            className="w-full h-auto max-h-full object-contain block"
+            draggable={false}
+          />
         </a>
-
-        <button
-          type="button"
-          onClick={() => {
-            setShowShortcutsDrawer(s => !s);
-            sounds.playClick();
-          }}
-          className={`flex items-center justify-center w-6 h-6 border transition ${
-            showShortcutsDrawer
-              ? 'bg-[#253244] border-[#4da3ff] text-white'
-              : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-          }`}
-          title={showShortcutsDrawer ? 'Hide Shortcuts (Esc)' : 'Controls & Shortcuts'}
-          aria-label="Controls & Shortcuts"
-          aria-expanded={showShortcutsDrawer}
-        >
-          <HelpCircle className={`w-3.5 h-3.5 ${showShortcutsDrawer ? 'text-[#4da3ff]' : ''}`} />
-        </button>
-
-        <button
-          onClick={() => {
-            if (activeTab === 'settings') {
-              setActiveTab(lastNonSettingsTabRef.current);
-            } else {
-              lastNonSettingsTabRef.current = activeTab;
-              setActiveTab('settings');
-            }
-            sounds.playClick();
-          }}
-          className={`flex items-center space-x-1.5 px-2 h-6 border text-[10px] font-medium whitespace-nowrap transition ${
-            activeTab === 'settings'
-              ? 'bg-[#253244] border-[#4da3ff] text-white'
-              : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-          }`}
-          title={activeTab === 'settings' ? 'Close Settings' : 'Workspace Settings'}
-        >
-          <Settings className={`w-3.5 h-3.5 ${activeTab === 'settings' ? 'text-[#4da3ff]' : ''}`} />
-          <span>Settings</span>
-        </button>
       </div>
       </div>
     </aside>

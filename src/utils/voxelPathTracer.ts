@@ -2648,7 +2648,7 @@ export class VoxelPathTracer {
     u.uAmbientIntensity.value = renderSettings.ambientIntensity ?? 0.7;
     u.uEmissiveMultiplier.value = Math.max(0, renderSettings.emissiveMultiplier ?? 1.0);
     u.uVoxelGrid.value = renderSettings.voxelGrid ? 1.0 : 0.0;
-    u.uEdgeDarkness.value = renderSettings.edgeDarkness ?? 0.08;
+    u.uEdgeDarkness.value = renderSettings.edgeDarkness ?? 0;
 
     const quality = renderSettings.ptQuality || 'balanced';
     const defaultBounces = quality === 'fast' ? 2 : quality === 'ultra' ? 4 : 3;

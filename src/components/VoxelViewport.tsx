@@ -1337,8 +1337,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const rs = renderSettingsRef.current;
     const useRenderBackdrop = forceRenderBackdrop || personaRef.current === 'render';
     const mode = useRenderBackdrop ? (rs.backdropMode || 'solid') : (rs.editorBgMode || 'gradient');
-    const c1 = useRenderBackdrop ? (rs.backdropColor || '#111317') : (rs.editorBgColor || '#090b10');
-    const c2 = useRenderBackdrop ? (rs.backdropColor2 || '#232834') : (rs.editorBgColor2 || '#1b2230');
+    const c1 = useRenderBackdrop ? (rs.backdropColor || '#111317') : (rs.editorBgColor || '#06070a');
+    const c2 = useRenderBackdrop ? (rs.backdropColor2 || '#232834') : (rs.editorBgColor2 || '#181e28');
     const gradStyle = useRenderBackdrop
       ? (rs.backdropGradientStyle || 'vertical')
       : (rs.editorBgGradientStyle || 'vertical');
@@ -2022,8 +2022,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       depthWrite: false,
       side: THREE.DoubleSide,
       uniforms: {
-        uOpacity: { value: renderSettings.groundGridBrightness ?? 0.12 },
-        uFadeRange: { value: renderSettings.groundGridRange ?? 1.5 },
+        uOpacity: { value: renderSettings.groundGridBrightness ?? 0.06 },
+        uFadeRange: { value: renderSettings.groundGridRange ?? 0.5 },
         uColorMinor: { value: new THREE.Color(0xa0abb8) },
         uColorMajor: { value: new THREE.Color(0xdbe4f0) },
         uColorMeter: { value: new THREE.Color(0x60a5fa) },
@@ -5567,10 +5567,10 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       gridHelperRef.current.visible = !isRenderMode && renderSettings.groundGrid;
       const gMat = gridHelperRef.current.material as THREE.ShaderMaterial;
       if (gMat.uniforms?.uOpacity) {
-        gMat.uniforms.uOpacity.value = Math.max(0.01, Math.min(1, renderSettings.groundGridBrightness ?? 0.12));
+        gMat.uniforms.uOpacity.value = Math.max(0.01, Math.min(1, renderSettings.groundGridBrightness ?? 0.06));
       }
       if (gMat.uniforms?.uFadeRange) {
-        gMat.uniforms.uFadeRange.value = Math.max(0.35, Math.min(4.0, renderSettings.groundGridRange ?? 1.5));
+        gMat.uniforms.uFadeRange.value = Math.max(0.35, Math.min(4.0, renderSettings.groundGridRange ?? 0.5));
       }
       if (gMat.uniforms?.uMeterScale) {
         gMat.uniforms.uMeterScale.value =
