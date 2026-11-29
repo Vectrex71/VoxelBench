@@ -4,7 +4,8 @@
 
 ![VoxelBench Workstation](public/Screenshot.jpg)
 
----
+**Try it here:** [VoxelBench](https://Voxelbench.syn-labs.app)
+
 
 ## Highlights
 
@@ -121,7 +122,9 @@ VoxelBench is 100% free. If it helps your projects and you would like to support
 - **GitHub:** [github.com/Vectrex71/VoxelBench](https://github.com/Vectrex71/VoxelBench)
 - **Buy Me a Coffee:** [buymeacoffee.com/hj_wuethrich](https://buymeacoffee.com/hj_wuethrich)
 
----
+## Give it a try!
+
+- **Directly in YOUR Browser:** [VoxelBench](https://Voxelbench.syn-labs.app)
 
 ## License
 
