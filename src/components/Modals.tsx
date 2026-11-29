@@ -29,6 +29,10 @@ import {
   Coffee,
   ExternalLink,
   Sparkles,
+  RefreshCw,
+  Check,
+  FileEdit,
+  Info,
 } from 'lucide-react';
 import {
   AnimationClip,
@@ -41,6 +45,8 @@ import {
   RenderSettings,
   SavedProjectMeta,
   SceneNode,
+  SpriteSheetCameraStyle,
+  SpriteSheetExportOptions,
   TurntableExportConfig,
   UnitScalePreset,
   VoxelParticleEmitter,
@@ -49,19 +55,11 @@ import {
 import { StudioDialog, StudioDialogState } from './StudioDialog';
 import { importVoxEditFiles } from '../utils/voxEditImporter';
 import {
-  LoadedGltfStageAsset,
-  collectFilesFromDataTransfer,
-  inspectGltfFileBundle,
-  loadGltfAssetFromFiles,
-  pickLocalFolder,
-} from '../utils/gltfStageLoader';
-import {
   computeSceneVoxelSpan,
   formatMetricDimensions,
   getUnitScaleConfig,
 } from '../utils/units';
 import {
-  downloadFile,
   exportToGlb,
   exportToGltfJson,
   exportToObj,
@@ -77,6 +75,15 @@ import {
   parseVoxFile,
   VoxbenchStudioExtras,
 } from '../utils/voxFormat';
+import {
+  FileSaveHandle,
+  isRunningInCrossOriginFrame,
+  openVoxelFilesWithRequester,
+  sanitizeFileStem,
+  saveFileWithRequester,
+  stripKnownExtension,
+  supportsNativeFileSavePicker,
+} from '../utils/fileSave';
 import {
   deleteLibraryProject,
   listLibraryProjects,
@@ -126,11 +133,19 @@ interface ModalsProps {
     incomingPalette: PaletteColor[],
     assetName: string
   ) => void;
-  onCaptureSnapshot: (transparent: boolean) => void;
   onCaptureThumbnail?: () => string | null;
-  onExportSpriteSheet?: (directions: 4 | 8) => void;
-  onLoadNativeGltfStage?: (asset: LoadedGltfStageAsset, enterShowcase?: boolean) => void;
+  onExportSpriteSheet?: (
+    options: SpriteSheetExportOptions,
+    baseName?: string,
+    exportJsonMeta?: boolean
+  ) => Promise<boolean> | void;
   workspaceModules?: WorkspaceModules;
+  activeDiskFileName?: string | null;
+  activeDiskFileHandle?: FileSaveHandle | null;
+  onSetActiveDiskFile?: (file: { name: string; handle: FileSaveHandle } | null) => void;
+  activeLibraryProjectId?: string | null;
+  onSetActiveLibraryProjectId?: (id: string | null) => void;
+  onNotifySaved?: (message: string) => void;
 }
 
 type DirectoryPickerHandle = {
@@ -165,11 +180,15 @@ export const Modals: React.FC<ModalsProps> = ({
   onLoadProject,
   defaultImportMode = 'replace',
   onAppendToScene,
-  onCaptureSnapshot,
   onCaptureThumbnail,
   onExportSpriteSheet,
-  onLoadNativeGltfStage,
   workspaceModules = DEFAULT_WORKSPACE_MODULES,
+  activeDiskFileName = null,
+  activeDiskFileHandle = null,
+  onSetActiveDiskFile,
+  activeLibraryProjectId = null,
+  onSetActiveLibraryProjectId,
+  onNotifySaved,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const voxEditFolderInputRef = useRef<HTMLInputElement>(null);
@@ -177,12 +196,9 @@ export const Modals: React.FC<ModalsProps> = ({
   const pngInputRef = useRef<HTMLInputElement>(null);
   const heightmapInputRef = useRef<HTMLInputElement>(null);
   const meshInputRef = useRef<HTMLInputElement>(null);
-  const gltfFolderInputRef = useRef<HTMLInputElement>(null);
   const [dialog, setDialog] = useState<StudioDialogState | null>(null);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [voxEditDragOver, setVoxEditDragOver] = useState<boolean>(false);
-  const [gltfDragOver, setGltfDragOver] = useState<boolean>(false);
-  const [gltfImportTarget, setGltfImportTarget] = useState<'stage' | 'voxelize'>('stage');
   const [pngMaxRes, setPngMaxRes] = useState<number>(32);
   const [pngDepth, setPngDepth] = useState<number>(2);
   const [heightmapRes, setHeightmapRes] = useState<number>(48);
@@ -192,6 +208,15 @@ export const Modals: React.FC<ModalsProps> = ({
   const [glbBakeAo, setGlbBakeAo] = useState<boolean>(true);
   const [libraryItems, setLibraryItems] = useState<SavedProjectMeta[]>([]);
   const [librarySaveName, setLibrarySaveName] = useState<string>(projectName);
+  const [libraryFlashId, setLibraryFlashId] = useState<string | null>(null);
+  const [exportFileName, setExportFileName] = useState<string>(
+    sanitizeFileStem(stripKnownExtension(activeDiskFileName || projectName || 'voxelbench'))
+  );
+  const [spriteDirections, setSpriteDirections] = useState<1 | 4 | 8>(4);
+  const [spriteTileSize, setSpriteTileSize] = useState<64 | 128 | 256>(128);
+  const [spriteClipId, setSpriteClipId] = useState<string>('');
+  const [spriteFrameCount, setSpriteFrameCount] = useState<number>(8);
+  const [spriteCameraStyle, setSpriteCameraStyle] = useState<SpriteSheetCameraStyle>('iso');
   const [sceneLoadMode, setSceneLoadMode] = useState<'replace' | 'append'>(defaultImportMode);
   const [showCustomNewSize, setShowCustomNewSize] = useState<boolean>(false);
   const [customNewX, setCustomNewX] = useState<number>(64);
@@ -208,9 +233,19 @@ export const Modals: React.FC<ModalsProps> = ({
     }
     if (activeModal === 'export') {
       setExportVoxelsPerMeter(editorScaleConfig.voxelsPerMeter ?? 16);
+      const preferredBase = activeDiskFileName
+        ? stripKnownExtension(activeDiskFileName)
+        : projectName || nodes[0]?.name || 'voxelbench';
+      setExportFileName(sanitizeFileStem(preferredBase, 'voxelbench'));
+      const activeClipObj = clips.find((c) => c.id === activeClipId) || clips[0] || null;
+      const hasAnimatedKeyframes =
+        activeClipObj != null &&
+        Object.values(activeClipObj.tracks).some((kfs) => kfs && kfs.length > 1);
+      setSpriteClipId(hasAnimatedKeyframes && activeClipObj ? activeClipObj.id : '');
     }
     if (activeModal === 'library') {
       setLibrarySaveName(projectName || nodes[0]?.name || 'Untitled Project');
+      setLibraryFlashId(null);
       listLibraryProjects()
         .then(setLibraryItems)
         .catch(() => setLibraryItems([]));
@@ -220,7 +255,7 @@ export const Modals: React.FC<ModalsProps> = ({
     }
     setDialog(null);
     setBusyMessage(null);
-  }, [activeModal, defaultImportMode, editorScaleConfig.voxelsPerMeter, projectName]);
+  }, [activeModal, activeDiskFileName, defaultImportMode, editorScaleConfig.voxelsPerMeter, projectName]);
 
   const sceneSpan = useMemo(
     () => (activeModal === 'export' ? computeSceneVoxelSpan(nodes) : ([32, 32, 32] as [number, number, number])),
@@ -637,8 +672,7 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const allFiles = e.target.files ? Array.from(e.target.files) : [];
+  const processOpenedFiles = (allFiles: File[], primaryHandle?: FileSaveHandle | null) => {
     const file = allFiles[0];
     if (!file) return;
     setDialog(null);
@@ -648,7 +682,6 @@ export const Modals: React.FC<ModalsProps> = ({
       return n.endsWith('.vxr') || n.endsWith('.vxm') || n.endsWith('.vxa') || n.endsWith('.zip');
     });
     if (hasVoxEdit) {
-      e.target.value = '';
       previewAndImportVoxEditFiles(allFiles);
       return;
     }
@@ -729,6 +762,9 @@ export const Modals: React.FC<ModalsProps> = ({
               particleEmitters: loadedParticleEmitters,
             }
           );
+          if (sceneLoadMode === 'replace' && primaryHandle && filename.endsWith('.vxbn')) {
+            onSetActiveDiskFile?.({ name: primaryHandle.name || file.name, handle: primaryHandle });
+          }
           onClose();
         } catch (err) {
           openErrorDialog('Could Not Open Project File', (err as Error).message);
@@ -742,6 +778,38 @@ export const Modals: React.FC<ModalsProps> = ({
         'Supported formats: .vxbn, .vox, .qb, .vxr + .vxm, .zip, .voxbench, or .json.'
       );
     }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const allFiles = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (allFiles.length === 0) return;
+    processOpenedFiles(allFiles, null);
+  };
+
+  const handleBrowseVoxelFiles = async () => {
+    const exts = [
+      '.vxbn',
+      '.voxbench',
+      '.vox',
+      '.json',
+      ...(workspaceModules.qubicleAndPrint ? ['.qb'] : []),
+      ...(workspaceModules.voxEditImport ? ['.vxr', '.vxm', '.vxa', '.zip'] : []),
+    ];
+    const picked = await openVoxelFilesWithRequester({
+      extensions: exts,
+      multiple: true,
+      pickerId: 'voxelbench-projects',
+    });
+    if (picked.status === 'cancelled') return;
+    if (picked.status === 'opened') {
+      processOpenedFiles(
+        picked.files.map((f) => f.file),
+        picked.files.length === 1 ? picked.files[0].handle : null
+      );
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   const handlePngSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -786,35 +854,15 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
-  const processMeshOrGltfFiles = async (
-    files: File[],
-    targetMode: 'stage' | 'voxelize'
-  ) => {
-    if (!files || files.length === 0) return;
+  const handleMeshSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     setDialog(null);
-
-    if (targetMode === 'stage' && onLoadNativeGltfStage) {
-      setBusyMessage('Loading native glTF / GLB model onto Showcase Stage...');
-      try {
-        const asset = await loadGltfAssetFromFiles(files);
-        onLoadNativeGltfStage(asset, true);
-        onClose();
-      } catch (err) {
-        openErrorDialog(
-          'Native glTF Stage Load Failed',
-          (err as Error).message || 'Could not load glTF/GLB asset.'
-        );
-      } finally {
-        setBusyMessage(null);
-      }
-      return;
-    }
-
     setBusyMessage(`Voxelizing 3D mesh at ${meshVoxRes}³...`);
     try {
-      const payload: File | File[] = files.length === 1 ? files[0] : files;
       const { nodes: meshNodes, palette: meshPal, name } = await importMeshToVoxelNode(
-        payload,
+        file,
         meshVoxRes
       );
       deliverLoadedAsset(meshNodes, meshPal, name);
@@ -826,98 +874,9 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
-  const handleOpenGltfFolder = async () => {
+  const handleSaveToLibrary = async (overwriteId?: string | null, overrideName?: string) => {
     setDialog(null);
-    const res = await pickLocalFolder();
-    if (res.status === 'ok') {
-      const stats = inspectGltfFileBundle(res.files);
-      if (stats.gltfCount === 0 && stats.glbCount === 0 && stats.zipCount === 0) {
-        openErrorDialog(
-          'No glTF / GLB Model Found',
-          `Folder "${res.folderName}" contains ${stats.totalCount} file(s), but no .gltf, .glb, or .zip archive was found.`
-        );
-        return;
-      }
-      setDialog({
-        tone: 'confirm-folder',
-        title: `Load "${res.folderName}"`,
-        message:
-          gltfImportTarget === 'stage'
-            ? 'Ready to load this glTF bundle natively (unvoxelized PBR + textures + animations) onto the Studio Showcase Stage.'
-            : `Ready to voxelize this glTF bundle at ${meshVoxRes}³ resolution.`,
-        stats: [
-          ...(stats.gltfCount > 0 ? [{ label: '.gltf Scene', value: String(stats.gltfCount) }] : []),
-          ...(stats.glbCount > 0 ? [{ label: '.glb Binary', value: String(stats.glbCount) }] : []),
-          ...(stats.binCount > 0 ? [{ label: '.bin Geometry', value: String(stats.binCount) }] : []),
-          ...(stats.textureCount > 0 ? [{ label: 'Textures', value: String(stats.textureCount) }] : []),
-        ],
-        actions: [
-          {
-            label: gltfImportTarget === 'stage' ? 'Open on Showcase Stage' : `Voxelize (${meshVoxRes}³)`,
-            variant: 'primary',
-            onClick: () => {
-              setDialog(null);
-              void processMeshOrGltfFiles(res.files, gltfImportTarget);
-            },
-          },
-          {
-            label: 'Cancel',
-            variant: 'secondary',
-            onClick: () => setDialog(null),
-          },
-        ],
-      });
-    } else if (res.status === 'restricted') {
-      setDialog({
-        tone: 'info',
-        title: 'Drag & Drop glTF Folder',
-        message:
-          'Your browser blocked native folder access inside this frame. Drag & drop the entire .gltf folder straight onto the drop zone below, or select a .zip / multiple files.',
-        actions: [
-          {
-            label: 'Select Files / .zip',
-            variant: 'primary',
-            onClick: () => {
-              setDialog(null);
-              meshInputRef.current?.click();
-            },
-          },
-          {
-            label: 'Use Browser Folder Picker',
-            variant: 'secondary',
-            onClick: () => {
-              setDialog(null);
-              gltfFolderInputRef.current?.click();
-            },
-          },
-        ],
-      });
-    } else if (res.status === 'unsupported') {
-      gltfFolderInputRef.current?.click();
-    }
-  };
-
-  const handleMeshSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
-    if (files.length === 0) return;
-    const isObjOrStl = files.length === 1 && /\.(obj|stl)$/i.test(files[0].name);
-    await processMeshOrGltfFiles(files, isObjOrStl ? 'voxelize' : gltfImportTarget);
-  };
-
-  const handleGltfFolderDrop = async (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setGltfDragOver(false);
-    const { files } = await collectFilesFromDataTransfer(e.dataTransfer);
-    if (files.length === 0) return;
-    const isObjOrStl = files.length === 1 && /\.(obj|stl)$/i.test(files[0].name);
-    await processMeshOrGltfFiles(files, isObjOrStl ? 'voxelize' : gltfImportTarget);
-  };
-
-  const handleSaveToLibrary = async () => {
-    setDialog(null);
-    const cleanName = librarySaveName.trim() || 'Untitled Project';
+    const cleanName = (overrideName ?? librarySaveName).trim() || 'Untitled Project';
     try {
       let voxelCount = 0;
       for (const n of nodes) {
@@ -938,15 +897,23 @@ export const Modals: React.FC<ModalsProps> = ({
         { renderSettings, turntableConfig, blueprints, particleEmitters }
       );
       const thumbnail = onCaptureThumbnail ? onCaptureThumbnail() : null;
+      const targetId =
+        overwriteId || `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
       await saveLibraryProject({
-        id: `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        id: targetId,
         name: cleanName,
         voxelCount,
         thumbnail,
         json: payload,
       });
+      onSetActiveLibraryProjectId?.(targetId);
       const updated = await listLibraryProjects();
       setLibraryItems(updated);
+      setLibraryFlashId(targetId);
+      window.setTimeout(() => {
+        setLibraryFlashId((curr) => (curr === targetId ? null : curr));
+      }, 2000);
+      onNotifySaved?.(overwriteId ? `Overwritten "${cleanName}" in Library` : `Saved "${cleanName}" to Library`);
     } catch (err) {
       openErrorDialog('Could Not Save Project', (err as Error).message);
     }
@@ -990,6 +957,9 @@ export const Modals: React.FC<ModalsProps> = ({
           particleEmitters: loadedParticleEmitters,
         }
       );
+      if (sceneLoadMode === 'replace') {
+        onSetActiveLibraryProjectId?.(id);
+      }
       onClose();
     } catch (err) {
       openErrorDialog('Could Not Load Project', (err as Error).message);
@@ -1000,6 +970,9 @@ export const Modals: React.FC<ModalsProps> = ({
     try {
       await deleteLibraryProject(id);
       setLibraryItems(prev => prev.filter(item => item.id !== id));
+      if (activeLibraryProjectId === id) {
+        onSetActiveLibraryProjectId?.(null);
+      }
     } catch (err) {
       openErrorDialog('Could Not Delete Project', (err as Error).message);
     }
@@ -1019,7 +992,7 @@ export const Modals: React.FC<ModalsProps> = ({
           <span className="font-semibold text-xs text-zinc-100 uppercase tracking-wider">
             {activeModal === 'new' && 'New Scene'}
             {activeModal === 'presets' && 'Templates & Examples'}
-            {activeModal === 'export' && 'Export Scene'}
+            {activeModal === 'export' && 'Save & Export'}
             {activeModal === 'import' && 'Open & Import'}
             {activeModal === 'library' && 'Local Project Library'}
             {activeModal === 'support' && 'Support VoxelBench'}
@@ -1303,8 +1276,131 @@ export const Modals: React.FC<ModalsProps> = ({
             </div>
           )}
 
-          {activeModal === 'export' && (
+          {activeModal === 'export' && (() => {
+            const cleanBaseName = sanitizeFileStem(
+              exportFileName || activeNode.name || 'voxelbench',
+              'voxelbench'
+            );
+            const hasNativePicker = supportsNativeFileSavePicker() && !isRunningInCrossOriginFrame();
+
+            const saveProjectVxbn = async (forcePicker: boolean) => {
+              const jsonStr = exportToVoxbench(
+                nodes,
+                palette,
+                { name: exportFileName.trim() || activeNode.name },
+                clips,
+                activeClipId,
+                cameraPath,
+                director,
+                cameraBookmarks,
+                { renderSettings, turntableConfig, blueprints, particleEmitters }
+              );
+              const result = await saveFileWithRequester({
+                suggestedName: `${cleanBaseName}.vxbn`,
+                data: jsonStr,
+                mimeType: 'application/json',
+                description: 'VoxelBench Project (.vxbn)',
+                extensions: ['.vxbn'],
+                existingHandle: activeDiskFileHandle,
+                forcePicker,
+                pickerId: 'voxelbench-projects',
+              });
+              if (result.status === 'cancelled') return;
+              if (result.status === 'saved') {
+                onSetActiveDiskFile?.({ name: result.fileName, handle: result.handle });
+                onNotifySaved?.(
+                  result.overwritten
+                    ? `Overwritten "${result.fileName}"`
+                    : `Saved "${result.fileName}"`
+                );
+              } else {
+                onNotifySaved?.(`Saved "${result.fileName}"`);
+              }
+              onClose();
+            };
+
+            return (
             <div className="space-y-3">
+              {/* File Name & Native OS Save Requester Bar */}
+              <div className="bg-[#121418] border border-[#2a2e36] p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold flex items-center space-x-1.5">
+                    <FileEdit className="w-3.5 h-3.5 text-[#4da3ff]" />
+                    <span>File Name</span>
+                  </label>
+                  <span className="font-mono text-[9px] text-zinc-500">
+                    {hasNativePicker
+                      ? 'Native OS Save Dialog (Choose Folder & Overwrite)'
+                      : 'Browser Download (Open as App/Tab for Folder Picker)'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={exportFileName}
+                  onChange={(e) => setExportFileName(e.target.value)}
+                  placeholder="my_voxel_project"
+                  className="w-full bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-2.5 py-1.5 text-xs font-mono text-zinc-100 outline-none"
+                />
+              </div>
+
+              {/* VoxelBench Full Project Save (.vxbn) with Direct Overwrite + Save As */}
+              <div className="bg-[#121418] border border-[#3b5272]/80 p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start space-x-2 min-w-0">
+                    <FolderKanban className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs text-zinc-100">
+                        VoxelBench Studio Project (.vxbn)
+                      </div>
+                      <p className="text-[11px] text-zinc-400">
+                        Full project: rig, materials, clips, camera paths, lighting, blueprints &amp; FX.
+                      </p>
+                      {activeDiskFileName && activeDiskFileHandle && (
+                        <div className="mt-1 text-[10px] font-mono text-emerald-400 truncate">
+                          Linked file: {activeDiskFileName}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] text-amber-400 shrink-0">Ctrl+S</span>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  {activeDiskFileHandle && activeDiskFileName ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void saveProjectVxbn(false)}
+                        className="flex-1 py-1.5 px-3 bg-[#253244] hover:bg-[#2d3e54] border border-[#4da3ff] text-xs font-semibold text-white flex items-center justify-center space-x-1.5 transition"
+                        title={`Directly overwrite ${activeDiskFileName}`}
+                      >
+                        <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
+                        <span className="truncate">Save (Overwrite)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void saveProjectVxbn(true)}
+                        className="py-1.5 px-3 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-xs font-medium text-zinc-200 hover:text-white flex items-center justify-center space-x-1.5 transition shrink-0"
+                        title="Open OS Save Dialog to choose a folder, filename, or file to overwrite"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Save As…</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void saveProjectVxbn(true)}
+                      className="w-full py-1.5 px-3 bg-[#253244] hover:bg-[#2d3e54] border border-[#4da3ff] text-xs font-semibold text-white flex items-center justify-center space-x-1.5 transition"
+                      title="Open OS Save Dialog to choose folder, filename, or overwrite an existing .vxbn file"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
+                      <span>Save Project As… ({cleanBaseName}.vxbn)</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Unity / Godot Mesh Export Scale (Baked to glTF/OBJ meters at Scale 1,1,1) */}
               <div className="bg-[#121418] border border-[#2a2e36] p-2.5 space-y-2">
                 <div className="flex items-center justify-between">
@@ -1369,10 +1465,21 @@ export const Modals: React.FC<ModalsProps> = ({
 
               <div className="grid grid-cols-2 gap-2">
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const bytes = exportToVoxFile(nodes, palette);
-                    downloadFile(`${(activeNode.name || 'voxelbench').toLowerCase().replace(/\s+/g, '_')}.vox`, bytes, 'application/octet-stream');
-                    onClose();
+                    const res = await saveFileWithRequester({
+                      suggestedName: `${cleanBaseName}.vox`,
+                      data: bytes,
+                      mimeType: 'application/octet-stream',
+                      description: 'MagicaVoxel Scene (.vox)',
+                      extensions: ['.vox'],
+                      forcePicker: true,
+                      pickerId: 'voxelbench-exports',
+                    });
+                    if (res.status !== 'cancelled') {
+                      onNotifySaved?.(`Exported "${res.fileName}"`);
+                      onClose();
+                    }
                   }}
                   className="p-3 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex flex-col space-y-1"
                 >
@@ -1384,10 +1491,21 @@ export const Modals: React.FC<ModalsProps> = ({
                 </button>
 
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const objStr = exportToObj(activeNode, palette, exportVoxelsPerMeter);
-                    downloadFile(`${activeNode.name.toLowerCase().replace(/\s+/g, '_')}.obj`, objStr, 'text/plain');
-                    onClose();
+                    const res = await saveFileWithRequester({
+                      suggestedName: `${cleanBaseName}.obj`,
+                      data: objStr,
+                      mimeType: 'text/plain',
+                      description: 'Wavefront OBJ Mesh (.obj)',
+                      extensions: ['.obj'],
+                      forcePicker: true,
+                      pickerId: 'voxelbench-exports',
+                    });
+                    if (res.status !== 'cancelled') {
+                      onNotifySaved?.(`Exported "${res.fileName}"`);
+                      onClose();
+                    }
                   }}
                   className="p-3 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex flex-col space-y-1"
                 >
@@ -1398,36 +1516,6 @@ export const Modals: React.FC<ModalsProps> = ({
                   <p className="text-[11px] text-zinc-400">
                     Scaled mesh ({exportVoxelsPerMeter} vx = 1m).
                   </p>
-                </button>
-
-                <button
-                  onClick={() => {
-                    const jsonStr = exportToVoxbench(
-                      nodes,
-                      palette,
-                      { name: activeNode.name },
-                      clips,
-                      activeClipId,
-                      cameraPath,
-                      director,
-                      cameraBookmarks,
-                      { renderSettings, turntableConfig, blueprints, particleEmitters }
-                    );
-                    downloadFile(`${activeNode.name.toLowerCase().replace(/\s+/g, '_')}.vxbn`, jsonStr, 'application/json');
-                    onClose();
-                  }}
-                  className="col-span-2 p-3 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-start space-x-2">
-                    <FolderKanban className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-                    <div>
-                      <div className="font-semibold text-xs text-zinc-100">VoxelBench Studio Archive (.vxbn)</div>
-                      <p className="text-[11px] text-zinc-400">
-                        Full project: rig, materials, clips, camera paths, lighting, logo, blueprints &amp; FX.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="font-mono text-[10px] text-amber-400 shrink-0">v1.6</span>
                 </button>
 
                 {/* VE-3 & PRES-2: Animated glTF (.glb + self-contained .gltf JSON) Export */}
@@ -1450,8 +1538,19 @@ export const Modals: React.FC<ModalsProps> = ({
                               usePaletteAtlas: glbUsePaletteAtlas,
                               bakeAo: glbBakeAo,
                             });
-                            downloadFile(`${activeNode.name.toLowerCase().replace(/\s+/g, '_')}.glb`, glbBytes, 'model/gltf-binary');
-                            onClose();
+                            const res = await saveFileWithRequester({
+                              suggestedName: `${cleanBaseName}.glb`,
+                              data: glbBytes,
+                              mimeType: 'model/gltf-binary',
+                              description: 'glTF 2.0 Binary (.glb)',
+                              extensions: ['.glb'],
+                              forcePicker: true,
+                              pickerId: 'voxelbench-exports',
+                            });
+                            if (res.status !== 'cancelled') {
+                              onNotifySaved?.(`Exported "${res.fileName}"`);
+                              onClose();
+                            }
                           } catch (err) {
                             console.error('Error exporting GLB:', err);
                             openErrorDialog('GLB Export Failed', (err as Error).message);
@@ -1469,8 +1568,19 @@ export const Modals: React.FC<ModalsProps> = ({
                               usePaletteAtlas: glbUsePaletteAtlas,
                               bakeAo: glbBakeAo,
                             });
-                            downloadFile(`${activeNode.name.toLowerCase().replace(/\s+/g, '_')}.gltf`, gltfStr, 'model/gltf+json');
-                            onClose();
+                            const res = await saveFileWithRequester({
+                              suggestedName: `${cleanBaseName}.gltf`,
+                              data: gltfStr,
+                              mimeType: 'model/gltf+json',
+                              description: 'glTF 2.0 JSON (.gltf)',
+                              extensions: ['.gltf'],
+                              forcePicker: true,
+                              pickerId: 'voxelbench-exports',
+                            });
+                            if (res.status !== 'cancelled') {
+                              onNotifySaved?.(`Exported "${res.fileName}"`);
+                              onClose();
+                            }
                           } catch (err) {
                             console.error('Error exporting glTF:', err);
                             openErrorDialog('glTF Export Failed', (err as Error).message);
@@ -1511,10 +1621,21 @@ export const Modals: React.FC<ModalsProps> = ({
                 {workspaceModules.qubicleAndPrint && (
                   <>
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         const qbBytes = exportToQb(nodes, palette);
-                        downloadFile(`${(activeNode.name || 'voxelbench').toLowerCase().replace(/\s+/g, '_')}.qb`, qbBytes, 'application/octet-stream');
-                        onClose();
+                        const res = await saveFileWithRequester({
+                          suggestedName: `${cleanBaseName}.qb`,
+                          data: qbBytes,
+                          mimeType: 'application/octet-stream',
+                          description: 'Qubicle Binary (.qb)',
+                          extensions: ['.qb'],
+                          forcePicker: true,
+                          pickerId: 'voxelbench-exports',
+                        });
+                        if (res.status !== 'cancelled') {
+                          onNotifySaved?.(`Exported "${res.fileName}"`);
+                          onClose();
+                        }
                       }}
                       className="p-3 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex flex-col space-y-1"
                     >
@@ -1528,10 +1649,21 @@ export const Modals: React.FC<ModalsProps> = ({
                     </button>
 
                     <button
-                      onClick={() => {
+                      onClick={async () => {
                         const stlBytes = exportToStl(nodes, palette, exportVoxelsPerMeter);
-                        downloadFile(`${(activeNode.name || 'voxelbench').toLowerCase().replace(/\s+/g, '_')}.stl`, stlBytes, 'model/stl');
-                        onClose();
+                        const res = await saveFileWithRequester({
+                          suggestedName: `${cleanBaseName}.stl`,
+                          data: stlBytes,
+                          mimeType: 'model/stl',
+                          description: '3D Print STL (.stl)',
+                          extensions: ['.stl'],
+                          forcePicker: true,
+                          pickerId: 'voxelbench-exports',
+                        });
+                        if (res.status !== 'cancelled') {
+                          onNotifySaved?.(`Exported "${res.fileName}"`);
+                          onClose();
+                        }
                       }}
                       className="p-3 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex flex-col space-y-1"
                     >
@@ -1546,61 +1678,204 @@ export const Modals: React.FC<ModalsProps> = ({
                   </>
                 )}
 
-                <button
-                  onClick={() => {
-                    onCaptureSnapshot(false);
-                    onClose();
-                  }}
-                  className="col-span-2 p-2.5 bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] text-left transition flex items-center justify-between"
-                >
-                  <div className="flex items-center space-x-2">
-                    <Image className="w-4 h-4 text-zinc-300" />
-                    <div>
-                      <div className="font-semibold text-xs text-zinc-100">Render Snapshot (PNG)</div>
-                      <p className="text-[10px] text-zinc-400">Current viewport camera capture.</p>
-                    </div>
-                  </div>
-                  <span className="font-mono text-[10px] text-[#4da3ff]">Capture</span>
-                </button>
+                {workspaceModules.qubicleAndPrint && onExportSpriteSheet && (() => {
+                  const selectedSpriteClip = spriteClipId
+                    ? clips.find((c) => c.id === spriteClipId) || null
+                    : null;
+                  const isAnimSheet = Boolean(selectedSpriteClip);
+                  const effFrames = isAnimSheet ? spriteFrameCount : 1;
+                  const cols = isAnimSheet ? effFrames : spriteDirections;
+                  const rows = isAnimSheet ? spriteDirections : 1;
+                  const outW = cols * spriteTileSize;
+                  const outH = rows * spriteTileSize;
 
-                {workspaceModules.qubicleAndPrint && onExportSpriteSheet && (
-                  <div className="col-span-2 p-2.5 bg-[#121418] border border-[#2a2e36] flex items-center justify-between gap-2">
-                    <div className="flex items-center space-x-2 min-w-0">
-                      <Grid className="w-4 h-4 text-cyan-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-semibold text-xs text-zinc-100">
-                          Isometric Sprite Sheet (PNG)
+                  const triggerSheetExport = async (withJson: boolean) => {
+                    const ok = await onExportSpriteSheet(
+                      {
+                        directions: spriteDirections,
+                        tileSize: spriteTileSize,
+                        clipId: selectedSpriteClip ? selectedSpriteClip.id : null,
+                        frameCount: effFrames,
+                        cameraStyle: spriteCameraStyle,
+                      },
+                      cleanBaseName,
+                      withJson
+                    );
+                    if (ok !== false) onClose();
+                  };
+
+                  return (
+                    <div className="col-span-2 p-2.5 bg-[#121418] border border-[#2a2e36] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <Grid className="w-4 h-4 text-cyan-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-xs text-zinc-100">
+                              Animated Sprite Sheet (PNG + Atlas)
+                            </div>
+                            <p className="text-[10px] text-zinc-400 truncate">
+                              Transparent tiles for 2D / isometric games — static or full animation loop.
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-[10px] text-zinc-400 truncate">
-                          Auto-renders transparent multi-angle tiles for 2D/iso games.
-                        </p>
+                        <span className="font-mono text-[9px] text-cyan-400 shrink-0">
+                          {outW}×{outH} px
+                        </span>
+                      </div>
+
+                      {/* Animation Clip Selector */}
+                      <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#232730]">
+                        <div className="space-y-1">
+                          <label className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                            Animation Clip
+                          </label>
+                          <select
+                            value={spriteClipId}
+                            onChange={(e) => setSpriteClipId(e.target.value)}
+                            className="w-full bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-1.5 py-1 text-[10px] text-zinc-100 outline-none"
+                          >
+                            <option value="">Static Pose (1 Frame)</option>
+                            {clips.map((cl) => (
+                              <option key={cl.id} value={cl.id}>
+                                {cl.name} ({cl.duration.toFixed(1)}s)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                            Camera Angle
+                          </label>
+                          <div className="grid grid-cols-3 gap-0.5">
+                            {(
+                              [
+                                { id: 'iso', label: 'Iso' },
+                                { id: 'dimetric', label: '2:1' },
+                                { id: 'side', label: 'Side' },
+                              ] as const
+                            ).map((ang) => (
+                              <button
+                                key={ang.id}
+                                type="button"
+                                onClick={() => setSpriteCameraStyle(ang.id)}
+                                className={`py-1 border text-[10px] font-mono transition ${
+                                  spriteCameraStyle === ang.id
+                                    ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
+                                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {ang.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Directions, Frames & Tile Size */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="space-y-1">
+                          <span className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                            Directions
+                          </span>
+                          <div className="grid grid-cols-3 gap-0.5">
+                            {([1, 4, 8] as const).map((dir) => (
+                              <button
+                                key={dir}
+                                type="button"
+                                onClick={() => setSpriteDirections(dir)}
+                                className={`py-1 border text-[10px] font-mono transition ${
+                                  spriteDirections === dir
+                                    ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
+                                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {dir}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                            Frames {isAnimSheet ? '(Cols)' : '(Static)'}
+                          </span>
+                          <div className="grid grid-cols-4 gap-0.5">
+                            {[4, 8, 12, 16].map((cnt) => (
+                              <button
+                                key={cnt}
+                                type="button"
+                                disabled={!isAnimSheet}
+                                onClick={() => setSpriteFrameCount(cnt)}
+                                className={`py-1 border text-[10px] font-mono transition ${
+                                  !isAnimSheet
+                                    ? 'bg-[#14161a] border-[#232730] text-zinc-600 cursor-not-allowed'
+                                    : spriteFrameCount === cnt
+                                      ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
+                                      : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {cnt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold block">
+                            Tile Size
+                          </span>
+                          <div className="grid grid-cols-3 gap-0.5">
+                            {([64, 128, 256] as const).map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => setSpriteTileSize(sz)}
+                                className={`py-1 border text-[10px] font-mono transition ${
+                                  spriteTileSize === sz
+                                    ? 'bg-[#253244] border-[#4da3ff] text-white font-semibold'
+                                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Grid Summary & Export Actions */}
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#232730]">
+                        <span className="font-mono text-[9px] text-zinc-400">
+                          {isAnimSheet
+                            ? `Grid: ${cols} frames × ${rows} ${rows === 1 ? 'dir' : 'dirs'} (${spriteTileSize}px)`
+                            : `Strip: ${cols} ${cols === 1 ? 'angle' : 'angles'} × 1 (${spriteTileSize}px)`}
+                        </span>
+                        <div className="flex items-center space-x-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void triggerSheetExport(false)}
+                            className="px-2.5 py-1 bg-[#253244] hover:bg-[#2d3e54] border border-[#3b5272] hover:border-[#4da3ff] text-[10px] font-semibold text-white transition"
+                          >
+                            Export PNG
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void triggerSheetExport(true)}
+                            className="px-2 py-1 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-mono font-semibold text-zinc-200 hover:text-cyan-300 transition"
+                            title="Export PNG Sprite Sheet + JSON Atlas metadata (Godot / Phaser / Pixi / Unity)"
+                          >
+                            PNG + JSON
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center space-x-1.5 shrink-0">
-                      <button
-                        onClick={() => {
-                          onExportSpriteSheet(4);
-                          onClose();
-                        }}
-                        className="px-2 py-1 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-mono font-semibold text-zinc-200 hover:text-[#4da3ff] transition"
-                      >
-                        4-Way
-                      </button>
-                      <button
-                        onClick={() => {
-                          onExportSpriteSheet(8);
-                          onClose();
-                        }}
-                        className="px-2 py-1 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-mono font-semibold text-zinc-200 hover:text-[#4da3ff] transition"
-                      >
-                        8-Way
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {activeModal === 'import' && (
             <div className="space-y-4">
@@ -1611,7 +1886,7 @@ export const Modals: React.FC<ModalsProps> = ({
                 </p>
 
                 <div
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => void handleBrowseVoxelFiles()}
                   className="border border-dashed border-[#3c424e] hover:border-[#4da3ff] bg-[#121418] p-5 flex flex-col items-center justify-center cursor-pointer transition text-center space-y-1.5"
                 >
                   <Upload className="w-5 h-5 text-zinc-400" />
@@ -1719,134 +1994,44 @@ export const Modals: React.FC<ModalsProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold flex items-center space-x-1.5">
                     <FileBox className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>glTF / GLB Showcase Stage &amp; 3D Mesh Import</span>
+                    <span>3D Mesh to Voxels</span>
                   </span>
-                  <span className="font-mono text-[9px] text-zinc-500">Multi-File · .zip · .obj · .stl</span>
+                  <span className="font-mono text-[9px] text-zinc-500">.obj · .stl · .glb · .gltf</span>
                 </div>
 
-                {/* Target Mode: Native Unvoxelized Showcase Stage vs Voxelize into Scene */}
-                {onLoadNativeGltfStage && (
-                  <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => setGltfImportTarget('stage')}
-                      className={`py-1.5 px-2 border-r border-[#2a2e36] flex items-center justify-center space-x-1.5 transition ${
-                        gltfImportTarget === 'stage'
-                          ? 'bg-[#253244] text-white font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      <Sparkles className="w-3 h-3 text-[#4da3ff]" />
-                      <span>Showcase Stage (Native PBR)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGltfImportTarget('voxelize')}
-                      className={`py-1.5 px-2 flex items-center justify-center space-x-1.5 transition ${
-                        gltfImportTarget === 'voxelize'
-                          ? 'bg-[#253244] text-white font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      <Boxes className="w-3 h-3 text-emerald-400" />
-                      <span>Voxelize into Scene</span>
-                    </button>
+                <div className="flex items-center justify-between gap-2 bg-[#121418] border border-[#2a2e36] p-2">
+                  <span className="text-[10px] text-zinc-400 shrink-0">Voxel Grid Size</span>
+                  <div className="grid grid-cols-4 gap-1 flex-1 max-w-[200px]">
+                    {[32, 48, 64, 96].map(res => (
+                      <button
+                        key={res}
+                        type="button"
+                        onClick={() => setMeshVoxRes(res)}
+                        className={`py-0.5 text-[10px] font-mono border transition ${
+                          meshVoxRes === res
+                            ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff] font-semibold'
+                            : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {res}³
+                      </button>
+                    ))}
                   </div>
-                )}
+                </div>
 
-                {gltfImportTarget === 'voxelize' && (
-                  <div className="flex items-center justify-between gap-2 bg-[#121418] border border-[#2a2e36] p-2">
-                    <span className="text-[10px] text-zinc-400 shrink-0">Voxel Grid Size</span>
-                    <div className="grid grid-cols-4 gap-1 flex-1 max-w-[200px]">
-                      {[32, 48, 64, 96].map(res => (
-                        <button
-                          key={res}
-                          type="button"
-                          onClick={() => setMeshVoxRes(res)}
-                          className={`py-0.5 text-[10px] font-mono border transition ${
-                            meshVoxRes === res
-                              ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff] font-semibold'
-                              : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
-                          }`}
-                        >
-                          {res}³
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setGltfDragOver(true);
-                  }}
-                  onDragLeave={(e) => {
-                    e.preventDefault();
-                    setGltfDragOver(false);
-                  }}
-                  onDrop={handleGltfFolderDrop}
-                  className={`p-2.5 border border-dashed text-center space-y-2 transition ${
-                    gltfDragOver
-                      ? 'bg-[#1a2636] border-[#4da3ff]'
-                      : 'bg-[#121418] border-[#2f3540]'
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => meshInputRef.current?.click()}
+                  className="w-full py-2 px-3 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[11px] font-medium text-zinc-100 flex items-center justify-center space-x-1.5 transition"
                 >
-                  <p className="text-[10px] text-zinc-400 leading-snug">
-                    {gltfImportTarget === 'stage' ? (
-                      <>
-                        Drop a <span className="font-mono text-zinc-100">.glb</span>, a full{' '}
-                        <span className="font-mono text-zinc-100">.gltf + .bin + textures</span> folder, or{' '}
-                        <span className="font-mono text-zinc-100">.zip</span> to light &amp; render natively on the Studio Stage.
-                      </>
-                    ) : (
-                      <>
-                        Drop a <span className="font-mono text-zinc-100">.gltf</span> folder,{' '}
-                        <span className="font-mono text-zinc-100">.zip</span>,{' '}
-                        <span className="font-mono text-zinc-100">.glb</span>,{' '}
-                        <span className="font-mono text-zinc-100">.obj</span> or{' '}
-                        <span className="font-mono text-zinc-100">.stl</span> to rasterize into voxels.
-                      </>
-                    )}
-                  </p>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenGltfFolder()}
-                      className="py-1.5 px-2 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[11px] font-medium text-zinc-100 flex items-center justify-center space-x-1.5 transition"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-[#4da3ff]" />
-                      <span>Open glTF Folder</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => meshInputRef.current?.click()}
-                      className="py-1.5 px-2 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[11px] font-medium text-zinc-100 flex items-center justify-center space-x-1.5 transition"
-                    >
-                      <FileBox className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{gltfImportTarget === 'stage' ? 'Select .glb / .gltf / .zip' : 'Select Mesh / .zip'}</span>
-                    </button>
-                  </div>
-                </div>
+                  <FileBox className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Select 3D Mesh (.obj / .stl / .glb / .gltf)</span>
+                </button>
 
                 <input
                   ref={meshInputRef}
                   type="file"
-                  multiple
-                  accept={
-                    gltfImportTarget === 'stage'
-                      ? '.glb,.gltf,.bin,.zip,.png,.jpg,.jpeg,.webp'
-                      : '.glb,.gltf,.bin,.zip,.obj,.stl,.png,.jpg,.jpeg,.webp'
-                  }
-                  onChange={handleMeshSelect}
-                  className="hidden"
-                />
-                <input
-                  ref={gltfFolderInputRef}
-                  type="file"
-                  multiple
-                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                  accept=".obj,.stl,.glb,.gltf"
                   onChange={handleMeshSelect}
                   className="hidden"
                 />
@@ -1982,15 +2167,32 @@ export const Modals: React.FC<ModalsProps> = ({
             </div>
           )}
 
-          {activeModal === 'library' && (
+          {activeModal === 'library' && (() => {
+            const normalizedInputName = librarySaveName.trim().toLowerCase();
+            const matchingExisting =
+              libraryItems.find((item) => item.id === activeLibraryProjectId) ||
+              libraryItems.find((item) => item.name.trim().toLowerCase() === normalizedInputName) ||
+              null;
+
+            return (
             <div className="space-y-3">
               {renderLoadModeSwitch()}
-              {/* Save current scene into IndexedDB library */}
+
+              {/* Brief explanation of what Local Library is */}
+              <div className="bg-[#121418] border border-[#2a2e36] px-2.5 py-2 flex items-start space-x-2 text-[11px] text-zinc-400">
+                <Info className="w-3.5 h-3.5 text-[#4da3ff] mt-0.5 shrink-0" />
+                <p className="leading-snug">
+                  Your quick in-browser project shelf with visual thumbnails (saved inside IndexedDB).
+                  Overwrite any slot directly or keep copies — independent of <span className="font-mono text-zinc-200">.vxbn</span> files on disk.
+                </p>
+              </div>
+
+              {/* Save / Overwrite current scene into IndexedDB library */}
               <div className="bg-[#121418] border border-[#2a2e36] p-2.5 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold flex items-center space-x-1.5">
                     <Library className="w-3.5 h-3.5 text-[#4da3ff]" />
-                    <span>Save Current Scene Locally</span>
+                    <span>Save Current Scene to Library</span>
                   </span>
                   <span className="font-mono text-[9px] text-zinc-500">IndexedDB</span>
                 </div>
@@ -2000,16 +2202,38 @@ export const Modals: React.FC<ModalsProps> = ({
                     value={librarySaveName}
                     onChange={(e) => setLibrarySaveName(e.target.value)}
                     placeholder="Project name..."
-                    className="flex-1 bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-xs text-zinc-100 outline-none"
+                    className="flex-1 min-w-0 bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-xs text-zinc-100 outline-none"
                   />
-                  <button
-                    type="button"
-                    onClick={handleSaveToLibrary}
-                    className="px-3 py-1 bg-[#253244] hover:bg-[#2d3e54] border border-[#3b5272] text-xs font-medium text-white flex items-center space-x-1.5 transition shrink-0"
-                  >
-                    <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
-                    <span>Save</span>
-                  </button>
+                  {matchingExisting ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveToLibrary(matchingExisting.id)}
+                        className="px-2.5 py-1 bg-[#253244] hover:bg-[#2d3e54] border border-[#4da3ff] text-xs font-medium text-white flex items-center space-x-1 transition shrink-0"
+                        title={`Overwrite existing slot "${matchingExisting.name}"`}
+                      >
+                        <RefreshCw className="w-3 h-3 text-[#4da3ff]" />
+                        <span>Overwrite</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveToLibrary(null)}
+                        className="px-2 py-1 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-xs font-medium text-zinc-200 hover:text-white transition shrink-0"
+                        title="Save as a separate new copy in the Library"
+                      >
+                        Save Copy
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveToLibrary(null)}
+                      className="px-3 py-1 bg-[#253244] hover:bg-[#2d3e54] border border-[#3b5272] text-xs font-medium text-white flex items-center space-x-1.5 transition shrink-0"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#4da3ff]" />
+                      <span>Save</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -2031,10 +2255,19 @@ export const Modals: React.FC<ModalsProps> = ({
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2">
-                    {libraryItems.map(item => (
+                    {libraryItems.map(item => {
+                      const isActive = item.id === activeLibraryProjectId;
+                      const isFlashed = item.id === libraryFlashId;
+                      return (
                       <div
                         key={item.id}
-                        className="bg-[#121418] border border-[#2a2e36] hover:border-[#4da3ff] transition flex flex-col overflow-hidden"
+                        className={`bg-[#121418] border transition flex flex-col overflow-hidden ${
+                          isFlashed
+                            ? 'border-emerald-400'
+                            : isActive
+                            ? 'border-[#4da3ff]/80'
+                            : 'border-[#2a2e36] hover:border-[#4da3ff]'
+                        }`}
                       >
                         <button
                           type="button"
@@ -2051,6 +2284,16 @@ export const Modals: React.FC<ModalsProps> = ({
                           ) : (
                             <Box className="w-6 h-6 text-zinc-600" />
                           )}
+                          {isFlashed ? (
+                            <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-emerald-500/90 text-black font-mono text-[9px] font-semibold flex items-center space-x-1">
+                              <Check className="w-2.5 h-2.5" />
+                              <span>Updated</span>
+                            </span>
+                          ) : isActive ? (
+                            <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-[#253244]/95 border border-[#4da3ff]/70 text-[#4da3ff] font-mono text-[9px]">
+                              Active
+                            </span>
+                          ) : null}
                           <span className="absolute bottom-1 right-1 px-1 py-0.5 bg-black/75 font-mono text-[9px] text-zinc-300">
                             {item.voxelCount.toLocaleString()} vx
                           </span>
@@ -2067,8 +2310,17 @@ export const Modals: React.FC<ModalsProps> = ({
                               type="button"
                               onClick={() => handleLoadFromLibrary(item.id)}
                               className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] text-[10px] text-zinc-200 hover:text-white transition"
+                              title={`Open "${item.name}"`}
                             >
                               Open
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveToLibrary(item.id, item.name)}
+                              className="p-1 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-400 hover:text-[#4da3ff] transition"
+                              title={`Overwrite "${item.name}" with current scene`}
+                            >
+                              <RefreshCw className="w-3 h-3" />
                             </button>
                             <button
                               type="button"
@@ -2081,12 +2333,14 @@ export const Modals: React.FC<ModalsProps> = ({
                           </div>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
             </div>
-          )}
+            );
+          })()}
           {activeModal === 'support' && (
             <div className="space-y-4">
               <div className="bg-[#121418] border border-[#2a2e36] p-3.5 space-y-2">

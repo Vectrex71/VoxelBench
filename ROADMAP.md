@@ -174,12 +174,9 @@
   - [x] **Shadow-Catcher-Boden & Studio-Podeste:** Unsichtbarer Boden, der nur weiche Schatten auf transparenten/farbigen Studio-Hintergrund wirft, plus optionale Turntable-Sockel.
   - [x] **1-Klick Studio-Licht-Presets:** Fertige Beleuchtungs-Rigs (`Softbox Studio`, `Rim Light`, `Golden Hour`, `Cyberpunk Neon`, `HDRI Environments`).
 
-### PRES-2: Native glTF Showcase Stage („Lighttracer-Modus“) & Multi-File glTF Import/Export
-- [x] **Ziel:** Hochwertige `.gltf`/`.glb`-3D-Modelle (inkl. Texturen, PBR-Materialien & Animationen) nicht nur voxelisiert importieren, sondern auch nativ unvoxelisiert auf der VoxelBench-Studio-Bühne ausleuchten, drehen und rendern — als schnelle Browser-Alternative zu Light Tracer Render.
-- [x] **Features:**
-  - [x] **Self-Contained `.gltf` (JSON) Export** direkt neben `.glb` (inkl. 256×1 Palette-Atlas, Vertex-AO & aller Animations-Clips).
-  - [x] **Multi-File `.gltf` + `.bin` + Texturen Ordner-Import:** Komplette `.gltf`-Ordner oder `.zip`-Archive lokal laden (analog zum VoxEdit-Ordner-Importer).
-  - [x] **Native glTF Showcase Stage:** Externe `.gltf`/`.glb`-Dateien unvoxelisiert mit HDRI-Licht-Presets, Shadow-Catcher-Boden, Studio-Podesten, Turntable-Video & PNG-Logo-Branding präsentieren — inkl. **Chromebook-freundlichem GPU-Triangle-BVH GI Path Tracing** (live, 4K/8K, 360° & Video) sowie **echter BVH-Oberflächenkollision im Walk-Modus**.
+### PRES-2: Self-Contained `.gltf` / `.glb` Export *(Native glTF Showcase Stage bewusst gestrichen)*
+- [x] **Self-Contained `.gltf` (JSON) & `.glb` Export:** Vollständiger Voxel-Export inkl. 256×1 Palette-Atlas, Vertex-AO & aller Animations-Clips für Godot, Unity, Unreal & Blender.
+- [~] ~~Native glTF Showcase Stage (unvoxelisierte 3D-Fremdmodelle)~~ — *bewusst entfernt zugunsten eines klaren, schlanken 100 %-Voxel-Fokus.*
 
 ### LIB-1: Integrierte Kitbash-Bibliothek & Community Asset Store
 - [ ] **Ziel:** Schneller Szenenbau mit fertigen Bausteinen — ausbaubar zum Community-Hub.
@@ -204,29 +201,26 @@
   - [x] **Render- & Studio-Settings einbetten:** Aktives HDRI-Licht-Preset, Sonnenstand, Fokus/Tilt-Shift-Punkt, Podest, Boden-Modus, Nebel und Backdrop-Farben/Verläufe direkt im `.vxbn` speichern.
   - [x] **Logos, Blueprints & Backdrop-Bilder direkt einbetten:** Hochgeladene **PNG-Logo-Overlays** (inkl. Position, Größe & Deckkraft aus den Video-/Turntable-Settings), **2D-Blueprint-Referenzbilder** sowie benutzerdefinierte **Backdrop-Bilder** als Data-URLs im `.vxbn` und im IndexedDB-Autosave mitführen.
 
-### ECO-1: Freiwilliger Spenden-/Support-Button & Community-Exporte
-- [ ] **Ziel:** VoxelBench bleibt 100 % kostenlos & stressfrei ohne Support-Zwang — wer das Tool schätzt, kann das Projekt komplett freiwillig unterstützen.
-- [ ] **Features:**
-  - [x] **Dezenter Spenden-/Support-Button (Priorität):** Sympathischer, unaufdringlicher Support-Button (Ko-fi / Buy Me a Coffee / GitHub Sponsors) auf der Landingpage und im Studio-Header mit eigenem VoxelBench-Support-Dialog — 100 % kostenlos, ohne Paywall, ohne Nerven.
-  - [ ] **Community-Exporte (optional):** Minecraft-Baupläne (`.schem`, automatisches Farb-Mapping auf Minecraft-Blöcke) sowie vorkonfigurierte Roblox-Studio-Exporte (`.obj` / `.glb` mit optimierter Textur-Atlas-PNG).
+### ECO-1: Freiwilliger Spenden-/Support-Button
+- [x] **Ziel:** VoxelBench bleibt 100 % kostenlos & stressfrei ohne Support-Zwang — wer das Tool schätzt, kann das Projekt komplett freiwillig unterstützen.
+- [x] **Features:**
+  - [x] **Dezenter Spenden-/Support-Button:** Sympathischer, unaufdringlicher Support-Button (Ko-fi / Buy Me a Coffee / GitHub Sponsors) auf der Landingpage und im Studio-Header mit eigenem VoxelBench-Support-Dialog — 100 % kostenlos, ohne Paywall, ohne Nerven.
+  - [~] ~~Minecraft- (`.schem`) & Roblox-Studio-Exporte~~ — *bewusst entfernt (VoxelBench bleibt ein fokussierter Voxel-Editor mit `.voxbench`/`.vxbn`, `.vox`, `.qb`, `.vxr`/`.vxm`, `.glb`/`.gltf`, `.obj`, `.stl`).*
 
 ### DOC-1: Wasserdichtes In-App Manual (mit Volltextsuche) & Interaktive Tutorials
 - [ ] **Ziel:** Niemand soll vor einem Tool ratlos sitzen — lückenlose Dokumentation und schneller Einstieg direkt in der App.
 - [ ] **Features:**
-  - [ ] **Durchsuchbares Studio-Manual:** Übersichtlich gegliedertes Handbuch zu allen 4 Modi (`Edit`, `Paint`, `Animate`, `Render`), sämtlichen Werkzeugen, Materialien, Path-Tracer-Optionen, Import/Export-Workflows (inkl. MagicaVoxel & VoxEdit) sowie komplettem **Shortcut-Cheat-Sheet** — mit **sofortiger Live-Suchfunktion** nach Begriffen, Tasten und Problemen.
+  - [ ] **Durchsuchbares Studio-Manual:** Übersichtlich gegliedertes Handbuch zu allen 4 Modi (`Edit`, `Paint`, `Animate`, `Render`), sämtlichen Werkzeugen, Materialien, Path-Tracer-Optionen, Import/Export-Workflows (inkl. MagicaVoxel, Qubicle & VoxEdit) sowie komplettem **Shortcut-Cheat-Sheet** — mit **sofortiger Live-Suchfunktion** nach Begriffen, Tasten und Problemen.
   - [ ] **Interaktive Schritt-für-Schritt-Tutorials & Quick-Tour:** Geführte Mini-Kurse direkt auf der echten Oberfläche (z. B. *„Erstes Modell in 3 Minuten“*, *„Charakter riggen & animieren“*, *„Path-Tracing-Render“*, *„Kamerafahrt exportieren“*) plus optionale `?`-Kontexthilfen an komplexeren Panels.
 
 ---
 
-## Phase 6 — Avoyd-Parität (Minecraft Worlds, Atmosphere & High-Res Rendering)
+## Phase 6 — High-End Voxel Atmosphere, Terrain & Ultra-HD Rendering
 
-> **Killer-Synergie:** Importierte Minecraft-Welten & riesige Voxel-Städte direkt mit **Phase 4 (`CAM-1`/`CAM-2`)** kombinieren — für filmreife, Path-Tracing-gerenderte Kamerafahrten durch komplette Welten mit volumetrischem Nebel, God-Rays, Wasser-Reflexionen und echten Leuchtblöcken!
+> **Killer-Synergie:** Große Voxel-Welten, Landschaften & Städte direkt mit **Phase 4 (`CAM-1`/`CAM-2`)** kombinieren — für filmreife, Path-Tracing-gerenderte Kamerafahrten mit volumetrischem Nebel, God-Rays, Wasser-Reflexionen und echten Leuchtblöcken!
 
-### AV-1: Minecraft World & Schematic Importer (`.schem` · `.litematic` · `.mca`)
-- [ ] **Ziel:** Minecraft-Bauwerke und ganze Weltausschnitte direkt im Browser laden und in echtes PBR-/Path-Tracing-Material verwandeln.
-- [ ] **Features:**
-  - [ ] **Direkt-Import:** WorldEdit-Schematics (`.schem` / `.schematic`), Litematica (`.litematic`) sowie auswählbare Region-Boxen aus Minecraft-Savegames (`.mca`).
-  - [ ] **Smart Material Mapping:** Automatische Umwandlung von Minecraft-Blöcken in passende VoxelBench-Materialien — z. B. `Glowstone`, `Sea Lantern`, `Lava`, `Redstone Lamp` → echtes **`Glow`**-Emissive, `Water` → **`Water`**, `Glass` / `Ice` → **`Glass`**, Metallerze → **`Metal`**.
+### AV-1: ~~Minecraft World & Schematic Importer~~ *(Bewusst gestrichen)*
+- [~] ~~`.schem` / `.schematic` / `.litematic` / `.mca` Importer~~ — *bewusst entfernt, damit VoxelBench schlank, schnell und zu 100 % auf reines Voxel-Editing, Rigging, Animation und GI-Rendering fokussiert bleibt.*
 
 ### AV-2: Atmosphärischer Path-Tracer (Volumetric Fog, God-Rays, Wolken & Tag/Nacht)
 - [x] **Ziel:** Kino-Stimmung für Außen- und Innen-Szenen direkt im WebGL2-Path-Tracer.
@@ -246,10 +240,10 @@
   - [x] **Equirectangular 360°-Kamera im Path-Tracer:** Nahtloses 2:1-Panorama (`2K` / `4K` / `8K`, automatisch gekachelt & exakt nivellierter Horizont) für VR-Brillen, 360°-Web-Viewer, YouTube-360° oder als eigene Skybox in Unity, Godot, Unreal & Blender.
 
 ### AV-5: Landschafts-Sculpting-Brushes & Auto-Biome Painting
-- [ ] **Ziel:** Organische Berge, Inseln, Täler und Höhlen in Sekunden formen und automatisch realistisch bemalen.
-- [ ] **Features:**
-  - [ ] **3D-Terrain-Brushes:** `Raise`, `Lower / Carve`, `Smooth` und `Erode` mit regelbarem Radius & Stärke.
-  - [ ] **Auto-Biome / Slope-Painting:** Automatisches Einfärben anhand von Höhe und Hangneigung (z. B. Sand am Ufer, Gras auf Ebenen, Fels an steilen Klippen, Schnee auf Gipfeln).
+- [x] **Ziel:** Organische Berge, Inseln, Täler und Höhlen in Sekunden formen und automatisch realistisch bemalen.
+- [x] **Features:**
+  - [x] **3D-Terrain-Brushes:** `Raise`, `Lower / Carve`, `Smooth` und `Erode` mit regelbarem Radius & Stärke.
+  - [x] **Auto-Biome / Slope-Painting:** Automatisches Einfärben anhand von Höhe und Hangneigung (z. B. Sand am Ufer, Gras auf Ebenen, Fels an steilen Klippen, Schnee auf Gipfeln).
 
 ---
 
@@ -260,5 +254,5 @@
 4. **Sprint 4 — Animator & Engine Ready:** `VE-1` (Easing + Mirror Pose) + `VE-2` (3D Pivot Gizmo) + `VE-3` (Animated GLB + Texture Atlas)
 5. **Sprint 5 — Next-Gen Suite:** `BB-1` (Mesh/PNG/VoxEdit Importer) + `MV-7` (Turntable Export + Fog/DoF + Path Tracer) + `BB-3` (IndexedDB Auto-Save)
 6. **Sprint 6 — Stabilization, Cinematic Showcase & World Builder:** `PT-1` (Path-Tracer Re-Run/Schneegestöber-Fix) + `UI-1` (Eigene VoxelBench-PopUps & Modul-Settings) + `CAM-1` / `CAM-2` (3D-Kamerafahrten & AnimGIF/MP4/WebM-Export) + `WORLD-1` (Large-World & City Builder)
-7. **Sprint 7 — Studio Ecosystem, Manual & Director Mode:** `DOC-1` (Durchsuchbares Manual & Interaktive Tutorials) + `DIR-1` (Multi-Camera Director) + `PRES-1` (Lighttracer-Showcase-Modus) + `LIB-1` (Kitbash-Library / Asset Store) + `FX-1` (Partikel & Generatoren) + `MOD-1` (Blueprints) + `ECO-1` (Support-Button & Community-Exporte)
-8. **Sprint 8 — Avoyd Parity & Mega-World Cinematics:** `AV-1` (Minecraft `.schem`/`.litematic`/`.mca` Importer) + `AV-2` (Volumetric Fog, God-Rays & Wolken) + `AV-3` (4K/8K Tiled Render) + `AV-4` (360° VR/Skybox Panorama) + `AV-5` (Terrain Sculpting & Auto-Biome)
+7. **Sprint 7 — Studio Ecosystem, Manual & Director Mode:** `DOC-1` (Durchsuchbares Manual & Interaktive Tutorials) + `DIR-1` (Multi-Camera Director) + `PRES-1` (Showcase-Modus) + `LIB-1` (Kitbash-Library / Asset Store) + `FX-1` (Partikel & Generatoren) + `MOD-1` (Blueprints) + `ECO-1` (Support-Button)
+8. **Sprint 8 — Atmosphere, Terrain & Ultra-HD Cinematics:** `AV-2` (Volumetric Fog, God-Rays & Wolken) + `AV-3` (4K/8K Tiled Render) + `AV-4` (360° VR/Skybox Panorama) + `AV-5` (Terrain Sculpting & Auto-Biome)

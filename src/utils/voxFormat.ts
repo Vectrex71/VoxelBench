@@ -24,7 +24,6 @@ import {
 import { generateDefaultPalette, rgbToHex } from './palette';
 import { buildGreedyMesh, createGeometryFromMeshData } from './mesher';
 import { applyKeyframeEasing } from './easing';
-import { loadGltfAssetFromFiles } from './gltfStageLoader';
 
 /**
  * Encodes uint8 array to base64 string (chunked to avoid slow string concatenation on 16MB arrays)
@@ -430,6 +429,17 @@ export function importFromVoxbench(jsonString: string): {
           position: (Array.isArray(e.position) && e.position.length === 3
             ? [Number(e.position[0]) || 0, Number(e.position[1]) || 0, Number(e.position[2]) || 0]
             : [0, 0, 0]) as [number, number, number],
+          rotation: (Array.isArray(e.rotation) && e.rotation.length === 3
+            ? [Number(e.rotation[0]) || 0, Number(e.rotation[1]) || 0, Number(e.rotation[2]) || 0]
+            : [0, 0, 0]) as [number, number, number],
+          scale: (Array.isArray(e.scale) && e.scale.length === 3
+            ? [
+                Math.max(0.05, Math.min(20, Number(e.scale[0]) || 1)),
+                Math.max(0.05, Math.min(20, Number(e.scale[1]) || 1)),
+                Math.max(0.05, Math.min(20, Number(e.scale[2]) || 1)),
+              ]
+            : [1, 1, 1]) as [number, number, number],
+          parentId: typeof e.parentId === 'string' && e.parentId ? e.parentId : null,
           spread: (Array.isArray(e.spread) && e.spread.length === 3
             ? [Number(e.spread[0]) || 4, Number(e.spread[1]) || 1, Number(e.spread[2]) || 4]
             : [4, 1, 4]) as [number, number, number],
@@ -1811,33 +1821,24 @@ export async function importMeshToVoxelNode(
   }
   const primaryFile = fileList[0];
   const ext = primaryFile.name.split('.').pop()?.toLowerCase() || '';
-  const isGltfBundle =
-    fileList.length > 1 ||
-    ext === 'glb' ||
-    ext === 'gltf' ||
-    ext === 'zip';
 
   let rootObject: THREE.Object3D;
-  let resolvedName = primaryFile.name.replace(/\.[^/.]+$/, '') || 'Voxelized Mesh';
-  let disposeLoadedGltf: (() => void) | null = null;
+  const resolvedName = primaryFile.name.replace(/\.[^/.]+$/, '') || 'Voxelized Mesh';
+  const buffer = await primaryFile.arrayBuffer();
 
-  if (isGltfBundle) {
-    const loaded = await loadGltfAssetFromFiles(fileList, { normalizeForStage: false });
-    rootObject = loaded.scene;
-    resolvedName = loaded.name || resolvedName;
-    disposeLoadedGltf = loaded.dispose;
+  if (ext === 'glb' || ext === 'gltf') {
+    const loader = new GLTFLoader();
+    const gltf = await loader.parseAsync(buffer, '');
+    rootObject = gltf.scene;
+  } else if (ext === 'obj') {
+    const text = new TextDecoder().decode(buffer);
+    rootObject = new OBJLoader().parse(text);
+  } else if (ext === 'stl') {
+    const geom = new STLLoader().parse(buffer);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xb8c4d4 });
+    rootObject = new THREE.Mesh(geom, mat);
   } else {
-    const buffer = await primaryFile.arrayBuffer();
-    if (ext === 'obj') {
-      const text = new TextDecoder().decode(buffer);
-      rootObject = new OBJLoader().parse(text);
-    } else if (ext === 'stl') {
-      const geom = new STLLoader().parse(buffer);
-      const mat = new THREE.MeshStandardMaterial({ color: 0xb8c4d4 });
-      rootObject = new THREE.Mesh(geom, mat);
-    } else {
-      throw new Error('Unsupported 3D mesh format. Use .glb, .gltf (+ .bin/textures or .zip), .obj, or .stl.');
-    }
+    throw new Error('Unsupported 3D mesh format. Use .glb, .gltf, .obj, or .stl.');
   }
 
   rootObject.updateMatrixWorld(true);
@@ -2037,10 +2038,6 @@ export async function importMeshToVoxelNode(
 
   if (palette.length < 2) {
     palette.push({ r: 184, g: 196, b: 212, a: 255, hex: '#b8c4d4', roughness: 0.6, metalness: 0, emissive: 0 });
-  }
-
-  if (disposeLoadedGltf) {
-    disposeLoadedGltf();
   }
 
   const baseName = resolvedName;

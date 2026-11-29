@@ -4,7 +4,13 @@
  */
 
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SceneNode, UnitScalePreset, WorkspacePersona } from '../types/voxel';
+import {
+  ParticlePresetType,
+  SceneNode,
+  UnitScalePreset,
+  VoxelParticleEmitter,
+  WorkspacePersona,
+} from '../types/voxel';
 import {
   Plus,
   Eye,
@@ -32,6 +38,7 @@ import {
   Crop,
   Check,
   Pencil,
+  Flame,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import {
@@ -41,6 +48,7 @@ import {
   getUnitScaleConfig,
 } from '../utils/units';
 import { computePivotWithCompensation } from '../utils/volumeOperations';
+import { PARTICLE_PRESETS } from '../utils/voxelParticles';
 
 interface SceneTreePanelProps {
   persona?: WorkspacePersona;
@@ -68,6 +76,13 @@ interface SceneTreePanelProps {
   unitScale?: UnitScalePreset;
   isCollapsed?: boolean;
   onToggleCollapsed?: (collapsed: boolean) => void;
+  particleEmitters?: VoxelParticleEmitter[];
+  selectedEmitterId?: string | null;
+  onSelectEmitter?: (id: string | null) => void;
+  onUpdateParticleEmitter?: (id: string, patch: Partial<VoxelParticleEmitter>) => void;
+  onDeleteParticleEmitter?: (id: string) => void;
+  onReparentParticleEmitter?: (id: string, newParentId: string | null) => void;
+  onAddParticleEmitter?: (type: ParticlePresetType, parentId?: string | null) => void;
 }
 
 export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
@@ -91,6 +106,13 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   unitScale = 'none',
   isCollapsed: controlledCollapsed,
   onToggleCollapsed,
+  particleEmitters = [],
+  selectedEmitterId = null,
+  onSelectEmitter,
+  onUpdateParticleEmitter,
+  onDeleteParticleEmitter,
+  onReparentParticleEmitter,
+  onAddParticleEmitter,
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
@@ -98,6 +120,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   const [animMode, setAnimMode] = useState<'none' | 'in' | 'out'>('none');
 
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
+  const [draggedEmitterId, setDraggedEmitterId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [isOverRootDropZone, setIsOverRootDropZone] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
@@ -350,19 +373,33 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   const treeItems = flattenTree(nodes);
 
   const handleDragStart = (e: React.DragEvent, id: string) => {
+    setDraggedEmitterId(null);
     setDraggedNodeId(id);
     e.dataTransfer.setData('text/plain', id);
     e.dataTransfer.effectAllowed = 'move';
   };
 
+  const handleEmitterDragStart = (e: React.DragEvent, emitterId: string) => {
+    setDraggedNodeId(null);
+    setDraggedEmitterId(emitterId);
+    e.dataTransfer.setData('text/plain', emitterId);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
   const handleDragEnd = () => {
     setDraggedNodeId(null);
+    setDraggedEmitterId(null);
     setDropTargetId(null);
     setIsOverRootDropZone(false);
   };
 
   const handleDragOverItem = (e: React.DragEvent, targetId: string) => {
     e.preventDefault();
+    if (draggedEmitterId) {
+      e.dataTransfer.dropEffect = 'move';
+      if (dropTargetId !== targetId) setDropTargetId(targetId);
+      return;
+    }
     if (!draggedNodeId || draggedNodeId === targetId || isDescendant(nodes, targetId, draggedNodeId)) {
       e.dataTransfer.dropEffect = 'none';
       return;
@@ -377,6 +414,18 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
 
   const handleDropOnItem = (e: React.DragEvent, targetId: string) => {
     e.preventDefault();
+    if (draggedEmitterId) {
+      onReparentParticleEmitter?.(draggedEmitterId, targetId);
+      setCollapsedGroupIds(prev => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      onSelectEmitter?.(draggedEmitterId);
+      handleDragEnd();
+      return;
+    }
     if (!draggedNodeId || draggedNodeId === targetId || isDescendant(nodes, targetId, draggedNodeId)) return;
     onSetNodeParent?.(draggedNodeId, targetId);
     setCollapsedGroupIds(prev => {
@@ -392,7 +441,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
 
   const handleDragOverRootZone = (e: React.DragEvent) => {
     e.preventDefault();
-    if (!draggedNodeId) return;
+    if (!draggedNodeId && !draggedEmitterId) return;
     e.dataTransfer.dropEffect = 'move';
     setIsOverRootDropZone(true);
     setDropTargetId(null);
@@ -400,6 +449,12 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
 
   const handleDropOnRootZone = (e: React.DragEvent) => {
     e.preventDefault();
+    if (draggedEmitterId) {
+      onReparentParticleEmitter?.(draggedEmitterId, null);
+      onSelectEmitter?.(draggedEmitterId);
+      handleDragEnd();
+      return;
+    }
     if (!draggedNodeId) return;
     onSetNodeParent?.(draggedNodeId, null);
     onSelectNode(draggedNodeId);
@@ -415,6 +470,23 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   };
 
   const draggedNode = nodes.find(n => n.id === draggedNodeId);
+  const draggedEmitter = particleEmitters.find(e => e.id === draggedEmitterId);
+  const validNodeIdSet = useMemo(() => new Set(nodes.map(n => n.id)), [nodes]);
+  const rootEmitters = useMemo(
+    () => particleEmitters.filter(em => !em.parentId || !validNodeIdSet.has(em.parentId)),
+    [particleEmitters, validNodeIdSet]
+  );
+  const emittersByParent = useMemo(() => {
+    const map = new Map<string, VoxelParticleEmitter[]>();
+    for (const em of particleEmitters) {
+      if (em.parentId && validNodeIdSet.has(em.parentId)) {
+        const list = map.get(em.parentId);
+        if (list) list.push(em);
+        else map.set(em.parentId, [em]);
+      }
+    }
+    return map;
+  }, [particleEmitters, validNodeIdSet]);
 
   const panelAnimClass =
     animMode === 'in'
@@ -454,6 +526,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
       {/* Fixed-width GPU-Sliding Panel (zero width/layout reflow) */}
       <div
         ref={panelRef}
+        data-tour="outliner"
         aria-hidden={isCollapsed}
         className={`relative z-20 w-64 h-full bg-[#181a1f] border-r border-[#2a2e36] flex flex-col ${panelAnimClass} ${
           isCollapsed ? 'pointer-events-none' : 'pointer-events-auto'
@@ -526,8 +599,8 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
           </div>
         </div>
 
-      {/* Root Drop Target (only visible while dragging) */}
-      {draggedNodeId && (
+      {/* Root Drop Target (only visible while dragging a Node or FX Emitter) */}
+      {(draggedNodeId || draggedEmitterId) && (
         <div
           onDragOver={handleDragOverRootZone}
           onDragLeave={() => setIsOverRootDropZone(false)}
@@ -541,8 +614,8 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
           <CornerUpLeft className="w-3 h-3" />
           <span>
             {isOverRootDropZone
-              ? `Detach "${draggedNode?.name || 'Node'}" to Root`
-              : 'Drop here for Root level'}
+              ? `Detach "${draggedNode?.name || draggedEmitter?.name || 'Item'}" to Root`
+              : 'Drop here for World Root'}
           </span>
         </div>
       )}
@@ -555,187 +628,336 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
         className="flex-1 overflow-y-auto p-1.5 space-y-0.5"
       >
         {treeItems.map(({ node, depth, hasChildren, descendantCount }) => {
-          const isSelected = node.id === activeNodeId;
+          const isSelected = node.id === activeNodeId && !selectedEmitterId;
           const isController = !!node.isController;
           const isDragging = node.id === draggedNodeId;
           const isDropTarget = node.id === dropTargetId && draggedNodeId !== node.id;
           const isFolded = hasChildren && collapsedGroupIds.has(node.id);
           const isMenuOpen = openActionMenu?.nodeId === node.id;
           const isIsolated = isolatedNodeId === node.id;
+          const childEmitters = emittersByParent.get(node.id) || [];
 
           return (
-            <div
-              key={node.id}
-              draggable={editingNodeId !== node.id}
-              onDragStart={(e) => {
-                if (openActionMenu) setOpenActionMenu(null);
-                handleDragStart(e, node.id);
-              }}
-              onDragEnd={handleDragEnd}
-              onDragOver={(e) => handleDragOverItem(e, node.id)}
-              onDragLeave={() => handleDragLeaveItem(node.id)}
-              onDrop={(e) => handleDropOnItem(e, node.id)}
-              onClick={() => {
-                onSelectNode(node.id);
-                sounds.playClick();
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onSelectNode(node.id);
-                openRowActionMenu(node.id, e.currentTarget);
-              }}
-              onDoubleClick={() => {
-                if (onRenameNode) {
-                  setOpenActionMenu(null);
-                  setEditingNodeId(node.id);
-                  setEditingName(node.name);
-                }
-              }}
-              style={{ paddingLeft: `${Math.max(4, depth * 10 + 4)}px` }}
-              className={`group relative flex flex-col pr-1 py-1 cursor-pointer transition-colors select-none border ${
-                isDropTarget
-                  ? 'border-[#4da3ff] bg-[#253244] text-white'
-                  : isDragging
-                  ? 'opacity-40 border-dashed border-zinc-500 bg-[#121418]'
-                  : isSelected
-                  ? 'bg-[#253244] border-[#3b5272] text-white font-medium'
-                  : isMenuOpen
-                  ? 'bg-[#1f2633] border-[#3b5272]/70 text-zinc-100'
-                  : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
-              }`}
-            >
-              {/* Subtle vertical hierarchy guide lines for nested nodes */}
-              {depth > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#2a2e36]/80"
-                  style={{ left: `${depth * 10 - 2}px` }}
-                />
-              )}
+            <React.Fragment key={node.id}>
+              <div
+                draggable={editingNodeId !== node.id}
+                onDragStart={(e) => {
+                  if (openActionMenu) setOpenActionMenu(null);
+                  handleDragStart(e, node.id);
+                }}
+                onDragEnd={handleDragEnd}
+                onDragOver={(e) => handleDragOverItem(e, node.id)}
+                onDragLeave={() => handleDragLeaveItem(node.id)}
+                onDrop={(e) => handleDropOnItem(e, node.id)}
+                onClick={() => {
+                  onSelectNode(node.id);
+                  sounds.playClick();
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onSelectNode(node.id);
+                  openRowActionMenu(node.id, e.currentTarget);
+                }}
+                onDoubleClick={() => {
+                  if (onRenameNode) {
+                    setOpenActionMenu(null);
+                    setEditingNodeId(node.id);
+                    setEditingName(node.name);
+                  }
+                }}
+                style={{ paddingLeft: `${Math.max(4, depth * 10 + 4)}px` }}
+                className={`group relative flex flex-col pr-1 py-1 cursor-pointer transition-colors select-none border ${
+                  isDropTarget
+                    ? 'border-[#4da3ff] bg-[#253244] text-white'
+                    : isDragging
+                    ? 'opacity-40 border-dashed border-zinc-500 bg-[#121418]'
+                    : isSelected
+                    ? 'bg-[#253244] border-[#3b5272] text-white font-medium'
+                    : isMenuOpen
+                    ? 'bg-[#1f2633] border-[#3b5272]/70 text-zinc-100'
+                    : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
+                }`}
+              >
+                {/* Subtle vertical hierarchy guide lines for nested nodes */}
+                {depth > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#2a2e36]/80"
+                    style={{ left: `${depth * 10 - 2}px` }}
+                  />
+                )}
 
-              <div className="flex items-center justify-between w-full gap-1">
-                <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
-                  <div
-                    className="p-0.5 -ml-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
-                    title="Drag to reparent"
-                  >
-                    <GripVertical className="w-3 h-3" />
+                <div className="flex items-center justify-between w-full gap-1">
+                  <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
+                    <div
+                      className="p-0.5 -ml-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0"
+                      title="Drag to reparent"
+                    >
+                      <GripVertical className="w-3 h-3" />
+                    </div>
+
+                    {hasChildren ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleGroupFold(node.id);
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        className="p-0.5 -ml-0.5 text-zinc-400 hover:text-white transition shrink-0"
+                        title={isFolded ? 'Expand group' : 'Collapse group'}
+                      >
+                        {isFolded ? (
+                          <ChevronRight className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="w-2.5 shrink-0" />
+                    )}
+
+                    {isController ? (
+                      <SlidersHorizontal
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          !node.visible ? 'text-amber-400/40' : 'text-amber-400'
+                        }`}
+                      />
+                    ) : (
+                      <Box
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          !node.visible
+                            ? 'text-zinc-600'
+                            : isIsolated
+                            ? 'text-amber-400'
+                            : node.linkedGroupId
+                            ? 'text-cyan-400'
+                            : isSelected
+                            ? 'text-[#4da3ff]'
+                            : 'text-zinc-500'
+                        }`}
+                      />
+                    )}
+
+                    {editingNodeId === node.id ? (
+                      <input
+                        autoFocus
+                        value={editingName}
+                        onChange={(e) => setEditingName(e.target.value)}
+                        onBlur={commitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename();
+                          if (e.key === 'Escape') setEditingNodeId(null);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-[#121418] border border-[#4da3ff] text-zinc-100 text-[11px] px-1 py-0 outline-none flex-1 min-w-0"
+                      />
+                    ) : (
+                      <span
+                        className={`truncate text-[11px] leading-tight ${
+                          !node.visible ? 'opacity-45 line-through decoration-zinc-500' : ''
+                        }`}
+                        title={`${node.name}${isController ? ' (Controller)' : ''}${node.linkedGroupId ? ' (Linked)' : ''}${!node.visible ? ' — Hidden' : ''} • Double-click to rename, drag to reparent`}
+                      >
+                        {node.name}
+                      </span>
+                    )}
+
+                    {isFolded && (
+                      <span
+                        className="px-1 py-0 bg-[#121418] border border-[#2a2e36] text-[9px] font-mono text-zinc-400 shrink-0"
+                        title={`${descendantCount} nested ${descendantCount === 1 ? 'part' : 'parts'}`}
+                      >
+                        {descendantCount}
+                      </span>
+                    )}
                   </div>
 
-                  {hasChildren ? (
+                  {/* Single compact trigger icon — unfolds full action bar to the right */}
+                  <button
+                    type="button"
+                    data-outliner-flyout-trigger="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openRowActionMenu(node.id, e.currentTarget);
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    className={`p-0.5 shrink-0 border transition ${
+                      isMenuOpen
+                        ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                        : isIsolated
+                        ? 'border-amber-500/50 bg-amber-950/60 text-amber-300'
+                        : !node.visible
+                        ? 'border-transparent text-zinc-600 hover:text-zinc-200 hover:bg-[#252a34]'
+                        : 'border-transparent text-zinc-500 opacity-70 group-hover:opacity-100 hover:text-zinc-100 hover:bg-[#252a34]'
+                    }`}
+                    title={isMenuOpen ? 'Close Actions' : 'Open Node Actions →'}
+                  >
+                    {isMenuOpen ? (
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {isDropTarget && (
+                  <div className="mt-1 px-1.5 py-0.5 bg-[#121418] border border-[#4da3ff]/50 text-[9px] font-mono flex items-center space-x-1 text-zinc-200">
+                    <ArrowDownToDot className="w-3 h-3 text-[#4da3ff]" />
+                    <span>Parent under &quot;{node.name}&quot;</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Nested Child Particle Emitters attached to this SceneNode */}
+              {!isFolded &&
+                childEmitters.map((em) => {
+                  const isEmSel = selectedEmitterId === em.id;
+                  const meta = PARTICLE_PRESETS.find((p) => p.type === em.type);
+                  const accent = em.colorHex || meta?.accentHex || '#ff9f38';
+                  const emDepth = depth + 1;
+                  return (
+                    <div
+                      key={em.id}
+                      draggable
+                      onDragStart={(e) => handleEmitterDragStart(e, em.id)}
+                      onDragEnd={handleDragEnd}
+                      onClick={() => {
+                        onSelectEmitter?.(isEmSel ? null : em.id);
+                        sounds.playClick();
+                      }}
+                      style={{ paddingLeft: `${Math.max(4, emDepth * 10 + 4)}px` }}
+                      className={`group relative flex items-center justify-between pr-1 py-1 cursor-pointer transition-colors select-none border ${
+                        draggedEmitterId === em.id
+                          ? 'opacity-40 border-dashed border-amber-400 bg-[#121418]'
+                          : isEmSel
+                          ? 'bg-amber-950/45 border-amber-500/70 text-amber-100 font-medium'
+                          : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
+                      }`}
+                      title={`${em.name} (Child FX of ${node.name}) • Click to Move / Rotate / Scale, drag to reparent`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#2a2e36]/80"
+                        style={{ left: `${emDepth * 10 - 2}px` }}
+                      />
+                      <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
+                        <div className="p-0.5 -ml-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0">
+                          <GripVertical className="w-3 h-3" />
+                        </div>
+                        <span className="w-2.5 shrink-0" />
+                        <Flame className="w-3.5 h-3.5 shrink-0" style={{ color: em.enabled ? accent : '#52525b' }} />
+                        <span className={`truncate text-[11px] leading-tight ${!em.enabled ? 'opacity-45 line-through' : ''}`}>
+                          {em.name}
+                        </span>
+                        <span className="px-1 py-0 bg-[#121418] border border-amber-500/30 text-[8px] font-mono text-amber-400/90 shrink-0">
+                          FX
+                        </span>
+                      </div>
+                      <div className="flex items-center space-x-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateParticleEmitter?.(em.id, { enabled: !em.enabled });
+                            sounds.playTick();
+                          }}
+                          className="p-0.5 text-zinc-500 hover:text-zinc-100"
+                          title={em.enabled ? 'Mute FX' : 'Enable FX'}
+                        >
+                          {em.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-zinc-600" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteParticleEmitter?.(em.id);
+                          }}
+                          className="p-0.5 text-zinc-500 hover:text-red-400"
+                          title="Delete FX Emitter"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </React.Fragment>
+          );
+        })}
+
+        {/* Standalone World Particle Emitters (not parented to a SceneNode) */}
+        {rootEmitters.length > 0 && (
+          <div className="pt-1.5 mt-1.5 border-t border-[#2a2e36]/80 space-y-0.5">
+            <div className="px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider text-zinc-500 flex items-center justify-between">
+              <span>World FX Emitters</span>
+              <span>{rootEmitters.length}</span>
+            </div>
+            {rootEmitters.map((em) => {
+              const isEmSel = selectedEmitterId === em.id;
+              const meta = PARTICLE_PRESETS.find((p) => p.type === em.type);
+              const accent = em.colorHex || meta?.accentHex || '#ff9f38';
+              return (
+                <div
+                  key={em.id}
+                  draggable
+                  onDragStart={(e) => handleEmitterDragStart(e, em.id)}
+                  onDragEnd={handleDragEnd}
+                  onClick={() => {
+                    onSelectEmitter?.(isEmSel ? null : em.id);
+                    sounds.playClick();
+                  }}
+                  className={`group flex items-center justify-between pl-1.5 pr-1 py-1 cursor-pointer transition-colors select-none border ${
+                    draggedEmitterId === em.id
+                      ? 'opacity-40 border-dashed border-amber-400 bg-[#121418]'
+                      : isEmSel
+                      ? 'bg-amber-950/45 border-amber-500/70 text-amber-100 font-medium'
+                      : 'bg-transparent border-transparent hover:bg-[#1f2229] text-zinc-300'
+                  }`}
+                  title={`${em.name} (World FX) • Click to Move / Rotate / Scale, drag onto a Part to attach as Child`}
+                >
+                  <div className="flex items-center space-x-1 truncate flex-1 min-w-0">
+                    <div className="p-0.5 -ml-0.5 text-zinc-600 group-hover:text-zinc-400 cursor-grab active:cursor-grabbing shrink-0">
+                      <GripVertical className="w-3 h-3" />
+                    </div>
+                    <Flame className="w-3.5 h-3.5 shrink-0" style={{ color: em.enabled ? accent : '#52525b' }} />
+                    <span className={`truncate text-[11px] leading-tight ${!em.enabled ? 'opacity-45 line-through' : ''}`}>
+                      {em.name}
+                    </span>
+                    <span className="px-1 py-0 bg-[#121418] border border-amber-500/30 text-[8px] font-mono text-amber-400/90 shrink-0">
+                      FX
+                    </span>
+                  </div>
+                  <div className="flex items-center space-x-0.5 shrink-0">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleGroupFold(node.id);
+                        onUpdateParticleEmitter?.(em.id, { enabled: !em.enabled });
+                        sounds.playTick();
                       }}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      className="p-0.5 -ml-0.5 text-zinc-400 hover:text-white transition shrink-0"
-                      title={isFolded ? 'Expand group' : 'Collapse group'}
+                      className="p-0.5 text-zinc-500 hover:text-zinc-100"
+                      title={em.enabled ? 'Mute FX' : 'Enable FX'}
                     >
-                      {isFolded ? (
-                        <ChevronRight className="w-3 h-3" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3" />
-                      )}
+                      {em.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-zinc-600" />}
                     </button>
-                  ) : (
-                    <span className="w-2.5 shrink-0" />
-                  )}
-
-                  {isController ? (
-                    <SlidersHorizontal
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        !node.visible ? 'text-amber-400/40' : 'text-amber-400'
-                      }`}
-                    />
-                  ) : (
-                    <Box
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        !node.visible
-                          ? 'text-zinc-600'
-                          : isIsolated
-                          ? 'text-amber-400'
-                          : node.linkedGroupId
-                          ? 'text-cyan-400'
-                          : isSelected
-                          ? 'text-[#4da3ff]'
-                          : 'text-zinc-500'
-                      }`}
-                    />
-                  )}
-
-                  {editingNodeId === node.id ? (
-                    <input
-                      autoFocus
-                      value={editingName}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      onBlur={commitRename}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename();
-                        if (e.key === 'Escape') setEditingNodeId(null);
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteParticleEmitter?.(em.id);
                       }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="bg-[#121418] border border-[#4da3ff] text-zinc-100 text-[11px] px-1 py-0 outline-none flex-1 min-w-0"
-                    />
-                  ) : (
-                    <span
-                      className={`truncate text-[11px] leading-tight ${
-                        !node.visible ? 'opacity-45 line-through decoration-zinc-500' : ''
-                      }`}
-                      title={`${node.name}${isController ? ' (Controller)' : ''}${node.linkedGroupId ? ' (Linked)' : ''}${!node.visible ? ' — Hidden' : ''} • Double-click to rename, drag to reparent`}
+                      className="p-0.5 text-zinc-500 hover:text-red-400"
+                      title="Delete FX Emitter"
                     >
-                      {node.name}
-                    </span>
-                  )}
-
-                  {isFolded && (
-                    <span
-                      className="px-1 py-0 bg-[#121418] border border-[#2a2e36] text-[9px] font-mono text-zinc-400 shrink-0"
-                      title={`${descendantCount} nested ${descendantCount === 1 ? 'part' : 'parts'}`}
-                    >
-                      {descendantCount}
-                    </span>
-                  )}
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
-
-                {/* Single compact trigger icon — unfolds full action bar to the right */}
-                <button
-                  type="button"
-                  data-outliner-flyout-trigger="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openRowActionMenu(node.id, e.currentTarget);
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  className={`p-0.5 shrink-0 border transition ${
-                    isMenuOpen
-                      ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
-                      : isIsolated
-                      ? 'border-amber-500/50 bg-amber-950/60 text-amber-300'
-                      : !node.visible
-                      ? 'border-transparent text-zinc-600 hover:text-zinc-200 hover:bg-[#252a34]'
-                      : 'border-transparent text-zinc-500 opacity-70 group-hover:opacity-100 hover:text-zinc-100 hover:bg-[#252a34]'
-                  }`}
-                  title={isMenuOpen ? 'Close Actions' : 'Open Node Actions →'}
-                >
-                  {isMenuOpen ? (
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              </div>
-
-              {isDropTarget && (
-                <div className="mt-1 px-1.5 py-0.5 bg-[#121418] border border-[#4da3ff]/50 text-[9px] font-mono flex items-center space-x-1 text-zinc-200">
-                  <ArrowDownToDot className="w-3 h-3 text-[#4da3ff]" />
-                  <span>Parent under &quot;{node.name}&quot;</span>
-                </div>
-              )}
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Active Node Transform Inspector (Collapsible so Outliner Tree stays spacious) */}
@@ -802,6 +1024,25 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
             >
               + Child
             </button>
+
+            {onAddParticleEmitter && (
+              <button
+                onClick={() => {
+                  setCollapsedGroupIds(prev => {
+                    if (!prev.has(activeNode.id)) return prev;
+                    const next = new Set(prev);
+                    next.delete(activeNode.id);
+                    return next;
+                  });
+                  onAddParticleEmitter('fire', activeNode.id);
+                }}
+                className="flex items-center space-x-0.5 px-1.5 py-0.5 bg-[#1f2229] hover:bg-amber-950/50 border border-[#2a2e36] hover:border-amber-500/60 text-[10px] text-amber-300 shrink-0 transition"
+                title={`Attach Child FX Particle Emitter to "${activeNode.name}"`}
+              >
+                <Flame className="w-2.5 h-2.5" />
+                <span>+FX</span>
+              </button>
+            )}
           </div>
 
           {showTransformDetails && (

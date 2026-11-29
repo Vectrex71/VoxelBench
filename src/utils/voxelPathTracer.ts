@@ -8,7 +8,6 @@ import { PaletteColor, RenderSettings, SceneNode } from '../types/voxel';
 import { computeOccupiedVoxelBounds } from './units';
 import { computePedestalDimensions, hdriPresetToIndex, pedestalStyleToIndex } from './studioPresets';
 import { evaluateAtmosphereState } from './atmosphere';
-import { GltfBvhGpuData } from './gltfBvhBuilder';
 
 export const MAX_PT_NODES = 128;
 export const MAX_PT_EMISSIVE = 16;
@@ -134,20 +133,6 @@ uniform vec2 uFullResolution;
 uniform int uCameraMode; // 0 = Perspective/Ortho, 1 = 360° Equirectangular Panorama
 uniform float uPanoYaw; // horizontal forward yaw (radians, level Y-up horizon)
 
-// Native glTF GPU Triangle-BVH (Chromebook-safe flat SAH BVH + Packed Albedo Atlas)
-uniform float uHasGltf;
-uniform mat4 uGltfInvMat;
-uniform mat3 uGltfNormalMat;
-uniform vec3 uGltfAabbMin;
-uniform vec3 uGltfAabbMax;
-uniform sampler2D uGltfBvhTex;
-uniform sampler2D uGltfTriPosTex;
-uniform sampler2D uGltfTriAttrTex;
-uniform sampler2D uGltfMatTex;
-uniform sampler2D uGltfAlbedoAtlas;
-uniform sampler2D uGltfEmissiveAtlas;
-uniform sampler2D uGltfPbrAtlas;
-
 // Fast, artifact-free PCG hash RNG
 uint pcgHash(inout uint state) {
   state = state * 747796405u + 2891336453u;
@@ -241,255 +226,12 @@ struct HitInfo {
   bool isFloor;
   bool isPedestal;
   bool isPedestalGlow;
-  bool isGltf;
   float t;
   vec3 pos;
   vec3 normal;
   int colorIdx;
   vec3 localFrac;
-  int gltfTriIdx;
-  int gltfMatIdx;
-  float gltfBaryU;
-  float gltfBaryV;
 };
-
-#define FETCH_BVH(tex, idx) texelFetch(tex, ivec2((idx) & 2047, (idx) >> 11), 0)
-
-float intersectAabbFast(vec3 ro, vec3 invD, vec3 bMin, vec3 bMax, float maxT) {
-  vec3 t0 = (bMin - ro) * invD;
-  vec3 t1 = (bMax - ro) * invD;
-  vec3 tSmall = min(t0, t1);
-  vec3 tBig = max(t0, t1);
-  float tNear = max(max(tSmall.x, tSmall.y), tSmall.z);
-  float tFar = min(min(tBig.x, tBig.y), tBig.z);
-  return (tFar >= max(0.0, tNear) && tNear < maxT) ? max(0.0, tNear) : 1e30;
-}
-
-vec2 evalGltfTriUv(int triIdx, float u, float v) {
-  vec4 a0 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4);
-  vec4 a1 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 1);
-  vec4 a2 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 2);
-  vec4 a3 = FETCH_BVH(uGltfTriAttrTex, triIdx * 4 + 3);
-  float w = 1.0 - u - v;
-  return vec2(a0.w, a1.w) * w + vec2(a2.w, a3.x) * u + vec2(a3.y, a3.z) * v;
-}
-
-vec2 wrapGltfUv(vec2 uv) {
-  float ux = (uv.x > 1.0001 || uv.x < -0.0001) ? fract(uv.x) : clamp(uv.x, 0.0, 1.0);
-  float uy = (uv.y > 1.0001 || uv.y < -0.0001) ? fract(uv.y) : clamp(uv.y, 0.0, 1.0);
-  return vec2(ux, uy);
-}
-
-vec4 sampleGltfAlbedo(int matIdx, vec2 uv, vec4 m0, vec4 m3) {
-  float baseAlpha = m0.w < 0.0 ? 1.0 : m0.w;
-  vec4 col = vec4(m0.rgb, baseAlpha);
-  if (m3.z > m3.x && m3.w > m3.y) {
-    vec2 wrapped = wrapGltfUv(uv);
-    vec2 atlasUv = mix(m3.xy, m3.zw, wrapped);
-    vec4 texC = textureLod(uGltfAlbedoAtlas, atlasUv, 0.0);
-    col.rgb *= srgbToLinear(texC.rgb);
-    col.a *= texC.a;
-  }
-  return col;
-}
-
-// Stackless Threaded (Miss-Link) GPU Triangle-BVH Traversal:
-// ZERO local arrays -> instant ANGLE/D3D11/Metal/Chromebook shader compile & zero register spills!
-void traceGltfBvh(vec3 ro, vec3 rd, bool skipDielectric, inout HitInfo res) {
-  if (uHasGltf < 0.5) return;
-
-  vec3 lro = (uGltfInvMat * vec4(ro, 1.0)).xyz;
-  vec3 lrdRaw = (uGltfInvMat * vec4(rd, 0.0)).xyz;
-  float rdLen = length(lrdRaw);
-  if (rdLen < 1e-6) return;
-  vec3 lrd = lrdRaw / rdLen;
-  vec3 invD = safeInvDir(lrd);
-  float bestLocalT = res.t * rdLen;
-
-  if (intersectAabbFast(lro, invD, uGltfAabbMin, uGltfAabbMax, bestLocalT) >= 1e29) {
-    return;
-  }
-
-  int nodeIdx = 0;
-  int hitTri = -1;
-  int hitMat = 0;
-  float hitU = 0.0;
-  float hitV = 0.0;
-
-  for (int iter = 0; iter < 1024; iter++) {
-    if (nodeIdx < 0) break;
-    vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
-    vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
-    int missNext = int(floor(n0.w + 0.5));
-
-    if (intersectAabbFast(lro, invD, n0.xyz, n1.xyz, bestLocalT) >= 1e29) {
-      nodeIdx = missNext;
-      continue;
-    }
-
-    if (n1.w < 0.0) {
-      int packed = int(floor(-n1.w + 0.5)) - 1;
-      int firstTri = packed >> 6;
-      int triCount = packed & 63;
-      for (int i = 0; i < 64; i++) {
-        if (i >= triCount) break;
-        int tIdx = firstTri + i;
-        vec4 p0 = FETCH_BVH(uGltfTriPosTex, tIdx * 3);
-        vec4 p1 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 1);
-        vec4 p2 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 2);
-
-        vec3 h = cross(lrd, p2.xyz);
-        float a = dot(p1.xyz, h);
-        if (abs(a) < 1e-7) continue;
-        float f = 1.0 / a;
-        vec3 s = lro - p0.xyz;
-        float u = f * dot(s, h);
-        if (u < 0.0 || u > 1.0) continue;
-        vec3 q = cross(s, p1.xyz);
-        float v = f * dot(lrd, q);
-        if (v < 0.0 || u + v > 1.0) continue;
-        float tHit = f * dot(p2.xyz, q);
-        if (tHit <= 0.0004 || tHit >= bestLocalT) continue;
-
-        int mIdx = max(0, int(p0.w + 0.5));
-        if (skipDielectric) {
-          vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
-          vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
-          if (m1.w > 0.25 || (m0.w >= 0.0 && m0.w < 0.85)) continue;
-        }
-        vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, mIdx), 0);
-        vec4 m0Test = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
-        vec4 m1Test = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
-        bool isBlendCard = m0Test.w >= 0.0 && m1Test.w < 0.1;
-        if (m2.w > 0.01 || isBlendCard) {
-          vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, mIdx), 0);
-          vec2 uv = evalGltfTriUv(tIdx, u, v);
-          vec4 alb = sampleGltfAlbedo(mIdx, uv, m0Test, m3);
-          float cutoff = m2.w > 0.01 ? m2.w : 0.06;
-          if (alb.a < cutoff) continue;
-        }
-
-        bestLocalT = tHit;
-        hitTri = tIdx;
-        hitMat = mIdx;
-        hitU = u;
-        hitV = v;
-      }
-      nodeIdx = missNext;
-    } else {
-      nodeIdx = nodeIdx + 1;
-    }
-  }
-
-  if (hitTri >= 0) {
-    vec4 a0 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4);
-    vec4 a1 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4 + 1);
-    vec4 a2 = FETCH_BVH(uGltfTriAttrTex, hitTri * 4 + 2);
-    float w = 1.0 - hitU - hitV;
-    vec3 localN = safeNormalize(a0.xyz * w + a1.xyz * hitU + a2.xyz * hitV, vec3(0.0, 1.0, 0.0));
-    float tWorld = bestLocalT / rdLen;
-
-    res.hit = true;
-    res.isFloor = false;
-    res.isPedestal = false;
-    res.isPedestalGlow = false;
-    res.isGltf = true;
-    res.t = tWorld;
-    res.pos = ro + rd * tWorld;
-    res.normal = safeNormalize(uGltfNormalMat * localN, vec3(0.0, 1.0, 0.0));
-    res.gltfTriIdx = hitTri;
-    res.gltfMatIdx = hitMat;
-    res.gltfBaryU = hitU;
-    res.gltfBaryV = hitV;
-  }
-}
-
-vec3 traceGltfShadow(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissive, vec3 trans) {
-  if (uHasGltf < 0.5) return trans;
-
-  vec3 lro = (uGltfInvMat * vec4(ro, 1.0)).xyz;
-  vec3 lrdRaw = (uGltfInvMat * vec4(rd, 0.0)).xyz;
-  float rdLen = length(lrdRaw);
-  if (rdLen < 1e-6) return trans;
-  vec3 lrd = lrdRaw / rdLen;
-  vec3 invD = safeInvDir(lrd);
-  float maxLocalT = maxDist * rdLen;
-
-  if (intersectAabbFast(lro, invD, uGltfAabbMin, uGltfAabbMax, maxLocalT) >= 1e29) {
-    return trans;
-  }
-
-  int nodeIdx = 0;
-
-  for (int iter = 0; iter < 768; iter++) {
-    if (nodeIdx < 0) break;
-    vec4 n0 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2);
-    vec4 n1 = FETCH_BVH(uGltfBvhTex, nodeIdx * 2 + 1);
-    int missNext = int(floor(n0.w + 0.5));
-
-    if (intersectAabbFast(lro, invD, n0.xyz, n1.xyz, maxLocalT) >= 1e29) {
-      nodeIdx = missNext;
-      continue;
-    }
-
-    if (n1.w < 0.0) {
-      int packed = int(floor(-n1.w + 0.5)) - 1;
-      int firstTri = packed >> 6;
-      int triCount = packed & 63;
-      for (int i = 0; i < 64; i++) {
-        if (i >= triCount) break;
-        int tIdx = firstTri + i;
-        vec4 p0 = FETCH_BVH(uGltfTriPosTex, tIdx * 3);
-        vec4 p1 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 1);
-        vec4 p2 = FETCH_BVH(uGltfTriPosTex, tIdx * 3 + 2);
-
-        vec3 h = cross(lrd, p2.xyz);
-        float a = dot(p1.xyz, h);
-        if (abs(a) < 1e-7) continue;
-        float f = 1.0 / a;
-        vec3 s = lro - p0.xyz;
-        float u = f * dot(s, h);
-        if (u < 0.0 || u > 1.0) continue;
-        vec3 q = cross(s, p1.xyz);
-        float v = f * dot(lrd, q);
-        if (v < 0.0 || u + v > 1.0) continue;
-        float tHit = f * dot(p2.xyz, q);
-        if (tHit <= 0.0005 || tHit >= maxLocalT) continue;
-
-        int mIdx = max(0, int(p0.w + 0.5));
-        vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, mIdx), 0);
-        vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, mIdx), 0);
-        vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, mIdx), 0);
-
-        bool isBlendCardS = m0.w >= 0.0 && m1.w < 0.1;
-        if (m2.w > 0.01 || isBlendCardS) {
-          vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, mIdx), 0);
-          vec2 uv = evalGltfTriUv(tIdx, u, v);
-          vec4 alb = sampleGltfAlbedo(mIdx, uv, m0, m3);
-          float cutoff = m2.w > 0.01 ? m2.w : 0.06;
-          if (alb.a < cutoff) continue;
-        }
-
-        if (ignoreEmissive && (m2.r + m2.g + m2.b) > 0.25) {
-          continue;
-        }
-
-        if (m1.w > 0.25 || (m0.w >= 0.0 && m0.w < 0.85)) {
-          float glassAtten = mix(0.92, 0.72, clamp(m0.w, 0.1, 1.0));
-          trans *= mix(vec3(1.0), m0.rgb, 0.28) * glassAtten;
-          if (max(trans.r, max(trans.g, trans.b)) < 0.04) return vec3(0.0);
-        } else {
-          return vec3(0.0);
-        }
-      }
-      nodeIdx = missNext;
-    } else {
-      nodeIdx = nodeIdx + 1;
-    }
-  }
-
-  return trans;
-}
 
 // Analytic finite vertical cylinder intersection (centered at XZ = 0, Y in [yMin, yMax])
 bool intersectCylinderY(vec3 ro, vec3 rd, float r, float yMin, float yMax, inout float bestT, out vec3 outN) {
@@ -625,14 +367,9 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
   res.isFloor = false;
   res.isPedestal = false;
   res.isPedestalGlow = false;
-  res.isGltf = false;
   res.t = 1e20;
   res.colorIdx = 0;
   res.localFrac = vec3(0.5);
-  res.gltfTriIdx = -1;
-  res.gltfMatIdx = 0;
-  res.gltfBaryU = 0.0;
-  res.gltfBaryV = 0.0;
 
   float floorY = uPedestalStyle > 0 ? -uPedestalHeight : 0.0;
 
@@ -654,11 +391,6 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
   // 1b. Analytic Studio Pedestal intersection (sits cleanly beneath Y=0 down to floorY)
   if (includeFloor && uPedestalStyle > 0) {
     testPedestal(ro, rd, res);
-  }
-
-  // 1c. Native glTF GPU Triangle-BVH intersection (runs in solo glTF & hybrid Voxel + glTF mode)
-  if (uHasGltf > 0.5) {
-    traceGltfBvh(ro, rd, skipDielectric, res);
   }
 
   if (uNodeCount <= 0) return res;
@@ -788,7 +520,6 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
           res.isFloor = false;
           res.isPedestal = false;
           res.isPedestalGlow = false;
-          res.isGltf = false;
           res.t = tWorld;
           res.pos = ro + rd * tWorld;
           res.normal = safeNormalize(normalMat * localNormal, vec3(0.0, 1.0, 0.0));
@@ -839,13 +570,8 @@ vec3 traceShadowTransmittance(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissi
     pedHit.isFloor = false;
     pedHit.isPedestal = false;
     pedHit.isPedestalGlow = false;
-    pedHit.isGltf = false;
     pedHit.t = maxDist;
     if (testPedestal(ro, rd, pedHit)) return vec3(0.0);
-  }
-  if (uHasGltf > 0.5) {
-    trans = traceGltfShadow(ro, rd, maxDist, ignoreEmissive, trans);
-    if (max(trans.r, max(trans.g, trans.b)) < 0.04) return vec3(0.0);
   }
   if (uNodeCount <= 0) return trans;
 
@@ -1455,12 +1181,11 @@ void main() {
       primaryGuideDepth = hit.isFloor ? -log2(1.0 + hit.t) : log2(1.0 + hit.t);
     }
 
-    // Fetch material properties (Studio Floor vs Native glTF PBR vs Voxel Palette)
+    // Fetch material properties (Studio Floor vs Voxel Palette)
     vec3 albedo;
     float roughness;
     float metalness;
     float emissive;
-    vec3 gltfEmissiveCol = vec3(0.0);
     float opacity;
     float dielectricIor = 1.48;
     int matType;
@@ -1536,54 +1261,6 @@ void main() {
         primaryFloorFade = floorFade;
         primaryMatId = 0.0;
       }
-    } else if (hit.isGltf) {
-      vec4 m0 = texelFetch(uGltfMatTex, ivec2(0, hit.gltfMatIdx), 0);
-      vec4 m1 = texelFetch(uGltfMatTex, ivec2(1, hit.gltfMatIdx), 0);
-      vec4 m2 = texelFetch(uGltfMatTex, ivec2(2, hit.gltfMatIdx), 0);
-      vec4 m3 = texelFetch(uGltfMatTex, ivec2(3, hit.gltfMatIdx), 0);
-      vec4 m4 = texelFetch(uGltfMatTex, ivec2(4, hit.gltfMatIdx), 0);
-      vec4 m5 = texelFetch(uGltfMatTex, ivec2(5, hit.gltfMatIdx), 0);
-      vec2 uv = evalGltfTriUv(hit.gltfTriIdx, hit.gltfBaryU, hit.gltfBaryV);
-      vec2 wUv = wrapGltfUv(uv);
-      vec4 sampledAlb = sampleGltfAlbedo(hit.gltfMatIdx, uv, m0, m3);
-
-      albedo = clamp(sampledAlb.rgb, vec3(0.004), vec3(1.0));
-      roughness = clamp(m1.x, 0.04, 0.99);
-      metalness = clamp(m1.y, 0.0, 1.0);
-      dielectricIor = clamp(m1.z, 1.05, 2.4);
-      float transFactor = clamp(m1.w, 0.0, 1.0);
-      gltfEmissiveCol = max(m2.rgb, vec3(0.0));
-
-      // Per-texel PBR atlas (G = roughness, B = metalness, A = AO)
-      if (m4.z > m4.x && m4.w > m4.y) {
-        vec2 pbrUv = mix(m4.xy, m4.zw, wUv);
-        vec4 pbrC = textureLod(uGltfPbrAtlas, pbrUv, 0.0);
-        roughness = clamp(pbrC.g, 0.04, 0.99);
-        metalness = clamp(pbrC.b, 0.0, 1.0);
-        albedo *= mix(1.0, pbrC.a, 0.72);
-      }
-
-      // Exact per-texel RGB emissive map (dedicated lossless native-res atlas preserves every 1-texel LED!)
-      if (m5.z > m5.x && m5.w > m5.y) {
-        vec2 emUv = mix(m5.xy, m5.zw, wUv);
-        vec3 emTex = srgbToLinear(textureLod(uGltfEmissiveAtlas, emUv, 0.0).rgb);
-        gltfEmissiveCol *= emTex;
-      }
-
-      bool gltfOpaque = m0.w < 0.0;
-      opacity = gltfOpaque ? 1.0 : clamp(sampledAlb.a, 0.05, 1.0);
-      emissive = 0.0;
-      matType = (!gltfOpaque && (transFactor > 0.25 || opacity < 0.85)) ? 1 : 0;
-
-      if (bounce == 0) {
-        // Pack quantized perceptual surface+emissive color bin (300..811, exact integer in Float16 & Float32)
-        // so the À-Trous denoiser & firefly filter NEVER smear crisp texture lines, letters, or pixel art!
-        vec3 surfVis = sqrt(clamp(albedo + gltfEmissiveCol * 0.65, vec3(0.0), vec3(1.0)));
-        float qR = floor(surfVis.r * 7.0 + 0.5);
-        float qG = floor(surfVis.g * 7.0 + 0.5);
-        float qB = floor(surfVis.b * 7.0 + 0.5);
-        primaryMatId = 300.0 + qR * 64.0 + qG * 8.0 + qB;
-      }
     } else {
       fetchMaterial(hit.colorIdx, albedo, roughness, metalness, emissive, opacity, matType);
 
@@ -1605,18 +1282,6 @@ void main() {
     }
     if (bounce == 0 && hit.isPedestal) {
       primaryMatId = hit.isPedestalGlow ? 261.0 : 260.0;
-    }
-
-    // Native glTF RGB Self-Emission (faithful PBR color saturation on primary hits + vivid colored GI bounce!)
-    if (hit.isGltf && (gltfEmissiveCol.r + gltfEmissiveCol.g + gltfEmissiveCol.b) > 0.005) {
-      float emScale = (bounce == 0)
-        ? clamp(uEmissiveMultiplier, 0.0, 2.0) * 0.95
-        : clamp(uEmissiveMultiplier, 0.0, 4.0) * 1.65;
-      vec3 emContrib = throughput * gltfEmissiveCol * emScale;
-      if (bounce > 0) {
-        emContrib = min(emContrib, vec3(4.5));
-      }
-      radiance += emContrib;
     }
 
     // Emissive Voxel Self-Emission (respects exact Emission Power slider from 0.0 to 4.0!)
@@ -1957,12 +1622,9 @@ void main() {
   // Exact G-Buffer Material-ID + Normal + Depth Edge-Stopping À-Trous Wavelet Denoiser:
   // Because different colors, grid seams, 90-degree faces, and depth edges are 100% hard-gated out,
   // we can smoothly denoise lighting noise INSIDE every flat voxel face & studio floor with ZERO edge blur!
-  bool isGltfSurf = !isFloor && cMatId >= 299.5;
   float sigma = isFloor
     ? mix(0.65, 0.26, sampleT) * (uStepSize > 1.5 ? 0.92 : 1.0)
-    : isGltfSurf
-      ? mix(0.32, 0.12, sampleT) * (uStepSize > 1.5 ? 0.85 : 1.0)
-      : mix(0.52, 0.20, sampleT) * (uStepSize > 1.5 ? 0.90 : 1.0);
+    : mix(0.52, 0.20, sampleT) * (uStepSize > 1.5 ? 0.90 : 1.0);
   float invTwoSigmaSq = 1.0 / max(0.001, 2.0 * sigma * sigma);
 
   vec3 pCenter = toPerceptual(center.rgb);
@@ -2104,12 +1766,9 @@ void main() {
     vec3 cN = isFloor ? vec3(0.0, 1.0, 0.0) : octDecodeDisplay(cGuide.rg);
     float cMatId = cGuide.b;
     float sampleT = clamp(log2(max(1.0, float(uSampleCount))) / 7.5, 0.0, 1.0);
-    bool isGltfSurf = !isFloor && cMatId >= 299.5;
     float sigma = isFloor
       ? mix(0.54, 0.22, sampleT)
-      : isGltfSurf
-        ? mix(0.24, 0.09, sampleT)
-        : mix(0.42, 0.15, sampleT);
+      : mix(0.42, 0.15, sampleT);
     float invTwoSigmaSq = 1.0 / max(0.001, 2.0 * sigma * sigma);
     vec3 pCenter = toPerceptual(center.rgb);
     vec4 sum = center * 0.25;
@@ -2144,9 +1803,7 @@ void main() {
     vec4 filtered = sum / max(wSum, 0.0001);
     float blend = isFloor
       ? mix(0.95, 0.85, sampleT)
-      : isGltfSurf
-        ? mix(0.68, 0.32, sampleT)
-        : mix(0.88, 0.72, sampleT);
+      : mix(0.88, 0.72, sampleT);
     accum = mix(center, filtered, blend);
   }
 
@@ -2218,10 +1875,6 @@ export class VoxelPathTracer {
   private paletteTexA: THREE.DataTexture;
   private paletteTexB: THREE.DataTexture;
   private dummyBackdropTex: THREE.DataTexture;
-  private dummyFloatTex: THREE.DataTexture;
-  private dummyWhiteTex: THREE.DataTexture;
-  private externalGltfBvh: GltfBvhGpuData | null = null;
-  private readonly gltfWorldMat = new THREE.Matrix4();
 
   private packedNodes: PackedNodeMeta[] = [];
   private voxelSignature = '';
@@ -2283,16 +1936,6 @@ export class VoxelPathTracer {
 
     this.dummyBackdropTex = new THREE.DataTexture(new Uint8Array([17, 19, 23, 255]), 1, 1, THREE.RGBAFormat);
     this.dummyBackdropTex.needsUpdate = true;
-
-    this.dummyFloatTex = new THREE.DataTexture(new Float32Array(4), 1, 1, THREE.RGBAFormat, THREE.FloatType);
-    this.dummyFloatTex.minFilter = THREE.NearestFilter;
-    this.dummyFloatTex.magFilter = THREE.NearestFilter;
-    this.dummyFloatTex.generateMipmaps = false;
-    this.dummyFloatTex.needsUpdate = true;
-
-    this.dummyWhiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
-    this.dummyWhiteTex.colorSpace = THREE.SRGBColorSpace;
-    this.dummyWhiteTex.needsUpdate = true;
 
     const rtOpts: THREE.RenderTargetOptions = {
       minFilter: THREE.LinearFilter,
@@ -2421,19 +2064,6 @@ export class VoxelPathTracer {
         uFullResolution: { value: new THREE.Vector2(2, 2) },
         uCameraMode: { value: 0 },
         uPanoYaw: { value: 0.0 },
-        // Native glTF GPU Triangle-BVH uniforms
-        uHasGltf: { value: 0.0 },
-        uGltfInvMat: { value: new THREE.Matrix4() },
-        uGltfNormalMat: { value: new THREE.Matrix3() },
-        uGltfAabbMin: { value: new THREE.Vector3(-1, -1, -1) },
-        uGltfAabbMax: { value: new THREE.Vector3(1, 1, 1) },
-        uGltfBvhTex: { value: this.dummyFloatTex },
-        uGltfTriPosTex: { value: this.dummyFloatTex },
-        uGltfTriAttrTex: { value: this.dummyFloatTex },
-        uGltfMatTex: { value: this.dummyFloatTex },
-        uGltfAlbedoAtlas: { value: this.dummyWhiteTex },
-        uGltfEmissiveAtlas: { value: this.dummyWhiteTex },
-        uGltfPbrAtlas: { value: this.dummyWhiteTex },
       },
     });
 
@@ -2984,65 +2614,8 @@ export class VoxelPathTracer {
       this.ptMat.uniforms.uWorldMax.value.set(1, 1, 1);
     }
 
-    // Append Native glTF emissive lights into NEE pool so glowing glTF accents illuminate the stage
-    if (this.externalGltfBvh && this.externalGltfBvh.emissiveLights.length > 0 && emCount < MAX_PT_EMISSIVE) {
-      for (const glLight of this.externalGltfBvh.emissiveLights) {
-        if (emCount >= MAX_PT_EMISSIVE) break;
-        this.tmpVec3.set(glLight.localPos[0], glLight.localPos[1], glLight.localPos[2]).applyMatrix4(this.gltfWorldMat);
-        emPos[emCount].copy(this.tmpVec3);
-        emCol[emCount].set(glLight.color[0], glLight.color[1], glLight.color[2]);
-        emCount++;
-      }
-    }
-
     this.nodeDataTex.needsUpdate = true;
     this.ptMat.uniforms.uEmissiveCount.value = emCount;
-  }
-
-  public setGltfBvh(bvh: GltfBvhGpuData | null): void {
-    if (this.externalGltfBvh === bvh) return;
-    this.externalGltfBvh = bvh;
-    const u = this.ptMat.uniforms;
-    if (bvh && bvh.triangleCount > 0) {
-      u.uHasGltf.value = 1.0;
-      u.uGltfAabbMin.value.set(bvh.localMin[0], bvh.localMin[1], bvh.localMin[2]);
-      u.uGltfAabbMax.value.set(bvh.localMax[0], bvh.localMax[1], bvh.localMax[2]);
-      u.uGltfBvhTex.value = bvh.bvhNodesTex;
-      u.uGltfTriPosTex.value = bvh.triPosTex;
-      u.uGltfTriAttrTex.value = bvh.triAttrTex;
-      u.uGltfMatTex.value = bvh.matDataTex;
-      u.uGltfAlbedoAtlas.value = bvh.albedoAtlasTex;
-      u.uGltfEmissiveAtlas.value = bvh.emissiveAtlasTex;
-      u.uGltfPbrAtlas.value = bvh.pbrAtlasTex;
-    } else {
-      u.uHasGltf.value = 0.0;
-      u.uGltfAabbMin.value.set(-1, -1, -1);
-      u.uGltfAabbMax.value.set(1, 1, 1);
-      u.uGltfBvhTex.value = this.dummyFloatTex;
-      u.uGltfTriPosTex.value = this.dummyFloatTex;
-      u.uGltfTriAttrTex.value = this.dummyFloatTex;
-      u.uGltfMatTex.value = this.dummyFloatTex;
-      u.uGltfAlbedoAtlas.value = this.dummyWhiteTex;
-      u.uGltfEmissiveAtlas.value = this.dummyWhiteTex;
-      u.uGltfPbrAtlas.value = this.dummyWhiteTex;
-    }
-    this.resetAccumulation();
-  }
-
-  public syncGltfTransform(mountObj: THREE.Object3D | null): void {
-    const u = this.ptMat.uniforms;
-    if (!mountObj || !this.externalGltfBvh) {
-      this.gltfWorldMat.identity();
-      u.uGltfInvMat.value.identity();
-      u.uGltfNormalMat.value.identity();
-      return;
-    }
-    mountObj.updateMatrixWorld(true);
-    this.gltfWorldMat.copy(mountObj.matrixWorld);
-    this.tmpInvMat.copy(mountObj.matrixWorld).invert();
-    u.uGltfInvMat.value.copy(this.tmpInvMat);
-    this.tmpNormalMat.getNormalMatrix(mountObj.matrixWorld);
-    u.uGltfNormalMat.value.copy(this.tmpNormalMat);
   }
 
   public syncSettings(
@@ -3245,7 +2818,5 @@ export class VoxelPathTracer {
     this.paletteTexA.dispose();
     this.paletteTexB.dispose();
     this.dummyBackdropTex.dispose();
-    this.dummyFloatTex.dispose();
-    this.dummyWhiteTex.dispose();
   }
 }

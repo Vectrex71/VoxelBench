@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "VOXELBENCH — The Open Voxel Workbench",
-  "short_name": "Voxelbench",
-  "description": "Professional voxel workstation for modeling, rigging, keyframe animation, Minecraft-style first-person building, and studio PBR rendering.",
+  "name": "VoxelBench",
+  "short_name": "VoxelBench",
+  "description": "Browser voxel workstation for modeling, terrain sculpting, rigging, animation, particle FX, and denoised GI path tracing.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -10,6 +10,12 @@
   "theme_color": "#070b12",
   "background_color": "#070b12",
   "icons": [
+    {
+      "src": "/favicon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
     {
       "src": "/favicon.svg",
       "sizes": "any",

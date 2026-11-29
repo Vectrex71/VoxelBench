@@ -7,6 +7,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   AnimationClip,
   ArrayCloneConfig,
+  AutoBiomeConfig,
   BlueprintOverlaySettings,
   BoxToolSettings,
   CameraBookmark,
@@ -30,6 +31,8 @@ import {
   PaintBrushSettings,
   PaintTool,
   PaletteColor,
+  ParticleGizmoMode,
+  ParticlePresetType,
   ProceduralGeneratorParams,
   RenderSettings,
   SceneNode,
@@ -38,6 +41,8 @@ import {
   SnapshotCaptureOptions,
   SnapshotRenderProgress,
   SphereToolSettings,
+  SpriteSheetExportOptions,
+  SpriteSheetExportResult,
   TerrainToolSettings,
   TurntableExportConfig,
   VolumeOpType,
@@ -51,6 +56,11 @@ import {
   DEFAULT_WORKSPACE_MODULES,
   WorkspacePersona,
 } from './types/voxel';
+import {
+  computeSmartEmitterSpawnPos,
+  createParticleEmitter,
+  reparentParticleEmitter,
+} from './utils/voxelParticles';
 import { Camera, Check } from 'lucide-react';
 import {
   autoSplitNodeIntoTiles,
@@ -69,6 +79,8 @@ import { ToolPropertiesPanel } from './components/ToolPropertiesPanel';
 import { FooterDock } from './components/FooterDock';
 import { VoxelViewport } from './components/VoxelViewport';
 import { Modals } from './components/Modals';
+import { StudioManualModal } from './components/StudioManualModal';
+import { HoverBotTour, TourTargetId } from './components/HoverBotTour';
 import { ShowcaseOverlay } from './components/ShowcaseOverlay';
 import { LandingPage, StudioLaunchOptions } from './components/LandingPage';
 import { MobileGate, isPhoneOnlyDevice } from './components/MobileGate';
@@ -82,14 +94,15 @@ import {
   rleEncodeUint8,
   VoxbenchStudioExtras,
 } from './utils/voxFormat';
-import { generateKitbashAsset } from './utils/kitbashLibrary';
 import {
-  DEFAULT_GLTF_STAGE_SETTINGS,
-  GltfStageSettings,
-  LoadedGltfStageAsset,
-  loadGltfAssetFromFiles,
-} from './utils/gltfStageLoader';
+  FileSaveHandle,
+  sanitizeFileStem,
+  saveDataUrlWithRequester,
+  saveFileWithRequester,
+} from './utils/fileSave';
+import { generateKitbashAsset } from './utils/kitbashLibrary';
 import { generateProceduralAsset } from './utils/proceduralGenerators';
+import { applyAutoBiomeToNode, BIOME_PRESETS } from './utils/biomePainter';
 import { createStarterCameraPath, sortCameraWaypoints, StarterCameraPreset } from './utils/cameraPath';
 import {
   applyAtmosphereToRenderSettings,
@@ -247,15 +260,6 @@ export default function App() {
   const [showcaseOrbitSpeed, setShowcaseOrbitSpeed] = useState<number>(0.35);
   const [showcaseHudHidden, setShowcaseHudHidden] = useState<boolean>(false);
   const preShowcasePersonaRef = useRef<WorkspacePersona>('edit');
-  // PRES-2: Native glTF Showcase Stage (Unvoxelized Lighttracer Mode)
-  const [nativeGltfAsset, setNativeGltfAsset] = useState<LoadedGltfStageAsset | null>(null);
-  const [nativeGltfSettings, setNativeGltfSettings] = useState<GltfStageSettings>({
-    ...DEFAULT_GLTF_STAGE_SETTINGS,
-  });
-  const [gltfAnimTime, setGltfAnimTime] = useState<number>(0);
-  const gltfScrubRef = useRef<((time: number) => void) | null>(null);
-  const nativeGltfAssetRef = useRef<LoadedGltfStageAsset | null>(null);
-  nativeGltfAssetRef.current = nativeGltfAsset;
 
   const [showLanding, setShowLanding] = useState<boolean>(true);
   const [showMobileGate, setShowMobileGate] = useState<boolean>(false);
@@ -490,6 +494,8 @@ export default function App() {
   const [particleEmitters, setParticleEmitters] = useState<VoxelParticleEmitter[]>(
     () => initialData.particleEmitters || []
   );
+  const [selectedEmitterId, setSelectedEmitterId] = useState<string | null>(null);
+  const [particleGizmoMode, setParticleGizmoMode] = useState<ParticleGizmoMode>('translate');
   const [isPickingFocus, setIsPickingFocus] = useState<boolean>(false);
   const [isPickingColor, setIsPickingColor] = useState<boolean>(false);
 
@@ -535,7 +541,7 @@ export default function App() {
   const snapshotAbortRef = useRef<{ aborted: boolean }>({ aborted: false });
   const snapshotToastTimerRef = useRef<number | null>(null);
   const shutterFlashTimerRef = useRef<number | null>(null);
-  const spriteSheetHandlerRef = useRef<((directions: 4 | 8, tileSize?: number) => string | null) | null>(null);
+  const spriteSheetHandlerRef = useRef<((options: SpriteSheetExportOptions) => SpriteSheetExportResult | null) | null>(null);
   const turntableHandlerRef = useRef<
     ((
       config: TurntableExportConfig,
@@ -612,7 +618,39 @@ export default function App() {
   const [isLeftPanelCollapsed, setIsLeftPanelCollapsed] = useState<boolean>(false);
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState<boolean>(false);
   const [activeModal, setActiveModal] = useState<'new' | 'presets' | 'export' | 'import' | 'library' | 'support' | null>(null);
+  const [showManual, setShowManual] = useState<boolean>(false);
+  const [showBotTour, setShowBotTour] = useState<boolean>(false);
   const [modalImportMode, setModalImportMode] = useState<'replace' | 'append'>('replace');
+
+  const handlePrepareTourStep = useCallback((targetId: TourTargetId) => {
+    setIsPlayMode(false);
+    if (targetId === 'outliner') {
+      setIsLeftPanelCollapsed(false);
+    } else if (
+      targetId === 'inspector-tabs' ||
+      targetId === 'inspector-tools' ||
+      targetId === 'bottom-help'
+    ) {
+      setIsRightPanelCollapsed(false);
+      if (targetId === 'inspector-tools') {
+        setPersona('edit');
+      }
+    }
+  }, []);
+  const [activeDiskFile, setActiveDiskFile] = useState<{ name: string; handle: FileSaveHandle } | null>(null);
+  const [activeLibraryProjectId, setActiveLibraryProjectId] = useState<string | null>(null);
+  const [saveToast, setSaveToast] = useState<string | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
+  const showSaveToast = useCallback((msg: string) => {
+    setSaveToast(msg);
+    if (saveToastTimerRef.current !== null) {
+      window.clearTimeout(saveToastTimerRef.current);
+    }
+    saveToastTimerRef.current = window.setTimeout(() => {
+      setSaveToast(null);
+      saveToastTimerRef.current = null;
+    }, 2400);
+  }, []);
   const [worldSettings, setWorldSettings] = useState<WorldBuilderSettings>(
     DEFAULT_WORLD_BUILDER_SETTINGS
   );
@@ -1763,6 +1801,31 @@ export default function App() {
     if (res.info) showVolumeFeedback(res.info);
   }, [nodes, activeNodeId, selection, handleModifyNodeVoxels, handleFitPartBounds, showVolumeFeedback]);
 
+  // AV-5: Auto-Biome / Slope-Painting on active terrain node
+  const handleApplyAutoBiome = useCallback((config: AutoBiomeConfig) => {
+    const targetNode = nodes.find(n => n.id === activeNodeId);
+    if (!targetNode || targetNode.isController || targetNode.voxels.length === 0) return;
+
+    const res = applyAutoBiomeToNode(targetNode, nodes, palette, config);
+    const presetMeta = BIOME_PRESETS.find(p => p.id === config.preset);
+    if (res.paintedCount > 0 || res.waterAddedCount > 0) {
+      setPalette(res.nextPalette);
+      handleModifyNodeVoxels(
+        targetNode.id,
+        res.nextVoxels,
+        `Auto-Biome (${presetMeta?.name || config.preset})`
+      );
+      sounds.playClick();
+      showVolumeFeedback(
+        `${presetMeta?.name || 'Biome'}: ${res.paintedCount.toLocaleString()} painted` +
+        (res.waterAddedCount > 0 ? ` · +${res.waterAddedCount.toLocaleString()} fluid` : '')
+      );
+    } else {
+      sounds.playTick();
+      showVolumeFeedback('No surface voxels to paint');
+    }
+  }, [nodes, activeNodeId, palette, handleModifyNodeVoxels, showVolumeFeedback]);
+
   // MV-4: 2-Node CSG Boolean Operations (Union / Subtract / Intersect)
   const handleBooleanOperation = useCallback(
     (partnerNodeId: string, op: NodeBooleanOp) => {
@@ -2279,6 +2342,12 @@ export default function App() {
     });
     setNodes(prev => prev.filter(n => n.id !== id));
     setActiveNodeId(prev => (prev === id ? nodes.find(n => n.id !== id)!.id : prev));
+    // Detach any particle emitters parented to the deleted node while preserving their world transform
+    setParticleEmitters(prev =>
+      prev.some(em => em.parentId === id)
+        ? prev.map(em => (em.parentId === id ? reparentParticleEmitter(em, null, nodes) : em))
+        : prev
+    );
     setClips(prev =>
       prev.map(clip => {
         if (!(id in clip.tracks)) return clip;
@@ -2289,6 +2358,43 @@ export default function App() {
     );
     sounds.playClick();
   }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
+
+  const handleAddParticleEmitter = useCallback(
+    (type: ParticlePresetType, parentId: string | null = null) => {
+      const spawnPos = computeSmartEmitterSpawnPos(type, nodes, activeNodeId, parentId);
+      const sameCount = particleEmitters.filter(e => e.type === type).length + 1;
+      const created = createParticleEmitter(type, spawnPos, sameCount, parentId);
+      setParticleEmitters(prev => [...prev, created]);
+      setSelectedEmitterId(created.id);
+      sounds.playClick();
+    },
+    [nodes, activeNodeId, particleEmitters]
+  );
+
+  const handleUpdateParticleEmitter = useCallback(
+    (id: string, patch: Partial<VoxelParticleEmitter>) => {
+      setParticleEmitters(prev =>
+        prev.map(em => (em.id === id ? { ...em, ...patch } : em))
+      );
+    },
+    []
+  );
+
+  const handleDeleteParticleEmitter = useCallback((id: string) => {
+    setParticleEmitters(prev => prev.filter(em => em.id !== id));
+    setSelectedEmitterId(prev => (prev === id ? null : prev));
+    sounds.playClick();
+  }, []);
+
+  const handleReparentParticleEmitter = useCallback(
+    (id: string, newParentId: string | null) => {
+      setParticleEmitters(prev =>
+        prev.map(em => (em.id === id ? reparentParticleEmitter(em, newParentId, nodes) : em))
+      );
+      sounds.playClick();
+    },
+    [nodes]
+  );
 
   const handleToggleNodeVisibility = useCallback((id: string) => {
     setNodes(prev =>
@@ -2997,36 +3103,44 @@ export default function App() {
           return;
         }
 
-        let downloadHref: string | null = null;
-        let objectUrlToRevoke: string | null = null;
-
-        if (result instanceof Blob) {
-          objectUrlToRevoke = URL.createObjectURL(result);
-          downloadHref = objectUrlToRevoke;
-        } else if (typeof result === 'string' && result.length > 0) {
-          downloadHref = result;
-        } else {
-          const fallbackCanvas = document.querySelector('canvas');
-          downloadHref = fallbackCanvas?.toDataURL('image/png') || null;
-        }
-
-        if (!downloadHref) {
-          setSnapshotProgress(null);
-          return;
-        }
-
         const prefix = isPano
           ? `voxelbench_360_${lastWidth}x${lastHeight}`
           : `voxelbench_${effTransparent ? 'alpha_' : ''}${lastWidth}x${lastHeight}`;
-        const a = document.createElement('a');
-        a.href = downloadHref;
-        a.download = `${prefix}_${Date.now()}.png`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        if (objectUrlToRevoke) {
-          const revokeUrl = objectUrlToRevoke;
-          window.setTimeout(() => URL.revokeObjectURL(revokeUrl), 5000);
+        const suggestedPngName = `${prefix}.png`;
+
+        let saveRes;
+        if (result instanceof Blob) {
+          saveRes = await saveFileWithRequester({
+            suggestedName: suggestedPngName,
+            data: result,
+            mimeType: 'image/png',
+            description: 'PNG Image (.png)',
+            extensions: ['.png'],
+            forcePicker: true,
+            pickerId: 'voxelbench-renders',
+          });
+        } else {
+          const dataUrl =
+            typeof result === 'string' && result.length > 0
+              ? result
+              : document.querySelector('canvas')?.toDataURL('image/png') || null;
+          if (!dataUrl) {
+            setSnapshotProgress(null);
+            return;
+          }
+          saveRes = await saveDataUrlWithRequester(dataUrl, {
+            suggestedName: suggestedPngName,
+            mimeType: 'image/png',
+            description: 'PNG Image (.png)',
+            extensions: ['.png'],
+            forcePicker: true,
+            pickerId: 'voxelbench-renders',
+          });
+        }
+
+        if (saveRes.status === 'cancelled') {
+          setSnapshotProgress(null);
+          return;
         }
 
         setSnapshotProgress({
@@ -3056,17 +3170,105 @@ export default function App() {
     [persona, renderSettings.renderEngine, renderSettings.ptQuality]
   );
 
-  const handleExportSpriteSheet = useCallback((directions: 4 | 8) => {
-    const dataUrl = spriteSheetHandlerRef.current?.(directions, 256);
-    if (!dataUrl) return;
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `voxelbench_iso_${directions}way_${Date.now()}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    sounds.playClick();
-  }, []);
+  const handleExportSpriteSheet = useCallback(
+    async (
+      options: SpriteSheetExportOptions,
+      baseName?: string,
+      exportJsonMeta?: boolean
+    ): Promise<boolean> => {
+      const result = spriteSheetHandlerRef.current?.(options);
+      if (!result) return false;
+
+      const stem = sanitizeFileStem(baseName || 'voxelbench', 'voxelbench');
+      const clipSlug = result.clipName ? `_${sanitizeFileStem(result.clipName, 'anim')}` : '';
+      const modeSlug = `${options.cameraStyle === 'side' ? 'side' : 'iso'}_${options.directions}way${
+        result.frameCount > 1 ? `_${result.frameCount}f` : ''
+      }`;
+      const pngName = `${stem}${clipSlug}_${modeSlug}.png`;
+
+      const res = await saveDataUrlWithRequester(result.dataUrl, {
+        suggestedName: pngName,
+        mimeType: 'image/png',
+        description: 'Sprite Sheet PNG (.png)',
+        extensions: ['.png'],
+        forcePicker: true,
+        pickerId: 'voxelbench-renders',
+      });
+      if (res.status === 'cancelled') return false;
+
+      if (exportJsonMeta) {
+        const frames: Record<
+          string,
+          {
+            frame: { x: number; y: number; w: number; h: number };
+            direction: string;
+            frameIndex: number;
+            row: number;
+            col: number;
+          }
+        > = {};
+        const isAnimated = result.frameCount > 1;
+        for (let rIdx = 0; rIdx < result.rows; rIdx++) {
+          for (let cIdx = 0; cIdx < result.columns; cIdx++) {
+            const dirLabel = isAnimated
+              ? result.directionLabels[rIdx] || `dir_${rIdx}`
+              : result.directionLabels[cIdx] || `dir_${cIdx}`;
+            const frameIdx = isAnimated ? cIdx : 0;
+            const key = `${dirLabel}_${String(frameIdx).padStart(2, '0')}`;
+            frames[key] = {
+              frame: {
+                x: cIdx * result.tileSize,
+                y: rIdx * result.tileSize,
+                w: result.tileSize,
+                h: result.tileSize,
+              },
+              direction: dirLabel,
+              frameIndex: frameIdx,
+              row: rIdx,
+              col: cIdx,
+            };
+          }
+        }
+        const atlasJson = JSON.stringify(
+          {
+            meta: {
+              app: 'VoxelBench',
+              image: res.fileName,
+              size: { w: result.width, h: result.height },
+              tileSize: result.tileSize,
+              columns: result.columns,
+              rows: result.rows,
+              cameraStyle: result.cameraStyle,
+              clip: result.clipName,
+              frameCount: result.frameCount,
+              fps: result.fps,
+              directions: result.directionLabels,
+            },
+            frames,
+          },
+          null,
+          2
+        );
+        const jsonName = res.fileName.replace(/\.png$/i, '') + '.json';
+        await saveFileWithRequester({
+          suggestedName: jsonName,
+          data: atlasJson,
+          mimeType: 'application/json',
+          description: 'Sprite Sheet Atlas JSON (.json)',
+          extensions: ['.json'],
+          forcePicker: true,
+          pickerId: 'voxelbench-renders',
+        });
+      }
+
+      showSaveToast(
+        `Saved "${res.fileName}" (${result.width}×${result.height} · ${result.columns}×${result.rows})`
+      );
+      sounds.playClick();
+      return true;
+    },
+    [showSaveToast]
+  );
 
   const handleExportTurntable = useCallback(async () => {
     if (isRecordingTurntable || !turntableHandlerRef.current) return;
@@ -3086,22 +3288,26 @@ export default function App() {
         setTurntableProgress(prog);
       });
       if (blob) {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
         const tag = effectiveConfig.spinEnabled ? '360' : 'video';
-        a.download = `voxelbench_${tag}_${Date.now()}.webm`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        sounds.playClick();
+        const res = await saveFileWithRequester({
+          suggestedName: `voxelbench_${tag}.webm`,
+          data: blob,
+          mimeType: blob.type || 'video/webm',
+          description: 'WebM Video (.webm)',
+          extensions: ['.webm'],
+          forcePicker: true,
+          pickerId: 'voxelbench-renders',
+        });
+        if (res.status !== 'cancelled') {
+          showSaveToast(`Saved "${res.fileName}"`);
+          sounds.playClick();
+        }
       }
     } finally {
       setIsRecordingTurntable(false);
       setTurntableProgress(null);
     }
-  }, [isRecordingTurntable, turntableConfig, clips]);
+  }, [isRecordingTurntable, turntableConfig, clips, showSaveToast]);
 
   // CAM-1, CAM-2 & DIR-1: 3D Camera Path, Multi-Camera Director & Movie/GIF Export Handlers
   const syncActiveDirectorCameraPath = useCallback((nextPath: CameraPath) => {
@@ -3443,15 +3649,20 @@ export default function App() {
         useDirector ? director : undefined
       );
       if (result && result.blob) {
-        const url = URL.createObjectURL(result.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${useDirector ? 'voxelbench_director_film' : 'voxelbench_flythrough'}_${Date.now()}.${result.ext}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
-        sounds.playClick();
+        const ext = `.${result.ext.replace(/^\./, '')}`;
+        const res = await saveFileWithRequester({
+          suggestedName: `${useDirector ? 'voxelbench_director_film' : 'voxelbench_flythrough'}${ext}`,
+          data: result.blob,
+          mimeType: result.blob.type || (result.ext === 'gif' ? 'image/gif' : 'video/webm'),
+          description: `VoxelBench Movie (${ext})`,
+          extensions: [ext],
+          forcePicker: true,
+          pickerId: 'voxelbench-renders',
+        });
+        if (res.status !== 'cancelled') {
+          showSaveToast(`Saved "${res.fileName}"`);
+          sounds.playClick();
+        }
       }
       window.setTimeout(() => {
         setCameraExportProgress((curr) =>
@@ -3467,7 +3678,7 @@ export default function App() {
         message: (err as Error).message || 'Camera export failed.',
       });
     }
-  }, [cameraExportProgress, cameraPath, director, cameraExportConfig, clips]);
+  }, [cameraExportProgress, cameraPath, director, cameraExportConfig, clips, showSaveToast]);
 
   const handleCancelCameraExport = useCallback(() => {
     cameraExportAbortRef.current.aborted = true;
@@ -3496,6 +3707,60 @@ export default function App() {
     }
   }, []);
 
+  const handleQuickSaveProject = useCallback(async () => {
+    if (!activeDiskFile?.handle) {
+      setActiveModal('export');
+      return;
+    }
+    const currentActiveNode = animatedNodes.find(n => n.id === activeNodeId) || animatedNodes[0];
+    const projectTitle = currentActiveNode?.name || 'Untitled Project';
+    const baseName = sanitizeFileStem(projectTitle, 'voxelbench');
+    const jsonStr = exportToVoxbench(
+      animatedNodes,
+      palette,
+      { name: projectTitle },
+      clips,
+      activeClipId,
+      cameraPath,
+      director,
+      cameraBookmarks,
+      { renderSettings, turntableConfig, blueprints, particleEmitters }
+    );
+    const res = await saveFileWithRequester({
+      suggestedName: `${baseName}.vxbn`,
+      data: jsonStr,
+      mimeType: 'application/json',
+      description: 'VoxelBench Project (.vxbn)',
+      extensions: ['.vxbn'],
+      existingHandle: activeDiskFile.handle,
+      forcePicker: false,
+      pickerId: 'voxelbench-projects',
+    });
+    if (res.status === 'saved') {
+      setActiveDiskFile({ name: res.fileName, handle: res.handle });
+      showSaveToast(res.overwritten ? `Overwritten "${res.fileName}"` : `Saved "${res.fileName}"`);
+      sounds.playClick();
+    } else if (res.status === 'downloaded') {
+      showSaveToast(`Saved "${res.fileName}"`);
+      sounds.playClick();
+    }
+  }, [
+    activeDiskFile,
+    activeNodeId,
+    animatedNodes,
+    palette,
+    clips,
+    activeClipId,
+    cameraPath,
+    director,
+    cameraBookmarks,
+    renderSettings,
+    turntableConfig,
+    blueprints,
+    particleEmitters,
+    showSaveToast,
+  ]);
+
   useEffect(() => {
     const isTextInputTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
@@ -3516,13 +3781,23 @@ export default function App() {
       return false;
     };
 
-    // Capture-phase Undo/Redo shortcut handler so sliders/checkboxes/child panels can never swallow Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z
+    // Capture-phase Undo/Redo & Save shortcut handler so sliders/checkboxes/child panels can never swallow Ctrl+Z / Ctrl+Y / Ctrl+S
     const handleUndoRedoKeyDown = (e: KeyboardEvent) => {
       if (showLanding || isShowcaseMode) return;
       if (isTextInputTarget(e.target)) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
       const k = e.key.toLowerCase();
+      if (k === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) {
+          setActiveModal('export');
+        } else {
+          void handleQuickSaveProject();
+        }
+        return;
+      }
       if (k === 'z' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -3709,7 +3984,7 @@ export default function App() {
       window.removeEventListener('keydown', handleUndoRedoKeyDown, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showLanding, isShowcaseMode, isPickingFocus, cameraBookmarks, handleUndo, handleRedo, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, isPickingColor, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
+  }, [showLanding, isShowcaseMode, isPickingFocus, cameraBookmarks, handleUndo, handleRedo, handleQuickSaveProject, persona, editTool, handleRotateStamp, isPlayMode, isCameraPreview, isPickingColor, hotbarSlots, handleToggleIsolate, isolatedNodeId, handleToggleMirror, duration, selection, clipboard, handleSelectionAction, handleNudgeSelection]);
 
   // PRES-1: Showcase & Camera Bookmark Handlers
   const handleEnterShowcase = useCallback(() => {
@@ -3786,13 +4061,6 @@ export default function App() {
     sounds.playClick();
   }, []);
 
-  // PRES-2: Native glTF Showcase Stage lifecycle & handlers
-  useEffect(() => {
-    return () => {
-      nativeGltfAssetRef.current?.dispose();
-    };
-  }, []);
-
   const handleUpdateRenderSettings = useCallback((updates: Partial<RenderSettings>) => {
     setRenderSettings((prev) => {
       const next = { ...prev, ...updates };
@@ -3815,86 +4083,6 @@ export default function App() {
       }
       return next;
     });
-    if (updates.renderEngine === 'pathtracer' && nativeGltfAssetRef.current) {
-      setNativeGltfSettings((prev) => (prev.animPlaying ? { ...prev, animPlaying: false } : prev));
-    }
-  }, []);
-
-  const handleLoadNativeGltfStage = useCallback(
-    (asset: LoadedGltfStageAsset, enterShowcase: boolean = false) => {
-      const prev = nativeGltfAssetRef.current;
-      if (prev && prev !== asset) {
-        prev.dispose();
-      }
-      setNativeGltfAsset(asset);
-      setGltfAnimTime(0);
-      setNativeGltfSettings({
-        ...DEFAULT_GLTF_STAGE_SETTINGS,
-        activeClipIndex: asset.animations.length > 0 ? 0 : -1,
-        animPlaying: asset.animations.length > 0,
-      });
-      setIsPlayMode(false);
-      if (asset.animations.length > 0) {
-        setRenderSettings((r) => ({ ...r, renderEngine: 'pbr' }));
-      }
-      if (enterShowcase) {
-        preShowcasePersonaRef.current = persona;
-        setPersona('render');
-        setShowcaseHudHidden(false);
-        setIsShowcaseMode(true);
-      } else {
-        setPersona('render');
-      }
-      window.setTimeout(() => {
-        const b = asset.baseBounds;
-        const center: [number, number, number] = [
-          (b.minX + b.maxX) * 0.5,
-          (b.minY + b.maxY) * 0.5,
-          (b.minZ + b.maxZ) * 0.5,
-        ];
-        const defaults = createDefaultCameraBookmarks(center, b.radius);
-        setCameraBookmarks(defaults);
-        if (defaults[0]) {
-          setActiveBookmarkId(defaults[0].id);
-          cameraHelperApiRef.current?.smoothFlyToPose(
-            defaults[0].position,
-            defaults[0].target,
-            defaults[0].fov
-          );
-        }
-      }, 60);
-      sounds.playClick();
-    },
-    [persona]
-  );
-
-  const handleLoadNativeGltfFiles = useCallback(
-    async (files: File[]) => {
-      const asset = await loadGltfAssetFromFiles(files);
-      handleLoadNativeGltfStage(asset, isShowcaseMode);
-    },
-    [handleLoadNativeGltfStage, isShowcaseMode]
-  );
-
-  const handleUpdateNativeGltfSettings = useCallback((patch: Partial<GltfStageSettings>) => {
-    setNativeGltfSettings((prev) => ({ ...prev, ...patch }));
-    if (patch.activeClipIndex !== undefined) {
-      setGltfAnimTime(0);
-    }
-  }, []);
-
-  const handleScrubGltfTime = useCallback((time: number) => {
-    setNativeGltfSettings((prev) => (prev.animPlaying ? { ...prev, animPlaying: false } : prev));
-    setGltfAnimTime(time);
-    gltfScrubRef.current?.(time);
-  }, []);
-
-  const handleClearNativeGltfStage = useCallback(() => {
-    const prev = nativeGltfAssetRef.current;
-    if (prev) prev.dispose();
-    setNativeGltfAsset(null);
-    setGltfAnimTime(0);
-    setNativeGltfSettings({ ...DEFAULT_GLTF_STAGE_SETTINGS });
   }, []);
 
   const handleLoadProject = useCallback((
@@ -3909,10 +4097,8 @@ export default function App() {
     newStudioExtras?: VoxbenchStudioExtras
   ) => {
     userLoadedProjectRef.current = true;
-    if (nativeGltfAssetRef.current) {
-      nativeGltfAssetRef.current.dispose();
-      setNativeGltfAsset(null);
-    }
+    setActiveDiskFile(null);
+    setActiveLibraryProjectId(null);
     const resolvedClips =
       newClips && newClips.length > 0
         ? newClips
@@ -3953,6 +4139,7 @@ export default function App() {
     setParticleEmitters(
       newStudioExtras?.particleEmitters ? [...newStudioExtras.particleEmitters] : []
     );
+    setSelectedEmitterId(null);
     const resolvedCamPath = newCameraPath || { ...DEFAULT_CAMERA_PATH, waypoints: [] };
     if (newDirector) {
       setDirector(newDirector);
@@ -4251,7 +4438,7 @@ export default function App() {
   }, [animatedNodes, activeNodeId, persona, isPlaying, currentTime]);
 
   const leftInsetPx = isLeftPanelCollapsed ? 32 : 256;
-  const rightInsetPx = isRightPanelCollapsed ? 32 : 288;
+  const rightInsetPx = isRightPanelCollapsed ? 32 : 328;
   const dockCenterOffsetPx = (leftInsetPx - rightInsetPx) / 2;
 
   const handleUpdateWorkspaceModules = useCallback((updates: Partial<WorkspaceModules>) => {
@@ -4366,7 +4553,7 @@ export default function App() {
 
       {/* Full-Bleed Viewport + GPU-Composited Flush Side Drawers (Zero WebGL Resize Reflow) */}
       <div className="flex-1 relative min-h-0 min-w-0 overflow-hidden">
-        <main className="w-full h-full bg-[#111317] overflow-hidden relative">
+        <main data-tour="viewport" className="w-full h-full bg-[#111317] overflow-hidden relative">
           <VoxelViewport
             nodes={animatedNodes}
             activeNodeId={activeNodeId}
@@ -4407,11 +4594,6 @@ export default function App() {
             showcaseAutoOrbit={showcaseAutoOrbit}
             showcaseOrbitSpeed={showcaseOrbitSpeed}
             onShowcaseUserInteract={() => setShowcaseAutoOrbit(false)}
-            nativeGltfAsset={nativeGltfAsset}
-            nativeGltfSettings={nativeGltfSettings}
-            onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
-            onGltfAnimTimeChange={setGltfAnimTime}
-            gltfScrubRef={gltfScrubRef}
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onModifyNodeVoxels={handleModifyNodeVoxels}
             onFitPartBounds={handleFitPartBounds}
@@ -4426,7 +4608,10 @@ export default function App() {
             onStatsChange={setStats}
             stats={stats}
             activeNode={activeNode}
-            onSelectNode={setActiveNodeId}
+            onSelectNode={(id) => {
+              setSelectedEmitterId(null);
+              setActiveNodeId(id);
+            }}
             clips={clips}
             turntableConfig={turntableConfig}
             onionSkinEnabled={onionSkinEnabled}
@@ -4468,6 +4653,11 @@ export default function App() {
             worldSettings={worldSettings}
             blueprints={blueprints}
             particleEmitters={particleEmitters}
+            selectedEmitterId={selectedEmitterId}
+            onSelectEmitter={setSelectedEmitterId}
+            particleGizmoMode={particleGizmoMode}
+            onChangeParticleGizmoMode={setParticleGizmoMode}
+            onUpdateParticleEmitter={handleUpdateParticleEmitter}
           />
 
           {!isShowcaseMode && (
@@ -4525,11 +4715,6 @@ export default function App() {
               selectedCameraWaypointId={selectedCameraWaypointId}
               onSelectCameraWaypoint={(id) => handleSelectCameraWaypoint(id)}
               director={director}
-              nativeGltfAsset={nativeGltfAsset}
-              nativeGltfSettings={nativeGltfSettings}
-              onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
-              gltfAnimTime={gltfAnimTime}
-              onScrubGltfTime={handleScrubGltfTime}
             />
           )}
 
@@ -4553,11 +4738,6 @@ export default function App() {
               onCaptureShot={handleCaptureSnapshot}
               isCapturingShot={Boolean(snapshotProgress?.active)}
               onExit={handleExitShowcase}
-              nativeGltfAsset={nativeGltfAsset}
-              nativeGltfSettings={nativeGltfSettings}
-              onLoadNativeGltfFiles={handleLoadNativeGltfFiles}
-              onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
-              onClearNativeGltfStage={handleClearNativeGltfStage}
               clips={clips}
               activeClipId={activeClipId}
               onSelectClip={(clipId) => {
@@ -4661,7 +4841,10 @@ export default function App() {
             activeNodeId={activeNodeId}
             isolatedNodeId={isolatedNodeId}
             onToggleIsolateNode={handleToggleIsolate}
-            onSelectNode={setActiveNodeId}
+            onSelectNode={(id) => {
+              setSelectedEmitterId(null);
+              setActiveNodeId(id);
+            }}
             onRenameNode={handleRenameNode}
             onAddChildNode={handleAddChildNode}
             onAddRootNode={handleAddRootNode}
@@ -4676,6 +4859,13 @@ export default function App() {
             unitScale={renderSettings.unitScale || 'none'}
             isCollapsed={isLeftPanelCollapsed}
             onToggleCollapsed={setIsLeftPanelCollapsed}
+            particleEmitters={particleEmitters}
+            selectedEmitterId={selectedEmitterId}
+            onSelectEmitter={setSelectedEmitterId}
+            onUpdateParticleEmitter={handleUpdateParticleEmitter}
+            onDeleteParticleEmitter={handleDeleteParticleEmitter}
+            onReparentParticleEmitter={handleReparentParticleEmitter}
+            onAddParticleEmitter={handleAddParticleEmitter}
           />
         )}
 
@@ -4731,6 +4921,7 @@ export default function App() {
             onChangeTerrainSettings={(updates) =>
               setTerrainSettings(prev => ({ ...prev, ...updates }))
             }
+            onApplyAutoBiome={handleApplyAutoBiome}
             boxSettings={boxSettings}
             onChangeBoxSettings={(updates) =>
               setBoxSettings(prev => ({ ...prev, ...updates }))
@@ -4843,11 +5034,22 @@ export default function App() {
             onChangeBlueprints={setBlueprints}
             particleEmitters={particleEmitters}
             onChangeParticleEmitters={setParticleEmitters}
-            nativeGltfAsset={nativeGltfAsset}
-            nativeGltfSettings={nativeGltfSettings}
-            onLoadNativeGltfFiles={handleLoadNativeGltfFiles}
-            onUpdateNativeGltfSettings={handleUpdateNativeGltfSettings}
-            onClearNativeGltfStage={handleClearNativeGltfStage}
+            selectedEmitterId={selectedEmitterId}
+            onSelectEmitter={setSelectedEmitterId}
+            particleGizmoMode={particleGizmoMode}
+            onChangeParticleGizmoMode={setParticleGizmoMode}
+            onAddParticleEmitter={handleAddParticleEmitter}
+            onReparentParticleEmitter={handleReparentParticleEmitter}
+            onDeleteParticleEmitter={handleDeleteParticleEmitter}
+            onOpenManual={() => {
+              setShowBotTour(false);
+              setShowManual(true);
+            }}
+            onStartTour={() => {
+              setShowManual(false);
+              setActiveModal(null);
+              setShowBotTour(true);
+            }}
           />
         )}
       </div>
@@ -4872,12 +5074,42 @@ export default function App() {
         onLoadProject={handleLoadProject}
         defaultImportMode={modalImportMode}
         onAppendToScene={handleAppendToScene}
-        onCaptureSnapshot={handleCaptureSnapshot}
         onCaptureThumbnail={handleCaptureThumbnail}
         onExportSpriteSheet={handleExportSpriteSheet}
-        onLoadNativeGltfStage={handleLoadNativeGltfStage}
         workspaceModules={workspaceModules}
+        activeDiskFileName={activeDiskFile?.name || null}
+        activeDiskFileHandle={activeDiskFile?.handle || null}
+        onSetActiveDiskFile={setActiveDiskFile}
+        activeLibraryProjectId={activeLibraryProjectId}
+        onSetActiveLibraryProjectId={setActiveLibraryProjectId}
+        onNotifySaved={showSaveToast}
       />
+
+      <StudioManualModal
+        isOpen={showManual}
+        onClose={() => setShowManual(false)}
+        onStartTour={() => {
+          setShowManual(false);
+          setShowBotTour(true);
+        }}
+      />
+
+      <HoverBotTour
+        isOpen={showBotTour && !showLanding && !isShowcaseMode}
+        onClose={() => setShowBotTour(false)}
+        onOpenManual={() => {
+          setShowBotTour(false);
+          setShowManual(true);
+        }}
+        onPrepareStep={handlePrepareTourStep}
+      />
+
+      {saveToast && (
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[90] px-3 py-1.5 bg-[#14161a]/95 border border-[#4da3ff]/70 text-xs text-zinc-100 shadow-lg flex items-center space-x-2 pointer-events-none select-none">
+          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="font-mono text-[11px]">{saveToast}</span>
+        </div>
+      )}
 
       {/* Startup Splash Screen (/public/Splash.jpg) — floats directly over the visible GUI */}
       {splashPhase !== 'done' && (

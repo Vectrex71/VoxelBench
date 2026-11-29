@@ -7,7 +7,6 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   Aperture,
   Bookmark,
-  Box,
   Camera,
   ChevronDown,
   Cpu,
@@ -15,7 +14,6 @@ import {
   Eye,
   EyeOff,
   Film,
-  FolderOpen,
   Image as ImageIcon,
   Layers,
   Pause,
@@ -25,7 +23,6 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -38,13 +35,6 @@ import {
   RenderStudioFloorMode,
   StudioPedestalStyle,
 } from '../types/voxel';
-import {
-  DEFAULT_GLTF_STAGE_SETTINGS,
-  GltfStageSettings,
-  LoadedGltfStageAsset,
-  collectFilesFromDataTransfer,
-  pickLocalFolder,
-} from '../utils/gltfStageLoader';
 import {
   STUDIO_LIGHTING_PRESETS,
   STUDIO_PEDESTAL_OPTIONS,
@@ -73,12 +63,6 @@ interface ShowcaseOverlayProps {
   onCaptureShot: (transparent: boolean) => void;
   isCapturingShot?: boolean;
   onExit: () => void;
-  // PRES-2: Native glTF Showcase Stage (Unvoxelized Lighttracer Mode)
-  nativeGltfAsset?: LoadedGltfStageAsset | null;
-  nativeGltfSettings?: GltfStageSettings;
-  onLoadNativeGltfFiles?: (files: File[]) => Promise<void>;
-  onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
-  onClearNativeGltfStage?: () => void;
   // Voxel Rig Animation controls in Showcase Mode
   clips?: AnimationClip[];
   activeClipId?: string;
@@ -90,7 +74,7 @@ interface ShowcaseOverlayProps {
   onTogglePickFocus?: (picking: boolean) => void;
 }
 
-type ShowcaseTab = 'views' | 'camera' | 'animate' | 'lighting' | 'stage' | 'gltf';
+type ShowcaseTab = 'views' | 'camera' | 'animate' | 'lighting' | 'stage';
 
 export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   projectName,
@@ -111,11 +95,6 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   onCaptureShot,
   isCapturingShot = false,
   onExit,
-  nativeGltfAsset = null,
-  nativeGltfSettings = DEFAULT_GLTF_STAGE_SETTINGS,
-  onLoadNativeGltfFiles,
-  onUpdateNativeGltfSettings,
-  onClearNativeGltfStage,
   clips = [],
   activeClipId,
   onSelectClip,
@@ -128,36 +107,6 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [savingBookmark, setSavingBookmark] = useState(false);
   const [newBookmarkName, setNewBookmarkName] = useState('');
-  const [gltfBusy, setGltfBusy] = useState(false);
-  const [gltfError, setGltfError] = useState<string | null>(null);
-  const [gltfDragOver, setGltfDragOver] = useState(false);
-  const gltfFileInputRef = useRef<HTMLInputElement>(null);
-  const gltfFolderFallbackInputRef = useRef<HTMLInputElement>(null);
-
-  const handleLoadGltfBundle = async (files: File[]) => {
-    if (!onLoadNativeGltfFiles || files.length === 0) return;
-    setGltfError(null);
-    setGltfBusy(true);
-    try {
-      await onLoadNativeGltfFiles(files);
-      setActiveTab('gltf');
-      sounds.playClick();
-    } catch (err) {
-      setGltfError((err as Error)?.message || 'Failed to load glTF/GLB asset.');
-    } finally {
-      setGltfBusy(false);
-    }
-  };
-
-  const handleOpenGltfFolder = async () => {
-    setGltfError(null);
-    const res = await pickLocalFolder();
-    if (res.status === 'ok') {
-      await handleLoadGltfBundle(res.files);
-    } else if (res.status === 'restricted' || res.status === 'unsupported') {
-      gltfFolderFallbackInputRef.current?.click();
-    }
-  };
 
   // Bouncy spring slide-in/out matching FooterDock (Animation panel)
   const dockBodyRef = useRef<HTMLDivElement>(null);
@@ -192,8 +141,6 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
     activeTab,
     bookmarks.length,
     savingBookmark,
-    nativeGltfAsset?.id,
-    gltfError,
     renderSettings.focusMode,
     renderSettings.bloomGlow,
     renderSettings.dofEnabled,
@@ -218,14 +165,8 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   const currentFloor: RenderStudioFloorMode = renderSettings.studioFloorMode || 'matte';
   const currentPedestal: StudioPedestalStyle = renderSettings.studioPedestal || 'none';
   const currentPedestalColor = renderSettings.studioPedestalColor || '#1e222b';
-  const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
-  const gltfClipCount = nativeGltfAsset?.animationMetas.length ?? 0;
-  const voxelClipCount = isSoloGltf ? 0 : clips.length;
-  const totalModelAnimCount = gltfClipCount + voxelClipCount;
-  const isModelAnimPlaying = nativeGltfAsset
-    ? Boolean(nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0) ||
-      (nativeGltfSettings.showWithVoxels && isPlaying)
-    : isPlaying;
+  const totalModelAnimCount = clips.length;
+  const isModelAnimPlaying = isPlaying;
   const currentAspect: RenderAspectRatio = renderSettings.aspectRatio || '16:9';
   const currentResolution: RenderResolutionPreset = renderSettings.resolutionPreset || '1080p';
   const currentFocusMode: RenderFocusMode = renderSettings.focusMode || 'off';
@@ -283,11 +224,11 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
       <div className="flex items-center justify-between gap-3">
         <div className="pointer-events-auto flex items-center space-x-3 bg-[#14171d] border border-[#2a2f3a] px-3 py-1.5">
           <span className="text-[10px] font-semibold tracking-[0.16em] uppercase text-[#4da3ff]">
-            {nativeGltfAsset ? 'GLTF STAGE' : 'SHOWCASE'}
+            SHOWCASE
           </span>
           <span className="w-px h-3.5 bg-[#2a2f3a]" />
           <span className="text-xs font-medium text-zinc-100 truncate max-w-[240px]">
-            {nativeGltfAsset ? nativeGltfAsset.name : projectName}
+            {projectName}
           </span>
           <span className="w-px h-3.5 bg-[#2a2f3a]" />
           <div className="flex items-center bg-[#0f1116] border border-[#262b35]">
@@ -503,43 +444,15 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 <Layers className="w-3 h-3 text-emerald-400" />
                 <span>Stage</span>
               </button>
-              {onLoadNativeGltfFiles && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('gltf');
-                    setDockCollapsed(false);
-                  }}
-                  className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    activeTab === 'gltf' && !dockCollapsed
-                      ? 'bg-[#223044] text-white border border-[#3a5273]'
-                      : nativeGltfAsset
-                        ? 'text-sky-300 hover:text-white border border-sky-500/40 bg-[#17212e]'
-                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                  }`}
-                  title="Native glTF / GLB Showcase Stage"
-                >
-                  <Box className="w-3 h-3 text-sky-400" />
-                  <span>glTF</span>
-                </button>
-              )}
             </div>
 
             {/* Quick Playback + Auto-Orbit Turntable Controls */}
             <div className="flex items-center space-x-1.5 shrink-0">
-              {totalModelAnimCount > 0 && (
+              {totalModelAnimCount > 0 && onTogglePlay && (
                 <button
                   type="button"
                   onClick={() => {
-                    if (nativeGltfAsset && gltfClipCount > 0 && onUpdateNativeGltfSettings) {
-                      const willPlay = !(nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0);
-                      onUpdateNativeGltfSettings({
-                        animPlaying: willPlay,
-                        ...(willPlay && nativeGltfSettings.activeClipIndex < 0 ? { activeClipIndex: 0 } : {}),
-                      });
-                    } else if (onTogglePlay) {
-                      onTogglePlay();
-                    }
+                    onTogglePlay();
                     sounds.playClick();
                   }}
                   className={`flex items-center space-x-1 px-2 py-1 text-[11px] font-medium border whitespace-nowrap transition-colors ${
@@ -1050,174 +963,63 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 </div>
               )}
 
-              {/* TAB 3: MODEL ANIMATION SELECTOR (Native glTF Clips + Voxel Rig Clips) */}
+              {/* TAB 3: VOXEL RIG ANIMATION SELECTOR */}
               {activeTab === 'animate' && (
-                <div className="space-y-2.5">
-                  {nativeGltfAsset ? (
-                    nativeGltfAsset.animationMetas.length > 0 ? (
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                <div className="space-y-2">
+                  {clips.length > 0 ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {clips.map((clip) => {
+                          const isSelected = clip.id === activeClipId;
+                          return (
+                            <button
+                              key={clip.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectClip?.(clip.id);
+                                sounds.playClick();
+                              }}
+                              className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                                isSelected
+                                  ? 'bg-[#223044] border-[#4da3ff] text-white'
+                                  : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
+                              }`}
+                            >
+                              <span className="truncate max-w-[160px]">{clip.name}</span>
+                              <span className="font-mono text-[9px] text-zinc-400">
+                                {clip.duration.toFixed(1)}s
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {onTogglePlay && (
+                        <div className="flex items-center justify-between pt-1.5 border-t border-[#232833]">
                           <button
                             type="button"
                             onClick={() => {
-                              onUpdateNativeGltfSettings?.({
-                                activeClipIndex: -1,
-                                animPlaying: false,
-                              });
+                              onTogglePlay();
                               sounds.playClick();
                             }}
-                            className={`px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                              nativeGltfSettings.activeClipIndex < 0
-                                ? 'bg-[#223044] border-[#4da3ff] text-white'
-                                : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
-                            }`}
+                            className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-100 transition-colors"
                           >
-                            Bind Pose
+                            {isPlaying ? (
+                              <Pause className="w-3 h-3 text-[#4da3ff]" />
+                            ) : (
+                              <Play className="w-3 h-3 fill-current text-emerald-400" />
+                            )}
+                            <span>{isPlaying ? 'Pause Clip' : 'Play Clip'}</span>
                           </button>
-                          {nativeGltfAsset.animationMetas.map((clip) => {
-                            const isSelected = nativeGltfSettings.activeClipIndex === clip.index;
-                            return (
-                              <button
-                                key={clip.index}
-                                type="button"
-                                onClick={() => {
-                                  onUpdateNativeGltfSettings?.({
-                                    activeClipIndex: clip.index,
-                                    animPlaying: true,
-                                  });
-                                  sounds.playClick();
-                                }}
-                                className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                                  isSelected
-                                    ? 'bg-[#223044] border-[#4da3ff] text-white'
-                                    : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
-                                }`}
-                              >
-                                <span className="truncate max-w-[160px]">{clip.name}</span>
-                                <span className="font-mono text-[9px] text-zinc-400">
-                                  {clip.duration.toFixed(1)}s
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#232833]">
-                          <div className="flex items-center space-x-2">
-                            <button
-                              type="button"
-                              disabled={nativeGltfSettings.activeClipIndex < 0}
-                              onClick={() => {
-                                onUpdateNativeGltfSettings?.({
-                                  animPlaying: !nativeGltfSettings.animPlaying,
-                                });
-                                sounds.playClick();
-                              }}
-                              className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-100 disabled:opacity-40 transition-colors"
-                            >
-                              {nativeGltfSettings.animPlaying ? (
-                                <Pause className="w-3 h-3 text-[#4da3ff]" />
-                              ) : (
-                                <Play className="w-3 h-3 fill-current text-emerald-400" />
-                              )}
-                              <span>{nativeGltfSettings.animPlaying ? 'Pause' : 'Play'}</span>
-                            </button>
-
-                            {isPathTracer &&
-                              nativeGltfSettings.animPlaying &&
-                              nativeGltfSettings.activeClipIndex >= 0 && (
-                                <span className="text-[10px] text-zinc-400">
-                                  Realtime PBR while playing · Pause for GI Path Tracing
-                                </span>
-                              )}
-                          </div>
-
-                          <div className="flex items-center space-x-2">
-                            <span className="text-[10px] text-zinc-400">Speed</span>
-                            <input
-                              type="range"
-                              min={0.25}
-                              max={2.0}
-                              step={0.05}
-                              value={nativeGltfSettings.animSpeed}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({
-                                  animSpeed: parseFloat(e.target.value),
-                                })
-                              }
-                              className="w-24 accent-[#4da3ff] cursor-pointer"
-                            />
-                            <span className="font-mono text-[10px] text-zinc-200 w-9">
-                              {nativeGltfSettings.animSpeed.toFixed(2)}×
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="bg-[#101319] border border-[#262b35] px-3 py-2 text-[11px] text-zinc-400">
-                        This glTF model contains no embedded animation clips.
-                      </div>
-                    )
-                  ) : null}
-
-                  {(!nativeGltfAsset || nativeGltfSettings.showWithVoxels) && (
-                    <div className={nativeGltfAsset ? 'pt-2 border-t border-[#232833] space-y-2' : 'space-y-2'}>
-                      {clips.length > 0 ? (
-                        <>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {clips.map((clip) => {
-                              const isSelected = clip.id === activeClipId;
-                              return (
-                                <button
-                                  key={clip.id}
-                                  type="button"
-                                  onClick={() => {
-                                    onSelectClip?.(clip.id);
-                                    sounds.playClick();
-                                  }}
-                                  className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
-                                    isSelected
-                                      ? 'bg-[#223044] border-[#4da3ff] text-white'
-                                      : 'bg-[#1a1e26] border-[#2b303c] text-zinc-300 hover:border-zinc-500'
-                                  }`}
-                                >
-                                  <span className="truncate max-w-[160px]">{clip.name}</span>
-                                  <span className="font-mono text-[9px] text-zinc-400">
-                                    {clip.duration.toFixed(1)}s
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {onTogglePlay && (
-                            <div className="flex items-center justify-between pt-1.5 border-t border-[#232833]">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onTogglePlay();
-                                  sounds.playClick();
-                                }}
-                                className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-100 transition-colors"
-                              >
-                                {isPlaying ? (
-                                  <Pause className="w-3 h-3 text-[#4da3ff]" />
-                                ) : (
-                                  <Play className="w-3 h-3 fill-current text-emerald-400" />
-                                )}
-                                <span>{isPlaying ? 'Pause Clip' : 'Play Clip'}</span>
-                              </button>
-                              <span className="text-[10px] text-zinc-500">
-                                Select any clip to showcase model motion
-                              </span>
-                            </div>
-                          )}
-                        </>
-                      ) : (
-                        <div className="bg-[#101319] border border-[#262b35] px-3 py-2 text-[11px] text-zinc-400">
-                          No animation clips in this scene yet. Create clips in Animate mode.
+                          <span className="text-[10px] text-zinc-500">
+                            Select any clip to showcase model motion
+                          </span>
                         </div>
                       )}
+                    </>
+                  ) : (
+                    <div className="bg-[#101319] border border-[#262b35] px-3 py-2 text-[11px] text-zinc-400">
+                      No animation clips in this scene yet. Create clips in Animate mode.
                     </div>
                   )}
                 </div>
@@ -1430,205 +1232,6 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
                 </div>
               )}
 
-              {/* TAB 4: PRES-2 NATIVE GLTF SHOWCASE STAGE */}
-              {activeTab === 'gltf' && onLoadNativeGltfFiles && (
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setGltfDragOver(true);
-                  }}
-                  onDragLeave={() => setGltfDragOver(false)}
-                  onDrop={async (e) => {
-                    e.preventDefault();
-                    setGltfDragOver(false);
-                    const { files } = await collectFilesFromDataTransfer(e.dataTransfer);
-                    if (files.length > 0) await handleLoadGltfBundle(files);
-                  }}
-                  className={`space-y-2.5 transition-colors ${
-                    gltfDragOver ? 'outline outline-1 outline-[#4da3ff] bg-[#182230]/50 p-1' : ''
-                  }`}
-                >
-                  <input
-                    ref={gltfFileInputRef}
-                    type="file"
-                    multiple
-                    accept=".glb,.gltf,.bin,.zip,.png,.jpg,.jpeg,.webp"
-                    onChange={(e) => {
-                      const files = e.target.files ? Array.from(e.target.files) : [];
-                      e.target.value = '';
-                      if (files.length > 0) void handleLoadGltfBundle(files);
-                    }}
-                    className="hidden"
-                  />
-                  <input
-                    ref={gltfFolderFallbackInputRef}
-                    type="file"
-                    multiple
-                    {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                    onChange={(e) => {
-                      const files = e.target.files ? Array.from(e.target.files) : [];
-                      e.target.value = '';
-                      if (files.length > 0) void handleLoadGltfBundle(files);
-                    }}
-                    className="hidden"
-                  />
-
-                  {!nativeGltfAsset ? (
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#101319] border border-dashed border-[#343c4a] px-3 py-2.5">
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="text-[11px] font-semibold text-zinc-100">
-                          Native glTF / GLB Showcase Stage (Unvoxelized PBR)
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          Drop a <span className="font-mono text-zinc-200">.glb</span>, a multi-file{' '}
-                          <span className="font-mono text-zinc-200">.gltf + .bin + textures</span> folder, or{' '}
-                          <span className="font-mono text-zinc-200">.zip</span> directly here to light &amp; render natively.
-                        </div>
-                      </div>
-                      <div className="flex items-center space-x-1.5 shrink-0">
-                        <button
-                          type="button"
-                          disabled={gltfBusy}
-                          onClick={() => void handleOpenGltfFolder()}
-                          className="flex items-center space-x-1.5 px-2.5 py-1.5 bg-[#223044] hover:bg-[#2b3c56] border border-[#3a5273] text-white text-[11px] font-medium transition-colors disabled:opacity-50"
-                        >
-                          <FolderOpen className="w-3.5 h-3.5 text-[#4da3ff]" />
-                          <span>{gltfBusy ? 'Loading…' : 'Open Folder'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={gltfBusy}
-                          onClick={() => gltfFileInputRef.current?.click()}
-                          className="flex items-center space-x-1.5 px-2.5 py-1.5 bg-[#1a1e26] hover:bg-[#232833] border border-[#2f3542] text-zinc-200 text-[11px] font-medium transition-colors disabled:opacity-50"
-                        >
-                          <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>.glb / .gltf / .zip</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#101319] border border-[#28303e] px-2.5 py-1.5">
-                        <div className="flex items-center space-x-2 min-w-0">
-                          <Box className="w-3.5 h-3.5 text-[#4da3ff] shrink-0" />
-                          <span className="text-[11px] font-semibold text-zinc-100 truncate max-w-[180px]">
-                            {nativeGltfAsset.name}
-                          </span>
-                          <span className="text-[10px] font-mono text-zinc-400">
-                            {nativeGltfAsset.triangleCount.toLocaleString()} tris · {nativeGltfAsset.textureCount} tex · {nativeGltfAsset.fileCount} {nativeGltfAsset.fileCount === 1 ? 'file' : 'files'}
-                          </span>
-                        </div>
-                        <div className="flex items-center space-x-1.5">
-                          <button
-                            type="button"
-                            disabled={gltfBusy}
-                            onClick={() => void handleOpenGltfFolder()}
-                            className="px-2 py-0.5 text-[10px] bg-[#1a1e26] hover:bg-[#242a35] border border-[#2e3440] text-zinc-200 transition-colors"
-                          >
-                            Replace Folder
-                          </button>
-                          <button
-                            type="button"
-                            disabled={gltfBusy}
-                            onClick={() => gltfFileInputRef.current?.click()}
-                            className="px-2 py-0.5 text-[10px] bg-[#1a1e26] hover:bg-[#242a35] border border-[#2e3440] text-zinc-200 transition-colors"
-                          >
-                            Replace File
-                          </button>
-                          {onClearNativeGltfStage && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClearNativeGltfStage();
-                                sounds.playClick();
-                              }}
-                              className="px-2 py-0.5 text-[10px] bg-[#2a181c] hover:bg-[#3a2026] border border-rose-500/40 text-rose-300 transition-colors"
-                            >
-                              Unload
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        <div>
-                          <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
-                            <span>Scale</span>
-                            <span className="font-mono text-zinc-200">{nativeGltfSettings.scale.toFixed(2)}×</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.25}
-                            max={2.5}
-                            step={0.05}
-                            value={nativeGltfSettings.scale}
-                            onChange={(e) =>
-                              onUpdateNativeGltfSettings?.({ scale: parseFloat(e.target.value) })
-                            }
-                            className="w-full accent-[#4da3ff] cursor-pointer"
-                          />
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
-                            <span>Rotate Y</span>
-                            <span className="font-mono text-zinc-200">{Math.round(nativeGltfSettings.rotationY)}°</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={-180}
-                            max={180}
-                            step={5}
-                            value={nativeGltfSettings.rotationY}
-                            onChange={(e) =>
-                              onUpdateNativeGltfSettings?.({ rotationY: parseInt(e.target.value, 10) })
-                            }
-                            className="w-full accent-[#4da3ff] cursor-pointer"
-                          />
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
-                            <span>HDRI Boost</span>
-                            <span className="font-mono text-zinc-200">{nativeGltfSettings.envReflectionBoost.toFixed(2)}×</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.2}
-                            max={2.5}
-                            step={0.05}
-                            value={nativeGltfSettings.envReflectionBoost}
-                            onChange={(e) =>
-                              onUpdateNativeGltfSettings?.({
-                                envReflectionBoost: parseFloat(e.target.value),
-                              })
-                            }
-                            className="w-full accent-[#4da3ff] cursor-pointer"
-                          />
-                        </div>
-
-                        <label className="flex items-center justify-between bg-[#101319] border border-[#262b35] px-2 py-1 text-[10px] text-zinc-300 cursor-pointer self-end">
-                          <span>Show Voxels Too</span>
-                          <input
-                            type="checkbox"
-                            checked={nativeGltfSettings.showWithVoxels}
-                            onChange={(e) =>
-                              onUpdateNativeGltfSettings?.({ showWithVoxels: e.target.checked })
-                            }
-                            className="accent-[#4da3ff] cursor-pointer"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  )}
-
-                  {gltfError && (
-                    <div className="px-2.5 py-1.5 bg-[#2a161a] border border-rose-500/50 text-[10px] text-rose-200">
-                      {gltfError}
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </div>
         </div>

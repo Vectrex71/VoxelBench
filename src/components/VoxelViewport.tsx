@@ -15,7 +15,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ViewCube, ViewCubeFace } from './ViewCube';
-import { X, FlipHorizontal2, Move, RotateCw, Eye, EyeOff, Ruler, Crosshair, Play, Pause, Sparkles, Camera, Crop, Pipette } from 'lucide-react';
+import { X, FlipHorizontal2, Move, RotateCw, Eye, EyeOff, Ruler, Crosshair, Play, Pause, Sparkles, Camera, Crop, Pipette, Flame, Maximize2 } from 'lucide-react';
 import { resolveMaterialType } from '../utils/palette';
 import { VoxelPathTracer, PathTracerStatus } from '../utils/voxelPathTracer';
 import { evaluateAtmosphereState } from '../utils/atmosphere';
@@ -35,6 +35,7 @@ import {
   PaintBrushSettings,
   PaintTool,
   PaletteColor,
+  ParticleGizmoMode,
   RenderSettings,
   SceneNode,
   SelectionMode,
@@ -42,6 +43,8 @@ import {
   SnapshotCaptureOptions,
   SnapshotRenderProgress,
   SphereToolSettings,
+  SpriteSheetExportOptions,
+  SpriteSheetExportResult,
   TerrainToolSettings,
   TurntableExportConfig,
   VoxelCoord,
@@ -53,13 +56,11 @@ import {
   WorldBuilderSettings,
   WorkspacePersona,
 } from '../types/voxel';
-import { VoxelParticleSystem } from '../utils/voxelParticles';
 import {
-  DEFAULT_GLTF_STAGE_SETTINGS,
-  GltfStageSettings,
-  LoadedGltfStageAsset,
-} from '../utils/gltfStageLoader';
-import { buildGltfBvhGpuData, GltfBvhGpuData } from '../utils/gltfBvhBuilder';
+  VoxelParticleSystem,
+  getEmitterRotation,
+  getEmitterScale,
+} from '../utils/voxelParticles';
 import { snapNodePositionInWorld } from '../utils/worldBuilder';
 import {
   applyCameraPoseToThree,
@@ -679,7 +680,7 @@ interface VoxelViewportProps {
       options?: SnapshotCaptureOptions
     ) => Promise<Blob | string | null>
   ) => void;
-  onRegisterSpriteSheetHandler?: (fn: (directions: 4 | 8, tileSize?: number) => string | null) => void;
+  onRegisterSpriteSheetHandler?: (fn: (options: SpriteSheetExportOptions) => SpriteSheetExportResult | null) => void;
   onRegisterTurntableHandler?: (
     fn: (
       config: TurntableExportConfig,
@@ -739,12 +740,11 @@ interface VoxelViewportProps {
   blueprints?: BlueprintOverlaySettings;
   // FX-1: GPU-Instanced Voxel Particle Emitters
   particleEmitters?: VoxelParticleEmitter[];
-  // PRES-2: Native glTF Showcase Stage (unvoxelized PBR + Textures + Animations)
-  nativeGltfAsset?: LoadedGltfStageAsset | null;
-  nativeGltfSettings?: GltfStageSettings;
-  onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
-  onGltfAnimTimeChange?: (time: number) => void;
-  gltfScrubRef?: React.MutableRefObject<((time: number) => void) | null>;
+  selectedEmitterId?: string | null;
+  onSelectEmitter?: (id: string | null) => void;
+  particleGizmoMode?: ParticleGizmoMode;
+  onChangeParticleGizmoMode?: (mode: ParticleGizmoMode) => void;
+  onUpdateParticleEmitter?: (id: string, patch: Partial<VoxelParticleEmitter>) => void;
   // Interactive Renderer Focus / Tilt-Shift ("X" Target)
   isPickingFocus?: boolean;
   onTogglePickFocus?: (active: boolean) => void;
@@ -795,7 +795,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   isPlaying,
   stats,
   leftInsetPx = 256,
-  rightInsetPx = 288,
+  rightInsetPx = 328,
   isPlayMode = false,
   onExitPlayMode,
   onModifyNodeVoxels,
@@ -832,11 +832,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   onShowcaseUserInteract,
   blueprints = DEFAULT_BLUEPRINT_SETTINGS,
   particleEmitters = [],
-  nativeGltfAsset = null,
-  nativeGltfSettings = DEFAULT_GLTF_STAGE_SETTINGS,
-  onUpdateNativeGltfSettings,
-  onGltfAnimTimeChange,
-  gltfScrubRef,
+  selectedEmitterId = null,
+  onSelectEmitter,
+  particleGizmoMode = 'translate',
+  onChangeParticleGizmoMode,
+  onUpdateParticleEmitter,
   isPickingFocus = false,
   onTogglePickFocus,
   isPickingColor = false,
@@ -1076,87 +1076,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const sceneBoundsRadiusRef = useRef<number>(28);
   const pedestalCenterRef = useRef<[number, number]>([0, 0]);
 
-  // PRES-2: Native glTF Showcase Stage refs
-  const nativeGltfMountRef = useRef<THREE.Group | null>(null);
-  const nativeGltfAssetRef = useRef<LoadedGltfStageAsset | null>(nativeGltfAsset);
-  nativeGltfAssetRef.current = nativeGltfAsset;
-  const nativeGltfSettingsRef = useRef<GltfStageSettings>(nativeGltfSettings);
-  nativeGltfSettingsRef.current = nativeGltfSettings;
-  const nativeGltfMixerRef = useRef<THREE.AnimationMixer | null>(null);
-  const nativeGltfActionRef = useRef<THREE.AnimationAction | null>(null);
-  const gltfBvhRef = useRef<GltfBvhGpuData | null>(null);
-  const gltfBvhVersionRef = useRef<number>(0);
-  const gltfAnimWasPlayingRef = useRef<boolean>(false);
-  const gltfPlayInvMatRef = useRef<THREE.Matrix4>(new THREE.Matrix4());
-  const onGltfAnimTimeChangeRef = useRef(onGltfAnimTimeChange);
-  onGltfAnimTimeChangeRef.current = onGltfAnimTimeChange;
-  const gltfLastReportedTimeRef = useRef<number>(-1);
-
-  const rebuildGltfBvhNow = useCallback((asset: LoadedGltfStageAsset | null) => {
-    if (gltfBvhRef.current) {
-      gltfBvhRef.current.dispose();
-      gltfBvhRef.current = null;
-    }
-    if (!asset) {
-      gltfBvhVersionRef.current++;
-      pathTracerRef.current?.setGltfBvh(null);
-      return;
-    }
-    const isLowPower =
-      isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS/i.test(navigator.userAgent);
-    nativeGltfMountRef.current?.updateMatrixWorld(true);
-    asset.scene.updateMatrixWorld(true);
-    const bvh = buildGltfBvhGpuData(asset.scene, {
-      maxTriangles: isLowPower ? 65000 : 150000,
-      atlasSize: isLowPower ? 1024 : 2048,
-    });
-    gltfBvhRef.current = bvh;
-    gltfBvhVersionRef.current++;
-    pathTracerRef.current?.setGltfBvh(bvh);
-    if (nativeGltfMountRef.current) {
-      pathTracerRef.current?.syncGltfTransform(nativeGltfMountRef.current);
-    }
-  }, []);
-
-  // Wire external glTF timeline scrubbing into the active AnimationMixer + BVH
-  useEffect(() => {
-    if (!gltfScrubRef) return;
-    gltfScrubRef.current = (time: number) => {
-      const asset = nativeGltfAssetRef.current;
-      const mixer = nativeGltfMixerRef.current;
-      const settings = nativeGltfSettingsRef.current;
-      if (!asset || !mixer || asset.animations.length === 0) return;
-
-      const idx = settings.activeClipIndex >= 0 ? settings.activeClipIndex : 0;
-      const clip = asset.animations[idx];
-      if (!clip) return;
-
-      let action = nativeGltfActionRef.current;
-      if (!action || action.getClip() !== clip) {
-        mixer.stopAllAction();
-        action = mixer.clipAction(clip);
-        action.reset();
-        action.setLoop(THREE.LoopRepeat, Infinity);
-        action.play();
-        nativeGltfActionRef.current = action;
-      }
-      const dur = Math.max(0, clip.duration || 0);
-      const clamped = dur > 0 ? Math.max(0, Math.min(dur, time)) : 0;
-      action.time = clamped;
-      mixer.update(0);
-      nativeGltfMountRef.current?.updateMatrixWorld(true);
-      asset.scene.updateMatrixWorld(true);
-      gltfLastReportedTimeRef.current = clamped;
-      onGltfAnimTimeChangeRef.current?.(clamped);
-      if (!settings.animPlaying) {
-        rebuildGltfBvhNow(asset);
-      }
-    };
-    return () => {
-      gltfScrubRef.current = null;
-    };
-  }, [gltfScrubRef, rebuildGltfBvhNow]);
-
   // PRES-1 Showcase refs (smooth bookmark fly-to + auto-orbit turntable)
   const isShowcaseModeRef = useRef<boolean>(isShowcaseMode);
   isShowcaseModeRef.current = isShowcaseMode;
@@ -1255,8 +1174,18 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const slicePlaneMeshRef = useRef<THREE.Mesh | null>(null);
   const blueprintGroupRef = useRef<THREE.Group | null>(null);
   const particleSystemRef = useRef<VoxelParticleSystem | null>(null);
+  const particleOverlaySceneRef = useRef<THREE.Scene | null>(null);
+  const particleGizmoProxyRef = useRef<THREE.Group | null>(null);
   const particleEmittersRef = useRef<VoxelParticleEmitter[]>(particleEmitters);
   particleEmittersRef.current = particleEmitters;
+  const selectedEmitterIdRef = useRef<string | null>(selectedEmitterId);
+  selectedEmitterIdRef.current = selectedEmitterId;
+  const onSelectEmitterRef = useRef(onSelectEmitter);
+  onSelectEmitterRef.current = onSelectEmitter;
+  const onChangeParticleGizmoModeRef = useRef(onChangeParticleGizmoMode);
+  onChangeParticleGizmoModeRef.current = onChangeParticleGizmoMode;
+  const onUpdateParticleEmitterRef = useRef(onUpdateParticleEmitter);
+  onUpdateParticleEmitterRef.current = onUpdateParticleEmitter;
   const blueprintEntriesRef = useRef<
     Record<
       BlueprintPlaneId,
@@ -1632,7 +1561,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = !isSoftwareGlRef.current;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     rendererRef.current = renderer;
     containerRef.current.appendChild(renderer.domElement);
     canvasRef.current = renderer.domElement;
@@ -1814,6 +1743,13 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     cameraFrustumGroupRef.current = cameraFrustumGroup;
     cameraGizmoProxyRef.current = cameraGizmoProxy;
 
+    const particleOverlayScene = new THREE.Scene();
+    const particleGizmoProxy = new THREE.Group();
+    particleGizmoProxy.userData = { isParticleProxy: true };
+    scene.add(particleGizmoProxy);
+    particleOverlaySceneRef.current = particleOverlayScene;
+    particleGizmoProxyRef.current = particleGizmoProxy;
+
     const transformControls = new TransformControls(camera, renderer.domElement);
     transformControls.size = 0.82;
     const tcHelper = (transformControls as any).getHelper ? (transformControls as any).getHelper() : transformControls;
@@ -1861,6 +1797,43 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             wpId,
             handleType === 'target' ? { target: nextPt } : { position: nextPt }
           );
+        }
+        return;
+      }
+      if (obj.userData?.isParticleProxy) {
+        const emitterId = obj.userData.emitterId as string | undefined;
+        const nextPos: [number, number, number] = [
+          parseFloat(obj.position.x.toFixed(2)),
+          parseFloat(obj.position.y.toFixed(2)),
+          parseFloat(obj.position.z.toFixed(2)),
+        ];
+        const nextRot: [number, number, number] = [
+          Math.round(THREE.MathUtils.radToDeg(obj.rotation.x)),
+          Math.round(THREE.MathUtils.radToDeg(obj.rotation.y)),
+          Math.round(THREE.MathUtils.radToDeg(obj.rotation.z)),
+        ];
+        const nextScale: [number, number, number] = [
+          parseFloat(Math.max(0.05, Math.min(20, obj.scale.x)).toFixed(2)),
+          parseFloat(Math.max(0.05, Math.min(20, obj.scale.y)).toFixed(2)),
+          parseFloat(Math.max(0.05, Math.min(20, obj.scale.z)).toFixed(2)),
+        ];
+        if (gizmoReadoutWrapRef.current && gizmoReadoutTextRef.current) {
+          gizmoReadoutWrapRef.current.style.display = 'inline-flex';
+          const mode = transformControls.getMode();
+          if (mode === 'rotate') {
+            gizmoReadoutTextRef.current.textContent = `FX ROT (${nextRot[0]}°, ${nextRot[1]}°, ${nextRot[2]}°)`;
+          } else if (mode === 'scale') {
+            gizmoReadoutTextRef.current.textContent = `FX SCALE (${nextScale[0].toFixed(2)}, ${nextScale[1].toFixed(2)}, ${nextScale[2].toFixed(2)})`;
+          } else {
+            gizmoReadoutTextRef.current.textContent = `FX POS (${nextPos[0].toFixed(1)}, ${nextPos[1].toFixed(1)}, ${nextPos[2].toFixed(1)})`;
+          }
+        }
+        if (emitterId) {
+          onUpdateParticleEmitterRef.current?.(emitterId, {
+            position: nextPos,
+            rotation: nextRot,
+            scale: nextScale,
+          });
         }
         return;
       }
@@ -1923,6 +1896,29 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             wpId,
             handleType === 'target' ? { target: nextPt } : { position: nextPt }
           );
+        }
+        return;
+      }
+      if (obj.userData?.isParticleProxy) {
+        const emitterId = obj.userData.emitterId as string | undefined;
+        if (emitterId) {
+          onUpdateParticleEmitterRef.current?.(emitterId, {
+            position: [
+              parseFloat(obj.position.x.toFixed(2)),
+              parseFloat(obj.position.y.toFixed(2)),
+              parseFloat(obj.position.z.toFixed(2)),
+            ],
+            rotation: [
+              Math.round(THREE.MathUtils.radToDeg(obj.rotation.x)),
+              Math.round(THREE.MathUtils.radToDeg(obj.rotation.y)),
+              Math.round(THREE.MathUtils.radToDeg(obj.rotation.z)),
+            ],
+            scale: [
+              parseFloat(Math.max(0.05, Math.min(20, obj.scale.x)).toFixed(2)),
+              parseFloat(Math.max(0.05, Math.min(20, obj.scale.y)).toFixed(2)),
+              parseFloat(Math.max(0.05, Math.min(20, obj.scale.z)).toFixed(2)),
+            ],
+          });
         }
         return;
       }
@@ -2196,13 +2192,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     scene.add(studioPedestalGroup);
     studioPedestalGroupRef.current = studioPedestalGroup;
 
-    // PRES-2 Native glTF Showcase Stage Mount Group (unvoxelized PBR models sit flush at Y = 0)
-    const nativeGltfMount = new THREE.Group();
-    nativeGltfMount.name = 'native-gltf-stage-mount';
-    nativeGltfMount.visible = false;
-    scene.add(nativeGltfMount);
-    nativeGltfMountRef.current = nativeGltfMount;
-
     // High-Visibility 3D Voxel Cursor & Indicator
     const cursorGroup = new THREE.Group();
     cursorGroup.visible = false;
@@ -2412,6 +2401,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     // FX-1: GPU-Instanced Voxel Particle System (Fire, Smoke, Sparks, Rain, Snow)
     const particleSystem = new VoxelParticleSystem();
     scene.add(particleSystem.group);
+    particleOverlayScene.add(particleSystem.helperGroup);
     particleSystemRef.current = particleSystem;
 
     // Register Studio Snapshot Capture Handler (async chunked GI/PBR with live progress bar!)
@@ -2553,23 +2543,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               applyBackdropToScene(Math.min(2048, targetW), Math.min(2048, targetH), true);
             }
 
-            const gAssetSnap = nativeGltfAssetRef.current;
-            const gSetSnap = nativeGltfSettingsRef.current;
-            if (gAssetSnap) {
-              if (
-                gSetSnap.activeClipIndex >= 0 &&
-                gAssetSnap.animations.length > 0
-              ) {
-                rebuildGltfBvhNow(gAssetSnap);
-              }
-              pt.setGltfBvh(gltfBvhRef.current);
-              pt.syncGltfTransform(nativeGltfMountRef.current);
-            } else {
-              pt.setGltfBvh(null);
-            }
-
-            const snapNodes =
-              gAssetSnap && !gSetSnap.showWithVoxels ? [] : nodesRef.current;
+            const snapNodes = nodesRef.current;
             pt.syncSceneVoxels(snapNodes, isolatedNodeIdRef.current, r);
             pt.syncPalette(paletteRef.current);
             pt.syncNodeTransformsAndLights(snapNodes, nodeGroupsRef.current, paletteRef.current);
@@ -2577,29 +2551,12 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             const activeBgTex =
               rs.backdropMode === 'image' ? (bgCanvasTexRef.current || bgImageTexRef.current || null) : null;
             const snapBounds = computeSceneRulerBounds(snapNodes, isolatedNodeIdRef.current);
-            if (gAssetSnap) {
-              const gScale = Math.max(0.15, Math.min(4, gSetSnap.scale || 1));
-              const gRad = Math.max(12, gAssetSnap.baseBounds.radius * gScale);
-              if (gSetSnap.showWithVoxels && snapBounds.hasContent) {
-                const snapSpanX = Math.max(16, snapBounds.maxX - snapBounds.minX);
-                const snapSpanZ = Math.max(16, snapBounds.maxZ - snapBounds.minZ);
-                sceneBoundsRadiusRef.current = Math.max(gRad, Math.hypot(snapSpanX, snapSpanZ) * 0.52);
-                pedestalCenterRef.current = [
-                  (snapBounds.minX + snapBounds.maxX) * 0.5,
-                  (snapBounds.minZ + snapBounds.maxZ) * 0.5,
-                ];
-              } else {
-                sceneBoundsRadiusRef.current = gRad;
-                pedestalCenterRef.current = [0, 0];
-              }
-            } else {
-              const snapSpanX = snapBounds.hasContent ? Math.max(16, snapBounds.maxX - snapBounds.minX) : 32;
-              const snapSpanZ = snapBounds.hasContent ? Math.max(16, snapBounds.maxZ - snapBounds.minZ) : 32;
-              sceneBoundsRadiusRef.current = Math.max(14, Math.hypot(snapSpanX, snapSpanZ) * 0.52);
-              pedestalCenterRef.current = snapBounds.hasContent
-                ? [(snapBounds.minX + snapBounds.maxX) * 0.5, (snapBounds.minZ + snapBounds.maxZ) * 0.5]
-                : [0, 0];
-            }
+            const snapSpanX = snapBounds.hasContent ? Math.max(16, snapBounds.maxX - snapBounds.minX) : 32;
+            const snapSpanZ = snapBounds.hasContent ? Math.max(16, snapBounds.maxZ - snapBounds.minZ) : 32;
+            sceneBoundsRadiusRef.current = Math.max(14, Math.hypot(snapSpanX, snapSpanZ) * 0.52);
+            pedestalCenterRef.current = snapBounds.hasContent
+              ? [(snapBounds.minX + snapBounds.maxX) * 0.5, (snapBounds.minZ + snapBounds.maxZ) * 0.5]
+              : [0, 0];
 
             pt.syncSettings(
               rs,
@@ -2950,14 +2907,39 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       });
     }
 
-    // Register 4-Way / 8-Way Transparent Isometric Sprite-Sheet Renderer
+    // Register Static & Animated Multi-Angle Transparent Sprite-Sheet Renderer (1 / 4 / 8 Directions × N Animation Frames)
     if (onRegisterSpriteSheetHandler) {
-      onRegisterSpriteSheetHandler((directions: 4 | 8, tileSize: number = 256) => {
+      onRegisterSpriteSheetHandler((options: SpriteSheetExportOptions) => {
         if (!rendererRef.current || !sceneRef.current) return null;
         const r = rendererRef.current;
         const s = sceneRef.current;
         const prevSize = r.getSize(new THREE.Vector2());
         const prevPixelRatio = r.getPixelRatio();
+
+        const tileSize = options.tileSize || 128;
+        const directions = options.directions || 4;
+        const cameraStyle = options.cameraStyle || 'iso';
+
+        const selectedClip = options.clipId
+          ? clipsRef.current.find(cl => cl.id === options.clipId) || null
+          : null;
+        const effectiveFrames = selectedClip
+          ? Math.max(1, Math.min(24, Math.round(options.frameCount || 8)))
+          : 1;
+        const clipDuration = Math.max(0.05, selectedClip?.duration ?? 1);
+
+        // Snapshot live node transforms & fluid time so animation sampling restores cleanly afterwards
+        const savedNodeTransforms = new Map<
+          string,
+          { pos: THREE.Vector3; rot: THREE.Euler }
+        >();
+        nodeGroupsRef.current.forEach((grp, id) => {
+          savedNodeTransforms.set(id, {
+            pos: grp.position.clone(),
+            rot: grp.rotation.clone(),
+          });
+        });
+        const prevFluidTime = fluidTimeRef.current;
 
         const prevBg = s.background;
         const prevFog = s.fog;
@@ -3011,9 +2993,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const spanY = bounds.hasContent ? Math.max(1, bounds.maxY) : 32;
         const spanZ = bounds.hasContent ? bounds.maxZ - bounds.minZ : 32;
         const diag = Math.max(8, Math.hypot(spanX, spanY, spanZ));
-        const halfExtent = diag * 0.58;
+        // Slight extra margin when animated so swinging limbs/weapons never clip tile edges
+        const halfExtent = diag * (effectiveFrames > 1 ? 0.64 : 0.58);
         const dist = diag * 2.2;
-        const isoElev = Math.atan(1 / Math.SQRT2);
+        const elevRad =
+          cameraStyle === 'side'
+            ? 0
+            : cameraStyle === 'dimetric'
+              ? THREE.MathUtils.degToRad(30)
+              : Math.atan(1 / Math.SQRT2);
 
         const isoCam = new THREE.OrthographicCamera(
           -halfExtent,
@@ -3026,39 +3014,167 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         isoCam.up.set(0, 1, 0);
 
         const anglesDeg =
-          directions === 4
-            ? [45, 135, 225, 315]
-            : [0, 45, 90, 135, 180, 225, 270, 315];
+          directions === 1
+            ? cameraStyle === 'side'
+              ? [90]
+              : [45]
+            : directions === 4
+              ? [45, 135, 225, 315]
+              : [0, 45, 90, 135, 180, 225, 270, 315];
+
+        const directionLabels =
+          directions === 1
+            ? [cameraStyle === 'side' ? 'side' : 'se']
+            : directions === 4
+              ? ['se', 'ne', 'nw', 'sw']
+              : ['s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw'];
+
+        // Static pose → classic horizontal strip (cols = directions, rows = 1)
+        // Animated clip → standard game-engine grid (cols = frames, rows = directions)
+        const isAnimated = effectiveFrames > 1;
+        const columns = isAnimated ? effectiveFrames : anglesDeg.length;
+        const rows = isAnimated ? anglesDeg.length : 1;
 
         const sheetCanvas = document.createElement('canvas');
-        sheetCanvas.width = tileSize * anglesDeg.length;
-        sheetCanvas.height = tileSize;
+        sheetCanvas.width = tileSize * columns;
+        sheetCanvas.height = tileSize * rows;
         const ctx = sheetCanvas.getContext('2d');
+
+        // Pre-sort animation tracks once for fast sampling
+        const sortedTracks = new Map<string, AnimationClip['tracks'][string]>();
+        if (selectedClip) {
+          Object.entries(selectedClip.tracks).forEach(([nodeId, kfs]) => {
+            if (kfs && kfs.length > 0) {
+              sortedTracks.set(nodeId, [...kfs].sort((a, b) => a.time - b.time));
+            }
+          });
+        }
+
+        const qPrev = new THREE.Quaternion();
+        const qNext = new THREE.Quaternion();
+        const qRes = new THREE.Quaternion();
+        const eTmp = new THREE.Euler();
+
+        const applyClipPoseAt = (animTime: number) => {
+          if (!selectedClip) return;
+          sortedTracks.forEach((sorted, nodeId) => {
+            const grp = nodeGroupsRef.current.get(nodeId);
+            if (!grp || sorted.length === 0) return;
+
+            let prev = sorted[0];
+            let next = sorted[sorted.length - 1];
+            for (let i = 0; i < sorted.length; i++) {
+              if (sorted[i].time <= animTime) prev = sorted[i];
+              if (sorted[i].time >= animTime) {
+                next = sorted[i];
+                break;
+              }
+            }
+
+            const span = next.time - prev.time;
+            if (prev === next || span <= 1e-6) {
+              grp.position.set(prev.position[0], prev.position[1], prev.position[2]);
+              grp.rotation.set(
+                THREE.MathUtils.degToRad(prev.rotation[0]),
+                THREE.MathUtils.degToRad(prev.rotation[1]),
+                THREE.MathUtils.degToRad(prev.rotation[2])
+              );
+            } else {
+              const rawT = Math.max(0, Math.min(1, (animTime - prev.time) / span));
+              const easedT = applyKeyframeEasing(rawT, prev.easing);
+              grp.position.set(
+                THREE.MathUtils.lerp(prev.position[0], next.position[0], easedT),
+                THREE.MathUtils.lerp(prev.position[1], next.position[1], easedT),
+                THREE.MathUtils.lerp(prev.position[2], next.position[2], easedT)
+              );
+              eTmp.set(
+                THREE.MathUtils.degToRad(prev.rotation[0]),
+                THREE.MathUtils.degToRad(prev.rotation[1]),
+                THREE.MathUtils.degToRad(prev.rotation[2])
+              );
+              qPrev.setFromEuler(eTmp);
+              eTmp.set(
+                THREE.MathUtils.degToRad(next.rotation[0]),
+                THREE.MathUtils.degToRad(next.rotation[1]),
+                THREE.MathUtils.degToRad(next.rotation[2])
+              );
+              qNext.setFromEuler(eTmp);
+              qRes.copy(qPrev).slerp(qNext, easedT);
+              eTmp.setFromQuaternion(qRes, 'XYZ');
+              grp.rotation.copy(eTmp);
+            }
+          });
+          // Advance water & voxel particles seamlessly across animation frames too
+          nodeRenderStatesRef.current.forEach((st) => {
+            if (st.fluidMat?.userData?.fluidUniforms) {
+              st.fluidMat.userData.fluidUniforms.uTime.value = animTime;
+            }
+          });
+          particleSystemRef.current?.update(
+            particleEmittersRef.current,
+            animTime,
+            nodeGroupsRef.current,
+            null,
+            false
+          );
+          s.updateMatrixWorld(true);
+        };
 
         if (ctx) {
           ctx.clearRect(0, 0, sheetCanvas.width, sheetCanvas.height);
-          const cosEl = Math.cos(isoElev);
-          const sinEl = Math.sin(isoElev);
+          const cosEl = Math.cos(elevRad);
+          const sinEl = Math.sin(elevRad);
 
-          anglesDeg.forEach((deg, idx) => {
-            const rad = THREE.MathUtils.degToRad(deg);
-            isoCam.position.set(
-              cx + Math.sin(rad) * cosEl * dist,
-              cy + sinEl * dist,
-              cz + Math.cos(rad) * cosEl * dist
-            );
-            isoCam.lookAt(cx, cy, cz);
-            isoCam.updateProjectionMatrix();
-            isoCam.updateMatrixWorld(true);
-            r.clear();
-            r.render(s, isoCam);
-            ctx.drawImage(r.domElement, idx * tileSize, 0, tileSize, tileSize);
-          });
+          for (let f = 0; f < effectiveFrames; f++) {
+            if (selectedClip) {
+              const animTime = effectiveFrames > 1 ? (f / effectiveFrames) * clipDuration : 0;
+              applyClipPoseAt(animTime);
+            }
+
+            anglesDeg.forEach((deg, dirIdx) => {
+              const rad = THREE.MathUtils.degToRad(deg);
+              isoCam.position.set(
+                cx + Math.sin(rad) * cosEl * dist,
+                cy + sinEl * dist,
+                cz + Math.cos(rad) * cosEl * dist
+              );
+              isoCam.lookAt(cx, cy, cz);
+              isoCam.updateProjectionMatrix();
+              isoCam.updateMatrixWorld(true);
+              r.clear();
+              r.render(s, isoCam);
+
+              const col = isAnimated ? f : dirIdx;
+              const row = isAnimated ? dirIdx : 0;
+              ctx.drawImage(r.domElement, col * tileSize, row * tileSize, tileSize, tileSize);
+            });
+          }
         }
 
         const sheetUrl = sheetCanvas.toDataURL('image/png');
 
-        // Restore live viewport state cleanly
+        // Restore live viewport state & node transforms cleanly
+        savedNodeTransforms.forEach((tr, id) => {
+          const grp = nodeGroupsRef.current.get(id);
+          if (grp) {
+            grp.position.copy(tr.pos);
+            grp.rotation.copy(tr.rot);
+          }
+        });
+        nodeRenderStatesRef.current.forEach((st) => {
+          if (st.fluidMat?.userData?.fluidUniforms) {
+            st.fluidMat.userData.fluidUniforms.uTime.value = prevFluidTime;
+          }
+        });
+        particleSystemRef.current?.update(
+          particleEmittersRef.current,
+          prevFluidTime,
+          nodeGroupsRef.current,
+          selectedEmitterIdRef.current,
+          Boolean(selectedEmitterIdRef.current)
+        );
+        s.updateMatrixWorld(true);
+
         r.setPixelRatio(prevPixelRatio);
         r.setSize(prevSize.x, prevSize.y, false);
         s.background = prevBg;
@@ -3082,7 +3198,19 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (onionPrevGroupRef.current) onionPrevGroupRef.current.visible = prevOnionPrev;
         if (onionNextGroupRef.current) onionNextGroupRef.current.visible = prevOnionNext;
 
-        return sheetUrl;
+        return {
+          dataUrl: sheetUrl,
+          width: sheetCanvas.width,
+          height: sheetCanvas.height,
+          tileSize,
+          columns,
+          rows,
+          directionLabels,
+          frameCount: effectiveFrames,
+          clipName: selectedClip ? selectedClip.name : null,
+          fps: selectedClip ? Number((effectiveFrames / clipDuration).toFixed(2)) : 0,
+          cameraStyle,
+        };
       });
     }
 
@@ -3417,28 +3545,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             outH
           );
 
-          const ttGltfAsset = nativeGltfAssetRef.current;
-          const ttGltfSet = nativeGltfSettingsRef.current;
-          const ttPtNodes = ttGltfAsset && !ttGltfSet.showWithVoxels ? [] : nodesRef.current;
-          const ttGltfAnimated = Boolean(
-            ttGltfAsset &&
-            nativeGltfMixerRef.current &&
-            ttGltfSet.activeClipIndex >= 0 &&
-            ttGltfSet.activeClipIndex < ttGltfAsset.animations.length
-          );
-
           if (usePtVideo && pathTracerRef.current) {
             const pt = pathTracerRef.current;
-            pt.syncSceneVoxels(ttPtNodes, isolatedNodeIdRef.current, r);
+            pt.syncSceneVoxels(nodesRef.current, isolatedNodeIdRef.current, r);
             pt.syncPalette(paletteRef.current);
-            pt.setGltfBvh(ttGltfAsset ? gltfBvhRef.current : null);
-            pt.syncGltfTransform(ttGltfAsset ? nativeGltfMountRef.current : null);
             const vScale = isSoftwareGlRef.current ? 0.72 : 1.0;
             pt.resize(
               Math.max(2, Math.round(outW * vScale)),
               Math.max(2, Math.round(outH * vScale))
             );
-            pt.syncNodeTransformsAndLights(ttPtNodes, nodeGroupsRef.current, paletteRef.current);
+            pt.syncNodeTransformsAndLights(nodesRef.current, nodeGroupsRef.current, paletteRef.current);
           }
 
           for (let frame = 0; frame < totalFrames; frame++) {
@@ -3459,33 +3575,18 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               applyClipPose((t * durationSec) % clipDuration);
             }
 
-            if (nativeGltfAssetRef.current && nativeGltfMixerRef.current) {
-              const gSet = nativeGltfSettingsRef.current;
-              const clipIdx = gSet.activeClipIndex;
-              if (clipIdx >= 0 && clipIdx < nativeGltfAssetRef.current.animations.length) {
-                const clipDur = Math.max(
-                  0.05,
-                  nativeGltfAssetRef.current.animations[clipIdx].duration || 1
-                );
-                const gTime = ((t * durationSec * (gSet.animSpeed || 1)) % clipDur + clipDur) % clipDur;
-                nativeGltfMixerRef.current.setTime(gTime);
-                nativeGltfMountRef.current?.updateMatrixWorld(true);
-              }
-            }
-
-            particleSystemRef.current?.update(particleEmittersRef.current, t * durationSec);
+            particleSystemRef.current?.update(
+              particleEmittersRef.current,
+              t * durationSec,
+              nodeGroupsRef.current,
+              null,
+              false
+            );
 
             if (usePtVideo && pathTracerRef.current) {
               const pt = pathTracerRef.current;
-              if (ttGltfAnimated && ttGltfAsset) {
-                rebuildGltfBvhNow(ttGltfAsset);
-              }
-              if (ttGltfAsset) {
-                pt.setGltfBvh(gltfBvhRef.current);
-                pt.syncGltfTransform(nativeGltfMountRef.current);
-              }
-              if (selectedClip || ttGltfAnimated) {
-                pt.syncNodeTransformsAndLights(ttPtNodes, nodeGroupsRef.current, paletteRef.current);
+              if (selectedClip) {
+                pt.syncNodeTransformsAndLights(nodesRef.current, nodeGroupsRef.current, paletteRef.current);
               }
               pt.syncSettings(
                 rs,
@@ -3626,15 +3727,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         },
         getSceneBounds: () => {
           const box = new THREE.Box3();
-          if (nativeGltfAssetRef.current && nativeGltfMountRef.current?.visible) {
-            nativeGltfMountRef.current.updateMatrixWorld(true);
-            box.expandByObject(nativeGltfMountRef.current);
-          }
-          if (!nativeGltfAssetRef.current || nativeGltfSettingsRef.current.showWithVoxels) {
-            nodeGroupsRef.current.forEach((grp) => {
-              if (grp.visible) box.expandByObject(grp);
-            });
-          }
+          nodeGroupsRef.current.forEach((grp) => {
+            if (grp.visible) box.expandByObject(grp);
+          });
           if (box.isEmpty()) {
             return { center: [0, 12, 0] as [number, number, number], radius: 18 };
           }
@@ -3970,16 +4065,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         try {
           encoder = await createCameraFrameEncoder(config, outW, outH);
 
-          const camGltfAsset = nativeGltfAssetRef.current;
-          const camGltfSet = nativeGltfSettingsRef.current;
-          const camPtNodes = camGltfAsset && !camGltfSet.showWithVoxels ? [] : nodesRef.current;
-          const camGltfAnimated = Boolean(
-            camGltfAsset &&
-            nativeGltfMixerRef.current &&
-            camGltfSet.activeClipIndex >= 0 &&
-            camGltfSet.activeClipIndex < camGltfAsset.animations.length
-          );
-
           const usePt =
             config.engine === 'pathtracer' &&
             Boolean(pathTracerRef.current);
@@ -3987,10 +4072,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           const rs = renderSettingsRef.current;
 
           if (usePt && pt) {
-            pt.syncSceneVoxels(camPtNodes, isolatedNodeIdRef.current, r);
+            pt.syncSceneVoxels(nodesRef.current, isolatedNodeIdRef.current, r);
             pt.syncPalette(paletteRef.current);
-            pt.setGltfBvh(camGltfAsset ? gltfBvhRef.current : null);
-            pt.syncGltfTransform(camGltfAsset ? nativeGltfMountRef.current : null);
             const ptScale = isSoftwareGlRef.current ? 0.5 : outW >= 1920 ? 0.72 : 0.85;
             pt.resize(
               Math.max(2, Math.round(outW * ptScale)),
@@ -4017,12 +4100,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             }
             if (usePt && pt) {
               if (syncTransformsNow) {
-                if (camGltfAsset) {
-                  pt.setGltfBvh(gltfBvhRef.current);
-                  pt.syncGltfTransform(nativeGltfMountRef.current);
-                }
                 pt.syncNodeTransformsAndLights(
-                  camPtNodes,
+                  nodesRef.current,
                   nodeGroupsRef.current,
                   paletteRef.current
                 );
@@ -4092,35 +4171,20 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               applyClipPose(((rigTime % clipDuration) + clipDuration) % clipDuration);
             }
 
-            if (nativeGltfAssetRef.current && nativeGltfMixerRef.current) {
-              const gSet = nativeGltfSettingsRef.current;
-              const clipIdx = gSet.activeClipIndex;
-              if (clipIdx >= 0 && clipIdx < nativeGltfAssetRef.current.animations.length) {
-                const clipDur = Math.max(
-                  0.05,
-                  nativeGltfAssetRef.current.animations[clipIdx].duration || 1
-                );
-                const rawT = (dirEval ? dirEval.remappedTime : t) * (gSet.animSpeed || 1);
-                nativeGltfMixerRef.current.setTime(((rawT % clipDur) + clipDur) % clipDur);
-                nativeGltfMountRef.current?.updateMatrixWorld(true);
-              }
-            }
-
             particleSystemRef.current?.update(
               particleEmittersRef.current,
-              dirEval ? dirEval.remappedTime : t
+              dirEval ? dirEval.remappedTime : t,
+              nodeGroupsRef.current,
+              null,
+              false
             );
 
             if (dirEval && !usePt) {
               applyExportPbrAtmosphere(frameRs);
             }
 
-            if (usePt && camGltfAnimated && camGltfAsset) {
-              rebuildGltfBvhNow(camGltfAsset);
-            }
-
             const primaryPose = dirEval ? dirEval.primaryPose : sampleCameraPath(path, t);
-            const needTransformsSync = Boolean(selectedClip || camGltfAnimated || frame === 0);
+            const needTransformsSync = Boolean(selectedClip || frame === 0);
 
             compCtx.clearRect(0, 0, outW, outH);
 
@@ -4323,15 +4387,30 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
     // Animation Loop
     let animationFrameId: number;
-    const clock = new THREE.Clock();
+    let lastFrameTime = performance.now();
 
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
       if (isCameraExportingRef.current) return;
       syncRendererAndCamera();
-      const delta = Math.min(clock.getDelta(), 0.1);
+      const now = performance.now();
+      const delta = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.1);
+      lastFrameTime = now;
       fluidTimeRef.current += delta;
-      particleSystemRef.current?.update(particleEmittersRef.current, fluidTimeRef.current);
+      const showParticleHelper = Boolean(
+        selectedEmitterIdRef.current &&
+          !isShowcaseModeRef.current &&
+          !isPlayModeRef.current &&
+          !isCameraPreviewRef.current &&
+          !isCameraExportingRef.current
+      );
+      particleSystemRef.current?.update(
+        particleEmittersRef.current,
+        fluidTimeRef.current,
+        nodeGroupsRef.current,
+        selectedEmitterIdRef.current,
+        showParticleHelper
+      );
 
       // Smoothly keep optical orbit center aligned with visible gap between open side panels (1:1 across all modes!)
       const targetShiftX = (leftInsetRef.current - rightInsetRef.current) / 2;
@@ -4362,217 +4441,73 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
         const PLAYER_RADIUS = 0.42;
         const PLAYER_HEIGHT = 5.85;
-        const voxelsActive =
-          !nativeGltfAssetRef.current || nativeGltfSettingsRef.current.showWithVoxels;
-
-        // O(log N) Native glTF BVH world-space raycast helper (zero allocations per frame!)
-        const gltfMount =
-          nativeGltfAssetRef.current && nativeGltfMountRef.current?.visible
-            ? nativeGltfMountRef.current
-            : null;
-        const gltfBvh = gltfMount ? gltfBvhRef.current : null;
-        let gltfInvElems: Float32Array | number[] | null = null;
-        if (gltfMount && gltfBvh) {
-          gltfMount.updateMatrixWorld(true);
-          gltfPlayInvMatRef.current.copy(gltfMount.matrixWorld).invert();
-          gltfInvElems = gltfPlayInvMatRef.current.elements;
-        }
-
-        const raycastGltfWorldDist = (
-          ox: number,
-          oy: number,
-          oz: number,
-          dx: number,
-          dy: number,
-          dz: number,
-          maxWorldDist: number
-        ): number | null => {
-          if (!gltfBvh || !gltfInvElems || maxWorldDist <= 1e-5) return null;
-          const e = gltfInvElems;
-          const ldx = e[0] * dx + e[4] * dy + e[8] * dz;
-          const ldy = e[1] * dx + e[5] * dy + e[9] * dz;
-          const ldz = e[2] * dx + e[6] * dy + e[10] * dz;
-          const rdLen = Math.hypot(ldx, ldy, ldz);
-          if (rdLen < 1e-6) return null;
-          const invLen = 1 / rdLen;
-          const lox = e[0] * ox + e[4] * oy + e[8] * oz + e[12];
-          const loy = e[1] * ox + e[5] * oy + e[9] * oz + e[13];
-          const loz = e[2] * ox + e[6] * oy + e[10] * oz + e[14];
-          const hit = gltfBvh.raycastLocal(
-            lox,
-            loy,
-            loz,
-            ldx * invLen,
-            ldy * invLen,
-            ldz * invLen,
-            maxWorldDist * rdLen
-          );
-          return hit ? hit.t * invLen : null;
-        };
 
         const collidesAt = (px: number, py: number, pz: number) => {
-          if (voxelsActive) {
-            const minX = Math.floor(px - PLAYER_RADIUS);
-            const maxX = Math.floor(px + PLAYER_RADIUS);
-            const minY = Math.floor(py + 0.002);
-            const maxY = Math.floor(py + PLAYER_HEIGHT - 0.002);
-            const minZ = Math.floor(pz - PLAYER_RADIUS);
-            const maxZ = Math.floor(pz + PLAYER_RADIUS);
-            for (let ix = minX; ix <= maxX; ix++) {
-              for (let iy = minY; iy <= maxY; iy++) {
-                for (let iz = minZ; iz <= maxZ; iz++) {
-                  if (solidCells.has(`${ix},${iy},${iz}`)) return true;
-                }
-              }
-            }
-          }
-          if (gltfInvElems) {
-            const probeR = PLAYER_RADIUS + 0.05;
-            // Check waist, chest, and head rings against glTF geometry (ankles <= 1.15 handled by step-up)
-            const h0 = py + 1.2;
-            const h1 = py + 3.0;
-            const h2 = py + 5.15;
-            for (let hi = 0; hi < 3; hi++) {
-              const hy = hi === 0 ? h0 : hi === 1 ? h1 : h2;
-              if (
-                raycastGltfWorldDist(px, hy, pz, 1, 0, 0, probeR) !== null ||
-                raycastGltfWorldDist(px, hy, pz, -1, 0, 0, probeR) !== null ||
-                raycastGltfWorldDist(px, hy, pz, 0, 0, 1, probeR) !== null ||
-                raycastGltfWorldDist(px, hy, pz, 0, 0, -1, probeR) !== null
-              ) {
-                return true;
+          const minX = Math.floor(px - PLAYER_RADIUS);
+          const maxX = Math.floor(px + PLAYER_RADIUS);
+          const minY = Math.floor(py + 0.002);
+          const maxY = Math.floor(py + PLAYER_HEIGHT - 0.002);
+          const minZ = Math.floor(pz - PLAYER_RADIUS);
+          const maxZ = Math.floor(pz + PLAYER_RADIUS);
+          for (let ix = minX; ix <= maxX; ix++) {
+            for (let iy = minY; iy <= maxY; iy++) {
+              for (let iz = minZ; iz <= maxZ; iz++) {
+                if (solidCells.has(`${ix},${iy},${iz}`)) return true;
               }
             }
           }
           return false;
         };
 
-        const sweptGltfBlocked = (
-          fromX: number,
-          fromY: number,
-          fromZ: number,
-          dirX: number,
-          dirZ: number,
-          dist: number
-        ): boolean => {
-          if (!gltfInvElems) return false;
-          const checkDist = dist + PLAYER_RADIUS + 0.05;
-          // Include low shin probe (0.35) so walking into a step/table leg triggers smooth step-up or stop
-          const heights = [fromY + 0.35, fromY + 1.3, fromY + 3.0, fromY + 5.15];
-          for (let i = 0; i < 4; i++) {
-            if (raycastGltfWorldDist(fromX, heights[i], fromZ, dirX, 0, dirZ, checkDist) !== null) {
-              return true;
-            }
-          }
-          return false;
-        };
-
-        // Exact top-down swept floor query: detects supporting voxel tops & glTF tabletops/surfaces
+        // Exact top-down swept floor query: detects supporting voxel tops
         const findLandingTopY = (px: number, fromY: number, toY: number, pz: number): number | null => {
-          let bestY: number | null = null;
-          if (voxelsActive) {
-            const minX = Math.floor(px - PLAYER_RADIUS);
-            const maxX = Math.floor(px + PLAYER_RADIUS);
-            const minZ = Math.floor(pz - PLAYER_RADIUS);
-            const maxZ = Math.floor(pz + PLAYER_RADIUS);
-            const topCell = Math.floor(fromY - 0.001);
-            const botCell = Math.floor(toY - 0.001);
-            outerVox: for (let iy = topCell; iy >= botCell; iy--) {
-              for (let ix = minX; ix <= maxX; ix++) {
-                for (let iz = minZ; iz <= maxZ; iz++) {
-                  if (solidCells.has(`${ix},${iy},${iz}`)) {
-                    bestY = iy + 1;
-                    break outerVox;
-                  }
+          const minX = Math.floor(px - PLAYER_RADIUS);
+          const maxX = Math.floor(px + PLAYER_RADIUS);
+          const minZ = Math.floor(pz - PLAYER_RADIUS);
+          const maxZ = Math.floor(pz + PLAYER_RADIUS);
+          const topCell = Math.floor(fromY - 0.001);
+          const botCell = Math.floor(toY - 0.001);
+          for (let iy = topCell; iy >= botCell; iy--) {
+            for (let ix = minX; ix <= maxX; ix++) {
+              for (let iz = minZ; iz <= maxZ; iz++) {
+                if (solidCells.has(`${ix},${iy},${iz}`)) {
+                  return iy + 1;
                 }
               }
             }
           }
-          if (gltfInvElems) {
-            // 5-point footprint cast so walking near glTF table edges feels solid and never slips through
-            const rayStartY = fromY + 0.42;
-            const maxDist = Math.max(0.5, rayStartY - toY + 0.14);
-            const rOff = PLAYER_RADIUS * 0.72;
-            for (let k = 0; k < 5; k++) {
-              const ox = k === 1 ? px + rOff : k === 2 ? px - rOff : px;
-              const oz = k === 3 ? pz + rOff : k === 4 ? pz - rOff : pz;
-              const hitD = raycastGltfWorldDist(ox, rayStartY, oz, 0, -1, 0, maxDist);
-              if (hitD !== null) {
-                const surfY = rayStartY - hitD;
-                if (surfY <= fromY + 0.45 && surfY >= toY - 0.08) {
-                  if (bestY === null || surfY > bestY) {
-                    bestY = surfY;
-                  }
-                }
-              }
-            }
-          }
-          return bestY;
+          return null;
         };
 
         // Exact bottom-up swept ceiling query when jumping or ascending
         const findCeilingBottomY = (px: number, fromY: number, toY: number, pz: number): number | null => {
-          let bestCeil: number | null = null;
-          if (voxelsActive) {
-            const minX = Math.floor(px - PLAYER_RADIUS);
-            const maxX = Math.floor(px + PLAYER_RADIUS);
-            const minZ = Math.floor(pz - PLAYER_RADIUS);
-            const maxZ = Math.floor(pz + PLAYER_RADIUS);
-            const startCell = Math.floor(fromY + PLAYER_HEIGHT - 0.001);
-            const endCell = Math.floor(toY + PLAYER_HEIGHT - 0.001);
-            outerCeil: for (let iy = startCell; iy <= endCell; iy++) {
-              for (let ix = minX; ix <= maxX; ix++) {
-                for (let iz = minZ; iz <= maxZ; iz++) {
-                  if (solidCells.has(`${ix},${iy},${iz}`)) {
-                    bestCeil = iy;
-                    break outerCeil;
-                  }
+          const minX = Math.floor(px - PLAYER_RADIUS);
+          const maxX = Math.floor(px + PLAYER_RADIUS);
+          const minZ = Math.floor(pz - PLAYER_RADIUS);
+          const maxZ = Math.floor(pz + PLAYER_RADIUS);
+          const startCell = Math.floor(fromY + PLAYER_HEIGHT - 0.001);
+          const endCell = Math.floor(toY + PLAYER_HEIGHT - 0.001);
+          for (let iy = startCell; iy <= endCell; iy++) {
+            for (let ix = minX; ix <= maxX; ix++) {
+              for (let iz = minZ; iz <= maxZ; iz++) {
+                if (solidCells.has(`${ix},${iy},${iz}`)) {
+                  return iy;
                 }
               }
             }
           }
-          if (gltfInvElems) {
-            const rayStartY = fromY + PLAYER_HEIGHT - 0.35;
-            const maxDist = Math.max(0.5, toY - fromY + 0.5);
-            const rOff = PLAYER_RADIUS * 0.72;
-            for (let k = 0; k < 5; k++) {
-              const ox = k === 1 ? px + rOff : k === 2 ? px - rOff : px;
-              const oz = k === 3 ? pz + rOff : k === 4 ? pz - rOff : pz;
-              const hitD = raycastGltfWorldDist(ox, rayStartY, oz, 0, 1, 0, maxDist);
-              if (hitD !== null) {
-                const ceilY = rayStartY + hitD;
-                if (bestCeil === null || ceilY < bestCeil) {
-                  bestCeil = ceilY;
-                }
-              }
-            }
-          }
-          return bestCeil;
+          return null;
         };
 
         const tryMoveHorizontal = (dx: number, dz: number) => {
           const canStepUp = playOnGroundRef.current || isFlying;
           if (dx !== 0) {
-            const dirX = dx > 0 ? 1 : -1;
-            const blockedX =
-              collidesAt(pos.x + dx, pos.y, pos.z) ||
-              sweptGltfBlocked(pos.x, pos.y, pos.z, dirX, 0, Math.abs(dx));
-            if (!blockedX) {
+            if (!collidesAt(pos.x + dx, pos.y, pos.z)) {
               pos.x += dx;
             } else if (canStepUp) {
-              let stepY: number | null = null;
-              if (gltfInvElems) {
-                const gStep = findLandingTopY(pos.x + dx, pos.y + 1.15, pos.y + 0.02, pos.z);
-                if (gStep !== null && gStep > pos.y && gStep - pos.y <= 1.15) {
-                  stepY = gStep;
-                }
-              }
-              if (stepY === null && voxelsActive) {
-                const vStep = Math.floor(pos.y + 0.002) + 1;
-                if (vStep - pos.y <= 1.002) stepY = vStep;
-              }
+              const stepY = Math.floor(pos.y + 0.002) + 1;
               if (
-                stepY !== null &&
+                stepY - pos.y <= 1.002 &&
                 !collidesAt(pos.x, stepY, pos.z) &&
                 !collidesAt(pos.x + dx, stepY, pos.z)
               ) {
@@ -4583,26 +4518,12 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             }
           }
           if (dz !== 0) {
-            const dirZ = dz > 0 ? 1 : -1;
-            const blockedZ =
-              collidesAt(pos.x, pos.y, pos.z + dz) ||
-              sweptGltfBlocked(pos.x, pos.y, pos.z, 0, dirZ, Math.abs(dz));
-            if (!blockedZ) {
+            if (!collidesAt(pos.x, pos.y, pos.z + dz)) {
               pos.z += dz;
             } else if (canStepUp) {
-              let stepY: number | null = null;
-              if (gltfInvElems) {
-                const gStep = findLandingTopY(pos.x, pos.y + 1.15, pos.y + 0.02, pos.z + dz);
-                if (gStep !== null && gStep > pos.y && gStep - pos.y <= 1.15) {
-                  stepY = gStep;
-                }
-              }
-              if (stepY === null && voxelsActive) {
-                const vStep = Math.floor(pos.y + 0.002) + 1;
-                if (vStep - pos.y <= 1.002) stepY = vStep;
-              }
+              const stepY = Math.floor(pos.y + 0.002) + 1;
               if (
-                stepY !== null &&
+                stepY - pos.y <= 1.002 &&
                 !collidesAt(pos.x, stepY, pos.z) &&
                 !collidesAt(pos.x, stepY, pos.z + dz)
               ) {
@@ -4610,13 +4531,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 pos.y = stepY;
                 pos.z += dz;
               }
-            }
-          }
-          // Smooth ramp/slope glide across glTF surfaces while grounded
-          if (gltfInvElems && playOnGroundRef.current && !isFlying) {
-            const slopeY = findLandingTopY(pos.x, pos.y + 0.65, pos.y - 0.1, pos.z);
-            if (slopeY !== null && slopeY > pos.y + 0.005 && slopeY - pos.y <= 0.65 && !collidesAt(pos.x, slopeY, pos.z)) {
-              pos.y = slopeY;
             }
           }
         };
@@ -4901,43 +4815,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         viewCubeRef.current.style.transform = `matrix3d(${e[0].toFixed(5)}, ${(-e[1]).toFixed(5)}, ${e[2].toFixed(5)}, 0, ${(-e[4]).toFixed(5)}, ${e[5].toFixed(5)}, ${(-e[6]).toFixed(5)}, 0, ${e[8].toFixed(5)}, ${(-e[9]).toFixed(5)}, ${e[10].toFixed(5)}, 0, 0, 0, 0, 1)`;
       }
 
-      // PRES-2: Advance native glTF AnimationMixer when active and playing
-      const gltfAssetLive = nativeGltfAssetRef.current;
-      const gltfSetLive = nativeGltfSettingsRef.current;
-      const isGltfAnimatingLive = Boolean(
-        gltfAssetLive &&
-        nativeGltfMixerRef.current &&
-        gltfSetLive.animPlaying &&
-        gltfSetLive.activeClipIndex >= 0 &&
-        gltfAssetLive.animations.length > 0 &&
-        !isCameraExportingRef.current
-      );
-      if (isGltfAnimatingLive && nativeGltfMixerRef.current) {
-        const speed = Math.max(0.05, Math.min(4, gltfSetLive.animSpeed ?? 1));
-        nativeGltfMixerRef.current.update(delta * speed);
-        gltfAnimWasPlayingRef.current = true;
-        const activeAction = nativeGltfActionRef.current;
-        if (activeAction && onGltfAnimTimeChangeRef.current) {
-          const clipDur = activeAction.getClip()?.duration || 0;
-          const tNow = clipDur > 0 ? ((activeAction.time % clipDur) + clipDur) % clipDur : 0;
-          if (Math.abs(tNow - gltfLastReportedTimeRef.current) > 0.03) {
-            gltfLastReportedTimeRef.current = tNow;
-            onGltfAnimTimeChangeRef.current(tNow);
-          }
-        }
-      } else if (gltfAnimWasPlayingRef.current) {
-        gltfAnimWasPlayingRef.current = false;
-        if (gltfAssetLive) {
-          rebuildGltfBvhNow(gltfAssetLive);
-        }
-      }
-
       const activeCam = cameraRef.current || camera;
       const rsLive = renderSettingsRef.current;
       const usePathTracer = Boolean(
         personaRef.current === 'render' &&
         !isPlayModeRef.current &&
-        !isGltfAnimatingLive &&
         (rsLive.renderEngine || 'pathtracer') === 'pathtracer' &&
         pathTracerRef.current
       );
@@ -4965,29 +4847,18 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           pt.resetAccumulation(renderer);
         }
 
-        if (gltfAssetLive && !gltfBvhRef.current) {
-          rebuildGltfBvhNow(gltfAssetLive);
-        }
-        const ptNodes =
-          gltfAssetLive && !gltfSetLive.showWithVoxels ? [] : nodesRef.current;
-        pt.setGltfBvh(gltfAssetLive ? gltfBvhRef.current : null);
-        const voxChanged = pt.syncSceneVoxels(ptNodes, isolatedNodeIdRef.current, renderer);
+        const voxChanged = pt.syncSceneVoxels(nodesRef.current, isolatedNodeIdRef.current, renderer);
         const palChanged = pt.syncPalette(paletteRef.current);
 
-        // Detect posed/animated transform changes across all visible scene groups & Native glTF Stage
+        // Detect posed/animated transform changes across all visible scene groups
         let trHash = '';
         nodeGroupsRef.current.forEach((grp, id) => {
           trHash += `${id}:${grp.position.x.toFixed(3)},${grp.position.y.toFixed(3)},${grp.position.z.toFixed(3)},${grp.rotation.x.toFixed(3)},${grp.rotation.y.toFixed(3)},${grp.rotation.z.toFixed(3)}|`;
         });
-        if (gltfAssetLive && nativeGltfMountRef.current) {
-          const gm = nativeGltfMountRef.current;
-          trHash += `GLTF:${gltfBvhVersionRef.current}:${gm.scale.x.toFixed(3)},${gm.rotation.y.toFixed(4)},${gltfSetLive.showWithVoxels ? 1 : 0}|`;
-        }
         const trChanged = trHash !== ptLastTransformHashRef.current || voxChanged || palChanged;
         if (trChanged) {
           ptLastTransformHashRef.current = trHash;
-          pt.syncGltfTransform(gltfAssetLive ? nativeGltfMountRef.current : null);
-          pt.syncNodeTransformsAndLights(ptNodes, nodeGroupsRef.current, paletteRef.current);
+          pt.syncNodeTransformsAndLights(nodesRef.current, nodeGroupsRef.current, paletteRef.current);
           pt.resetAccumulation(renderer);
         }
 
@@ -5071,28 +4942,19 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           (isShowcaseModeRef.current && showcaseAutoOrbitRef.current);
         const isLowPower =
           isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS/i.test(navigator.userAgent);
-        const hasGltfBvh = Boolean(gltfAssetLive && gltfBvhRef.current);
         const q = rsLive.ptQuality || 'balanced';
         const targetScale = isInteracting
           ? isLowPower
-            ? hasGltfBvh
-              ? 0.36
-              : 0.42
+            ? 0.42
             : 0.55
           : q === 'fast'
-            ? isLowPower && hasGltfBvh
-              ? 0.64
-              : 0.78
+            ? 0.78
             : q === 'ultra'
-              ? isLowPower && hasGltfBvh
-                ? 0.85
-                : 1.0
+              ? 1.0
               : isLowPower
-                ? hasGltfBvh
-                  ? 0.74
-                  : 0.9
+                ? 0.9
                 : 0.95;
-        const maxSide = isLowPower ? (hasGltfBvh ? 1280 : 1440) : 1920;
+        const maxSide = isLowPower ? 1440 : 1920;
         const rawW = renderer.domElement.width * targetScale;
         const rawH = renderer.domElement.height * targetScale;
         const clampRatio = Math.min(1, maxSide / Math.max(1, rawW, rawH));
@@ -5179,6 +5041,26 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         renderer.render(cameraOverlaySceneRef.current, activeCam);
         renderer.autoClear = prevAutoClear;
       }
+
+      // FX-1: Render selected Particle Emitter wireframe helper + 3D Move/Rotate/Scale gizmo cleanly on top of PBR & Path Tracer
+      if (
+        particleOverlaySceneRef.current &&
+        selectedEmitterIdRef.current &&
+        !isShowcaseModeRef.current &&
+        !isPlayModeRef.current &&
+        !isCameraPreviewRef.current &&
+        !isCameraExportingRef.current
+      ) {
+        if (particleGizmoProxyRef.current) {
+          particleGizmoProxyRef.current.parent?.updateMatrixWorld(true);
+          particleGizmoProxyRef.current.updateMatrixWorld(true);
+        }
+        const prevAutoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        renderer.clearDepth();
+        renderer.render(particleOverlaySceneRef.current, activeCam);
+        renderer.autoClear = prevAutoClear;
+      }
     };
 
     animate();
@@ -5243,8 +5125,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       onionNextMatRef.current?.dispose();
       bokehPassRef.current?.dispose?.();
       composerRef.current?.dispose();
-      gltfBvhRef.current?.dispose();
-      gltfBvhRef.current = null;
       pathTracerRef.current?.dispose();
       pathTracerRef.current = null;
       if (blueprintEntriesRef.current) {
@@ -5263,6 +5143,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       }
       if (particleSystemRef.current) {
         scene.remove(particleSystemRef.current.group);
+        particleOverlaySceneRef.current?.remove(particleSystemRef.current.helperGroup);
         particleSystemRef.current.dispose();
         particleSystemRef.current = null;
       }
@@ -5277,10 +5158,19 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     };
   }, []);
 
-  // FX-1: Immediately reflect emitter edits even when viewport is idle
+  // FX-1: Immediately reflect emitter edits & selection even when viewport is idle
   useEffect(() => {
-    particleSystemRef.current?.update(particleEmitters, fluidTimeRef.current);
-  }, [particleEmitters]);
+    const showHelper = Boolean(
+      selectedEmitterId && !isShowcaseMode && !isPlayMode && !isCameraPreview
+    );
+    particleSystemRef.current?.update(
+      particleEmitters,
+      fluidTimeRef.current,
+      nodeGroupsRef.current,
+      selectedEmitterId,
+      showHelper
+    );
+  }, [particleEmitters, selectedEmitterId, isShowcaseMode, isPlayMode, isCameraPreview]);
 
   // MOD-1: Sync 2D Blueprint Reference Planes (textures, scale, opacity, flip, offsets)
   useEffect(() => {
@@ -5576,23 +5466,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
     // Compute dynamic scene bounds for 256-scale shadows, studio floor scaling, and Studio Pedestal fit
     const rulerBounds = computeSceneRulerBounds(nodesRef.current, isolatedNodeId);
-    let spanX = rulerBounds.hasContent ? Math.max(16, rulerBounds.maxX - rulerBounds.minX) : 32;
-    let spanZ = rulerBounds.hasContent ? Math.max(16, rulerBounds.maxZ - rulerBounds.minZ) : 32;
-    let sceneRadius = Math.max(14, Math.hypot(spanX, spanZ) * 0.52);
-    let pedCenterX = rulerBounds.hasContent ? (rulerBounds.minX + rulerBounds.maxX) * 0.5 : 0;
-    let pedCenterZ = rulerBounds.hasContent ? (rulerBounds.minZ + rulerBounds.maxZ) * 0.5 : 0;
-
-    if (nativeGltfAsset) {
-      const gScale = Math.max(0.15, Math.min(4, nativeGltfSettings.scale || 1));
-      const gRad = Math.max(12, nativeGltfAsset.baseBounds.radius * gScale);
-      if (nativeGltfSettings.showWithVoxels && rulerBounds.hasContent) {
-        sceneRadius = Math.max(sceneRadius, gRad);
-      } else {
-        sceneRadius = gRad;
-        pedCenterX = 0;
-        pedCenterZ = 0;
-      }
-    }
+    const spanX = rulerBounds.hasContent ? Math.max(16, rulerBounds.maxX - rulerBounds.minX) : 32;
+    const spanZ = rulerBounds.hasContent ? Math.max(16, rulerBounds.maxZ - rulerBounds.minZ) : 32;
+    const sceneRadius = Math.max(14, Math.hypot(spanX, spanZ) * 0.52);
+    const pedCenterX = rulerBounds.hasContent ? (rulerBounds.minX + rulerBounds.maxX) * 0.5 : 0;
+    const pedCenterZ = rulerBounds.hasContent ? (rulerBounds.minZ + rulerBounds.maxZ) * 0.5 : 0;
     sceneBoundsRadiusRef.current = sceneRadius;
     pedestalCenterRef.current = [pedCenterX, pedCenterZ];
 
@@ -5817,130 +5695,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         state.fluidMat.userData.fluidUniforms.uGridDarkness.value = renderSettings.edgeDarkness * 0.5;
       }
     });
-  }, [renderSettings, persona, nodes, isolatedNodeId, nativeGltfAsset, nativeGltfSettings.scale, nativeGltfSettings.showWithVoxels, applyBackdropToScene, switchCameraProjection]);
-
-  // PRES-2: Mount / update Native glTF Showcase Stage asset, transforms, PBR reflection boost, and AnimationMixer
-  useEffect(() => {
-    const mount = nativeGltfMountRef.current;
-    if (!mount) return;
-
-    // Clear previous mounted glTF scene without disposing (ownership lives in App state)
-    while (mount.children.length > 0) {
-      mount.remove(mount.children[0]);
-    }
-    if (nativeGltfMixerRef.current) {
-      nativeGltfMixerRef.current.stopAllAction();
-      nativeGltfMixerRef.current = null;
-      nativeGltfActionRef.current = null;
-    }
-
-    if (!nativeGltfAsset) {
-      mount.visible = false;
-      rebuildGltfBvhNow(null);
-      return;
-    }
-
-    mount.add(nativeGltfAsset.scene);
-    mount.visible = true;
-
-    if (nativeGltfAsset.animations.length > 0) {
-      nativeGltfMixerRef.current = new THREE.AnimationMixer(nativeGltfAsset.scene);
-    }
-
-    // Build shared Chromebook-safe GPU Triangle-BVH (for GI Path Tracing + Walk Mode collision)
-    rebuildGltfBvhNow(nativeGltfAsset);
-
-    return () => {
-      if (nativeGltfMixerRef.current) {
-        nativeGltfMixerRef.current.stopAllAction();
-        nativeGltfMixerRef.current = null;
-        nativeGltfActionRef.current = null;
-      }
-      while (mount.children.length > 0) {
-        mount.remove(mount.children[0]);
-      }
-      mount.visible = false;
-      rebuildGltfBvhNow(null);
-    };
-  }, [nativeGltfAsset, rebuildGltfBvhNow]);
-
-  // Sync Native glTF Stage scale, rotation, HDRI reflection intensity, and voxel visibility (never resets active AnimationClip)
-  useEffect(() => {
-    const mount = nativeGltfMountRef.current;
-    if (mount && nativeGltfAsset) {
-      const s = Math.max(0.2, Math.min(3.5, nativeGltfSettings.scale || 1));
-      mount.scale.setScalar(s);
-      mount.rotation.set(0, THREE.MathUtils.degToRad(nativeGltfSettings.rotationY || 0), 0);
-      mount.position.set(0, 0, 0);
-      mount.visible = true;
-
-      const envBoost = Math.max(0.1, Math.min(3.5, nativeGltfSettings.envReflectionBoost ?? 1.15));
-      nativeGltfAsset.scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const mats = Array.isArray(mesh.material)
-          ? mesh.material
-          : mesh.material
-            ? [mesh.material]
-            : [];
-        for (const mat of mats) {
-          const stdMat = mat as THREE.MeshStandardMaterial;
-          if (stdMat && typeof stdMat.envMapIntensity === 'number') {
-            const orig =
-              typeof mat.userData.__origEnvIntensity === 'number'
-                ? mat.userData.__origEnvIntensity
-                : 1.0;
-            stdMat.envMapIntensity = orig * envBoost;
-          }
-        }
-      });
-
-      pathTracerRef.current?.syncGltfTransform(mount);
-    }
-
-    // Hide voxel nodes cleanly when glTF model is solo on stage; restore when cleared or mixed
-    const hideVoxels = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
-    nodeGroupsRef.current.forEach((grp, id) => {
-      if (hideVoxels) {
-        grp.visible = false;
-      } else {
-        const n = nodesRef.current.find((item) => item.id === id);
-        if (n) {
-          grp.visible = isolatedNodeId ? id === isolatedNodeId : n.visible;
-        }
-      }
-    });
-  }, [
-    nativeGltfAsset,
-    nativeGltfSettings.scale,
-    nativeGltfSettings.rotationY,
-    nativeGltfSettings.envReflectionBoost,
-    nativeGltfSettings.showWithVoxels,
-    isolatedNodeId,
-  ]);
-
-  // Sync Native glTF Stage active AnimationClip selection cleanly without being reset by transform sliders
-  useEffect(() => {
-    const mixer = nativeGltfMixerRef.current;
-    if (!nativeGltfAsset || !mixer) return;
-
-    mixer.stopAllAction();
-    nativeGltfActionRef.current = null;
-    const idx = nativeGltfSettings.activeClipIndex;
-    if (idx >= 0 && idx < nativeGltfAsset.animations.length) {
-      const action = mixer.clipAction(nativeGltfAsset.animations[idx]);
-      action.reset();
-      action.setLoop(THREE.LoopRepeat, Infinity);
-      action.play();
-      mixer.update(0);
-      nativeGltfActionRef.current = action;
-    }
-    gltfLastReportedTimeRef.current = 0;
-    onGltfAnimTimeChangeRef.current?.(0);
-    if (idx < 0 || !nativeGltfSettingsRef.current.animPlaying) {
-      rebuildGltfBvhNow(nativeGltfAsset);
-    }
-  }, [nativeGltfAsset, nativeGltfSettings.activeClipIndex, rebuildGltfBvhNow]);
+  }, [renderSettings, persona, nodes, isolatedNodeId, applyBackdropToScene, switchCameraProjection]);
 
   // WORLD-1: Configurable World Tile-Grid Overlay (16 / 32 / 64 / 128 / 256 vx)
   useEffect(() => {
@@ -6462,14 +6217,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     }
   }, []);
 
-  // Attach/Detach TransformControls (supports Move, Rotate, 3D Pivot Editing, and 3D Camera Path Waypoints/Targets)
+  // Attach/Detach TransformControls (supports Camera Waypoints, Particle Emitters, and SceneNodes)
   useEffect(() => {
     const tc = transformControlsRef.current;
     const tcHelper = tcHelperRef.current;
     const pivotProxy = pivotProxyRef.current;
     const camProxy = cameraGizmoProxyRef.current;
+    const fxProxy = particleGizmoProxyRef.current;
     const scene = sceneRef.current;
     const overlayScene = cameraOverlaySceneRef.current;
+    const fxOverlayScene = particleOverlaySceneRef.current;
     if (!tc) return;
 
     // Priority 1: Active 3D Camera Path Waypoint / Look-At Target handle editing (Animate & Render only)
@@ -6499,6 +6256,47 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         tc.attach(camProxy);
         tc.setMode('translate');
         tc.setSpace('world');
+        tc.enabled = true;
+        return;
+      }
+    }
+
+    // Priority 2: Active Voxel Particle Emitter (Move / Rotate / Scale — standalone or child of SceneNode!)
+    if (
+      selectedEmitterId &&
+      !isShowcaseMode &&
+      !isPlayMode &&
+      !isCameraPreview &&
+      fxProxy &&
+      scene
+    ) {
+      const em = particleEmitters.find((e) => e.id === selectedEmitterId);
+      if (em) {
+        const parentContainer =
+          (em.parentId ? nodeGroupsRef.current.get(em.parentId) : null) || scene;
+        if (fxProxy.parent !== parentContainer) {
+          parentContainer.add(fxProxy);
+        }
+        if (!isGizmoDraggingRef.current) {
+          const rot = getEmitterRotation(em);
+          const scl = getEmitterScale(em);
+          fxProxy.position.set(em.position[0] || 0, em.position[1] || 0, em.position[2] || 0);
+          fxProxy.rotation.set(
+            THREE.MathUtils.degToRad(rot[0]),
+            THREE.MathUtils.degToRad(rot[1]),
+            THREE.MathUtils.degToRad(rot[2]),
+            'XYZ'
+          );
+          fxProxy.scale.set(scl[0], scl[1], scl[2]);
+          fxProxy.updateMatrixWorld(true);
+        }
+        fxProxy.userData = { isParticleProxy: true, emitterId: em.id };
+        if (tcHelper && fxOverlayScene && tcHelper.parent !== fxOverlayScene) {
+          fxOverlayScene.add(tcHelper);
+        }
+        tc.attach(fxProxy);
+        tc.setMode(particleGizmoMode);
+        tc.setSpace(particleGizmoMode === 'scale' ? 'local' : gizmoSpace);
         tc.enabled = true;
         return;
       }
@@ -6549,6 +6347,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     cameraPath,
     selectedCameraWaypointId,
     selectedCameraHandle,
+    selectedEmitterId,
+    particleEmitters,
+    particleGizmoMode,
   ]);
 
   // CAM-1: Enter / Exit Live Camera View Preview (save & restore editor camera cleanly)
@@ -6833,6 +6634,22 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const key = e.key.toLowerCase();
+      if (selectedEmitterIdRef.current) {
+        if (key === 'w') {
+          onChangeParticleGizmoModeRef.current?.('translate');
+          return;
+        } else if (key === 'e') {
+          onChangeParticleGizmoModeRef.current?.('rotate');
+          return;
+        } else if (key === 'r') {
+          onChangeParticleGizmoModeRef.current?.('scale');
+          return;
+        } else if (key === 'escape') {
+          onSelectEmitterRef.current?.(null);
+          return;
+        }
+      }
+
       if (key === 'w') {
         setGizmoMode('translate');
         setShowGizmo(true);
@@ -6910,14 +6727,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       const group = nodeGroupsRef.current.get(node.id);
       if (!group) return;
 
-      const hideForGltfSolo = Boolean(
-        nativeGltfAssetRef.current && !nativeGltfSettingsRef.current.showWithVoxels
-      );
-      group.visible = hideForGltfSolo
-        ? false
-        : isolatedNodeId
-          ? isolatedAncestors.has(node.id)
-          : node.visible;
+      group.visible = isolatedNodeId ? isolatedAncestors.has(node.id) : node.visible;
       maxSceneSpan = Math.max(maxSceneSpan, node.size[0], node.size[1], node.size[2]);
 
       let state = nodeRenderStatesRef.current.get(node.id);
@@ -8985,7 +8795,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (!lastXZ || dist >= spacing) {
           const label =
             strokeMode === 'carve' ? 'Terrain Carve' :
-            strokeMode === 'flatten' ? 'Terrain Flatten' : 'Terrain Raise';
+            strokeMode === 'flatten' ? 'Terrain Flatten' :
+            strokeMode === 'smooth' ? 'Terrain Smooth' :
+            strokeMode === 'erode' ? 'Terrain Erode' : 'Terrain Raise';
           const strokeId = terrainStrokeIdRef.current ?? undefined;
 
           // Interpolate up to 4 dabs along fast mouse drags so ridges/valleys never leave gaps
@@ -9243,7 +9055,9 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         );
         const label =
           modeOverride === 'carve' ? 'Terrain Carve' :
-          modeOverride === 'flatten' ? 'Terrain Flatten' : 'Terrain Raise';
+          modeOverride === 'flatten' ? 'Terrain Flatten' :
+          modeOverride === 'smooth' ? 'Terrain Smooth' :
+          modeOverride === 'erode' ? 'Terrain Erode' : 'Terrain Raise';
         commitVoxelBatch(hit.targetNode.id, addCoords, removeCoords, activeColorIndex, label, { strokeId });
       } else if (editTool === 'box') {
         const boxCarve = boxSettings.action === 'carve' || e.altKey;
@@ -9668,36 +9482,20 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
       rebuildPlayCollisionGrid();
 
-      // Spawn 6-voxel player on ground facing the center of the voxel model and/or Native glTF
+      // Spawn 6-voxel player on ground facing the center of the voxel model
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      const includeVoxelsInSpawn =
-        !nativeGltfAssetRef.current || nativeGltfSettingsRef.current.showWithVoxels;
-      if (includeVoxelsInSpawn) {
-        playSolidCellsRef.current.forEach(key => {
-          const [sx, , sz] = key.split(',').map(Number);
-          if (sx < minX) minX = sx;
-          if (sx > maxX) maxX = sx;
-          if (sz < minZ) minZ = sz;
-          if (sz > maxZ) maxZ = sz;
-        });
-      }
-      if (nativeGltfAssetRef.current && nativeGltfMountRef.current?.visible) {
-        nativeGltfMountRef.current.updateMatrixWorld(true);
-        const gBox = new THREE.Box3().setFromObject(nativeGltfMountRef.current);
-        if (!gBox.isEmpty()) {
-          if (gBox.min.x < minX) minX = gBox.min.x;
-          if (gBox.max.x > maxX) maxX = gBox.max.x;
-          if (gBox.min.z < minZ) minZ = gBox.min.z;
-          if (gBox.max.z > maxZ) maxZ = gBox.max.z;
-        }
-      }
+      playSolidCellsRef.current.forEach(key => {
+        const [sx, , sz] = key.split(',').map(Number);
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+        if (sz < minZ) minZ = sz;
+        if (sz > maxZ) maxZ = sz;
+      });
       const centerX = Number.isFinite(minX) ? (minX + maxX) / 2 : 0;
       const centerZ = Number.isFinite(minZ) ? (minZ + maxZ) / 2 : 0;
       let spawnZ = Number.isFinite(maxZ) ? maxZ + 11 : 18;
-      if (includeVoxelsInSpawn) {
-        while (playSolidCellsRef.current.has(`${Math.floor(centerX)},0,${Math.floor(spawnZ)}`)) {
-          spawnZ += 2;
-        }
+      while (playSolidCellsRef.current.has(`${Math.floor(centerX)},0,${Math.floor(spawnZ)}`)) {
+        spawnZ += 2;
       }
 
       playPosRef.current.set(centerX, 0, spawnZ);
@@ -10373,52 +10171,22 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 </button>
               </div>
             )}
-            {nativeGltfAsset && !nativeGltfSettings.showWithVoxels ? (
-              nativeGltfAsset.animationMetas.length > 0 && onUpdateNativeGltfSettings && (
-                <button
-                  onClick={() => {
-                    const willPlay = !nativeGltfSettings.animPlaying;
-                    onUpdateNativeGltfSettings({
-                      animPlaying: willPlay,
-                      ...(willPlay && nativeGltfSettings.activeClipIndex < 0 ? { activeClipIndex: 0 } : {}),
-                    });
-                    sounds.playClick();
-                  }}
-                  className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
-                    nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0
-                      ? 'bg-[#253244] border-[#4da3ff] text-white'
-                      : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-                  }`}
-                  title={nativeGltfSettings.animPlaying ? 'Pause glTF Animation (enables GI Path Tracing)' : 'Play glTF Animation'}
-                >
-                  {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? (
-                    <Pause className="w-2.5 h-2.5" />
-                  ) : (
-                    <Play className="w-2.5 h-2.5" />
-                  )}
-                  <span>
-                    {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? 'Pause' : 'Play'}
-                  </span>
-                </button>
-              )
-            ) : (
-              hasAnyKeyframes && onTogglePlay && (
-                <button
-                  onClick={() => {
-                    onTogglePlay();
-                    sounds.playClick();
-                  }}
-                  className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
-                    isPlaying
-                      ? 'bg-[#253244] border-[#4da3ff] text-white'
-                      : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-                  }`}
-                  title={isPlaying ? 'Pause Animation' : 'Play Animation in Render'}
-                >
-                  {isPlaying ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
-                  <span>{isPlaying ? 'Pause' : 'Play'}</span>
-                </button>
-              )
+            {hasAnyKeyframes && onTogglePlay && (
+              <button
+                onClick={() => {
+                  onTogglePlay();
+                  sounds.playClick();
+                }}
+                className={`px-2 py-0.5 border text-[10px] font-medium flex items-center space-x-1 transition ${
+                  isPlaying
+                    ? 'bg-[#253244] border-[#4da3ff] text-white'
+                    : 'bg-[#181a1f] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+                }`}
+                title={isPlaying ? 'Pause Animation' : 'Play Animation in Render'}
+              >
+                {isPlaying ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+                <span>{isPlaying ? 'Pause' : 'Play'}</span>
+              </button>
             )}
             <button
               onClick={() => fitCameraToNodes(nodesRef.current)}
@@ -10550,11 +10318,150 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 })}
               </div>
             )}
+            {(() => {
+              const selFx = selectedEmitterId
+                ? particleEmitters.find((e) => e.id === selectedEmitterId)
+                : null;
+              if (!selFx) return null;
+              return (
+                <div className="flex items-center bg-[#181a1f] border border-amber-500/70">
+                  <span className="flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium text-amber-300 border-r border-[#2a2e36] max-w-[110px] truncate">
+                    <Flame className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{selFx.name}</span>
+                  </span>
+                  <button
+                    onClick={() => {
+                      onChangeParticleGizmoMode?.('translate');
+                      sounds.playClick();
+                    }}
+                    className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                      particleGizmoMode === 'translate'
+                        ? 'bg-amber-950/80 text-amber-200'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                    title="Move Particle Emitter (W)"
+                  >
+                    <Move className="w-3 h-3" />
+                    <span>Move</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      onChangeParticleGizmoMode?.('rotate');
+                      sounds.playClick();
+                    }}
+                    className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                      particleGizmoMode === 'rotate'
+                        ? 'bg-amber-950/80 text-amber-200'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                    title="Rotate Particle Emitter (E)"
+                  >
+                    <RotateCw className="w-3 h-3" />
+                    <span>Rotate</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      onChangeParticleGizmoMode?.('scale');
+                      sounds.playClick();
+                    }}
+                    className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                      particleGizmoMode === 'scale'
+                        ? 'bg-amber-950/80 text-amber-200'
+                        : 'text-zinc-400 hover:text-zinc-100'
+                    }`}
+                    title="Scale Particle Emitter (R)"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>Scale</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      onSelectEmitter?.(null);
+                      sounds.playClick();
+                    }}
+                    className="px-1.5 py-0.5 text-zinc-400 hover:text-white transition"
+                    title="Deselect Particle Emitter (Esc)"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         ) : (
           !isPlayMode && (
             <div className="pointer-events-auto flex items-center flex-wrap gap-1.5">
-              {!isolatedNodeId && (
+              {(() => {
+                const selFx = selectedEmitterId
+                  ? particleEmitters.find((e) => e.id === selectedEmitterId)
+                  : null;
+                if (selFx) {
+                  return (
+                    <div className="flex items-center bg-[#181a1f] border border-amber-500/70">
+                      <span className="flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium text-amber-300 border-r border-[#2a2e36] max-w-[110px] truncate">
+                        <Flame className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{selFx.name}</span>
+                      </span>
+                      <button
+                        onClick={() => {
+                          onChangeParticleGizmoMode?.('translate');
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                          particleGizmoMode === 'translate'
+                            ? 'bg-amber-950/80 text-amber-200'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                        title="Move Particle Emitter (W)"
+                      >
+                        <Move className="w-3 h-3" />
+                        <span>Move</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          onChangeParticleGizmoMode?.('rotate');
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                          particleGizmoMode === 'rotate'
+                            ? 'bg-amber-950/80 text-amber-200'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                        title="Rotate Particle Emitter (E)"
+                      >
+                        <RotateCw className="w-3 h-3" />
+                        <span>Rotate</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          onChangeParticleGizmoMode?.('scale');
+                          sounds.playClick();
+                        }}
+                        className={`flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] transition ${
+                          particleGizmoMode === 'scale'
+                            ? 'bg-amber-950/80 text-amber-200'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                        title="Scale Particle Emitter (R)"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                        <span>Scale</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          onSelectEmitter?.(null);
+                          sounds.playClick();
+                        }}
+                        className="px-1.5 py-0.5 text-zinc-400 hover:text-white transition"
+                        title="Deselect Particle Emitter (Esc)"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                }
+                if (isolatedNodeId) return null;
+                return (
                 <div className="flex items-center bg-[#181a1f] border border-[#2a2e36]">
                   <button
                     onClick={() => {
@@ -10629,7 +10536,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                     {showGizmo ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                   </button>
                 </div>
-              )}
+                );
+              })()}
 
               {onFitPartBounds && currentActiveNode && !currentActiveNode.isController && activeTrimMeta && (
                 <button

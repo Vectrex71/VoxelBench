@@ -113,7 +113,7 @@ export const Header: React.FC<HeaderProps> = memo(({
           </span>
         )}
 
-        <nav className="flex items-center bg-[#121418] border border-[#2a2e36]">
+        <nav data-tour="persona-bar" className="flex items-center bg-[#121418] border border-[#2a2e36]">
           {personas.map((p) => {
             const isActive = !isPlayMode && activePersona === p.id;
             return (
@@ -177,7 +177,7 @@ export const Header: React.FC<HeaderProps> = memo(({
       </div>
 
       {/* Right: Project & Export */}
-      <div className="flex items-center space-x-1.5">
+      <div data-tour="file-actions" className="flex items-center space-x-1.5">
         {showPlayMode && (
           <button
             onClick={() => {

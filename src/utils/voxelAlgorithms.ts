@@ -395,11 +395,40 @@ export function computeTerrainSculpt(
   const maxR = radius + 0.25;
 
   const getColumnTopY = (x: number, z: number): number => {
+    if (x < 0 || x >= W || z < 0 || z >= D) return -1;
     for (let y = H - 1; y >= 0; y--) {
       if (voxels[x + y * W + z * WH] !== 0) return y;
     }
     return -1;
   };
+
+  // Precompute local column heights inside brush + 2-voxel margin for Smooth & Erode modes
+  const needsNeighborhood = mode === 'smooth' || mode === 'erode';
+  const margin = needsNeighborhood ? 2 : 0;
+  const minX = Math.max(0, center.x - radius - margin);
+  const maxX = Math.min(W - 1, center.x + radius + margin);
+  const minZ = Math.max(0, center.z - radius - margin);
+  const maxZ = Math.min(D - 1, center.z + radius + margin);
+  const spanX = Math.max(1, maxX - minX + 1);
+  const spanZ = Math.max(1, maxZ - minZ + 1);
+  let heightMap: Int16Array | null = null;
+  if (needsNeighborhood) {
+    heightMap = new Int16Array(spanX * spanZ);
+    for (let z = minZ; z <= maxZ; z++) {
+      const rowOff = (z - minZ) * spanX;
+      for (let x = minX; x <= maxX; x++) {
+        heightMap[rowOff + (x - minX)] = getColumnTopY(x, z);
+      }
+    }
+  }
+  const sampleH = (x: number, z: number): number => {
+    if (heightMap && x >= minX && x <= maxX && z >= minZ && z <= maxZ) {
+      return heightMap[(z - minZ) * spanX + (x - minX)];
+    }
+    return getColumnTopY(x, z);
+  };
+
+  const maxTerrainY = Math.max(256, H);
 
   for (let dz = -radius; dz <= radius; dz++) {
     for (let dx = -radius; dx <= radius; dx++) {
@@ -429,7 +458,7 @@ export function computeTerrainSculpt(
         noiseFactor = Math.max(0.25, 1 + frac * roughness * 0.6);
       }
 
-      const topY = getColumnTopY(wx, wz);
+      const topY = sampleH(wx, wz);
 
       if (mode === 'raise') {
         const rawSteps = maxStep * weight * noiseFactor;
@@ -437,7 +466,6 @@ export function computeTerrainSculpt(
         if (steps <= 0) continue;
 
         const baseY = topY >= 0 ? topY + 1 : Math.max(0, center.y);
-        const maxTerrainY = Math.max(256, H);
         for (let s = 0; s < steps; s++) {
           const ty = baseY + s;
           if (ty >= 0 && ty < maxTerrainY) {
@@ -454,6 +482,90 @@ export function computeTerrainSculpt(
             removeCoords.push({ x: wx, y: ty, z: wz });
           }
         }
+      } else if (mode === 'smooth') {
+        if (topY < 0) continue;
+        // Gaussian-weighted 5x5 neighborhood average height
+        let sum = 0;
+        let wSum = 0;
+        const kernelR = radius >= 4 ? 2 : 1;
+        for (let kz = -kernelR; kz <= kernelR; kz++) {
+          for (let kx = -kernelR; kx <= kernelR; kx++) {
+            const nh = sampleH(wx + kx, wz + kz);
+            if (nh < 0) continue;
+            const d2 = kx * kx + kz * kz;
+            const kw = Math.exp(-d2 / (kernelR === 2 ? 2.4 : 1.5));
+            sum += nh * kw;
+            wSum += kw;
+          }
+        }
+        if (wSum <= 0) continue;
+        const avgY = sum / wSum;
+        const strength = Math.min(1, (0.28 + (maxStep / 8) * 0.65) * weight);
+        const blendedY = Math.round(topY + (avgY - topY) * strength);
+        const diff = blendedY - topY;
+        if (diff > 0) {
+          for (let s = 1; s <= diff; s++) {
+            const ty = topY + s;
+            if (ty >= 0 && ty < maxTerrainY) addCoords.push({ x: wx, y: ty, z: wz });
+          }
+        } else if (diff < 0) {
+          for (let s = 0; s < -diff; s++) {
+            const ty = topY - s;
+            if (ty >= 0) removeCoords.push({ x: wx, y: ty, z: wz });
+          }
+        }
+      } else if (mode === 'erode') {
+        if (topY < 0) continue;
+        // Hydraulic / thermal erosion: steep upper slopes lose material to channels & valleys,
+        // while lower concave basins catch deposited talus sediment.
+        const nOffsets = [
+          [-1, 0], [1, 0], [0, -1], [0, 1],
+          [-1, -1], [1, -1], [-1, 1], [1, 1],
+        ];
+        let minNeighbor = topY;
+        let maxNeighbor = topY;
+        let avgNeighbor = 0;
+        let nCount = 0;
+        for (let i = 0; i < nOffsets.length; i++) {
+          const nh = sampleH(wx + nOffsets[i][0], wz + nOffsets[i][1]);
+          if (nh < 0) continue;
+          if (nh < minNeighbor) minNeighbor = nh;
+          if (nh > maxNeighbor) maxNeighbor = nh;
+          avgNeighbor += nh;
+          nCount++;
+        }
+        if (nCount === 0) continue;
+        avgNeighbor /= nCount;
+
+        const drop = topY - minNeighbor;
+        const rise = maxNeighbor - topY;
+        const talusThreshold = 1.05 + (1 - roughness) * 0.75;
+        // Multi-frequency channel hash for realistic carved gullies/ravines
+        const gullyWave =
+          Math.sin(wx * 0.68 + Math.cos(wz * 0.52) * 1.8) * 0.5 +
+          Math.cos(wz * 0.74 - Math.sin(wx * 0.41) * 1.5) * 0.5;
+        const isGully = gullyWave > 0.15 - roughness * 0.35;
+
+        if (drop >= talusThreshold && (topY >= avgNeighbor || isGully)) {
+          const erodeAmount = Math.max(
+            1,
+            Math.min(maxStep, Math.round((drop - talusThreshold * 0.5) * weight * (0.55 + roughness * 0.55)))
+          );
+          for (let s = 0; s < erodeAmount; s++) {
+            const ty = topY - s;
+            if (ty > 0) removeCoords.push({ x: wx, y: ty, z: wz });
+          }
+        } else if (rise >= talusThreshold + 0.9 && topY < avgNeighbor - 0.55) {
+          // Deposit eroded talus sediment into concave basin troughs
+          const deposit = Math.max(
+            1,
+            Math.min(Math.max(1, Math.floor(maxStep * 0.5)), Math.round((avgNeighbor - topY) * 0.45 * weight))
+          );
+          for (let s = 1; s <= deposit; s++) {
+            const ty = topY + s;
+            if (ty >= 0 && ty < maxTerrainY) addCoords.push({ x: wx, y: ty, z: wz });
+          }
+        }
       } else {
         // 'flatten': blend columns smoothly toward clicked center.y
         const targetY = Math.max(0, center.y);
@@ -461,7 +573,6 @@ export function computeTerrainSculpt(
         const diff = targetY - curY;
         if (diff === 0) continue;
         const stepLimit = Math.max(1, Math.round(maxStep * weight));
-        const maxTerrainY = Math.max(256, H);
         if (diff > 0) {
           const fillCount = Math.min(diff, stepLimit);
           for (let s = 1; s <= fillCount; s++) {

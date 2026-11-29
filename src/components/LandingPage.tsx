@@ -19,12 +19,15 @@ import {
 } from 'lucide-react';
 import { WorkspacePersona } from '../types/voxel';
 import heroRenderImg from '../assets/images/voxelbench_hero_render_1795714564248.jpg';
-import pathTracerImg from '../assets/images/voxelbench_pathtracer_gi_1795714564581.jpg';
 import rigCharacterImg from '../assets/images/voxelbench_rig_character_1795714565243.jpg';
 import modularPartsImg from '../assets/images/voxelbench_parts_dark_1795714586032.jpg';
 import workflowModularPartsImg from '../assets/images/workflow_modular_parts_1795717840179.jpg';
 import workflowRigAnimateImg from '../assets/images/workflow_rig_animate_1795717841869.jpg';
 import workflowGiPathTracerImg from '../assets/images/workflow_gi_pathtracer_1795717842003.jpg';
+import volumetricSkyImg from '../assets/images/voxel_volumetric_sky_1795946730454.jpg';
+import particlesFxImg from '../assets/images/voxel_particles_fx_1795946731483.jpg';
+import terrainBiomesImg from '../assets/images/voxel_terrain_biomes_1795946732340.jpg';
+import panorama8kImg from '../assets/images/voxel_panorama_8k_1795946733318.jpg';
 
 export interface StudioLaunchOptions {
   persona?: WorkspacePersona;
@@ -55,17 +58,17 @@ const WORKFLOW_STAGES: WorkflowStage[] = [
   {
     id: 'sculpt',
     number: '01',
-    label: 'Sculpt & Paint',
-    title: 'Precision voxel modeling, surface painting, and mesh/image voxelizing.',
+    label: 'Sculpt & Terrain',
+    title: 'Precision voxel modeling, terrain sculpting, auto-biomes, and mesh/image voxelizing.',
     summary:
-      'Carve volumes up to 256³ with Voxel, Terrain, Box, Sphere, Line, and Face Extrude brushes. Switch to Paint Mode for Surface, Face Fill, Noise, and Replace brushes, isolate 2D slices, run CSG booleans, capture 3D pattern stamps, or voxelize any 3D mesh (.OBJ/.GLB/.STL) or 2D image.',
+      'Carve volumes up to 256³ with Voxel, Box, Sphere, Line, Face Extrude, and full Terrain brushes (Raise, Carve, Flatten, Smooth, Erode) plus 1-click Auto-Biome painting. Trace over 2D Blueprint reference planes, isolate 2D slices, run CSG booleans, or voxelize any 3D mesh (.OBJ/.GLB/.STL) or 2D image.',
     image: heroRenderImg,
     imageAlt: 'Voxel mech workshop diorama with studio lighting',
-    caption: 'Voxel & Paint brushes · 2D slice & CSG · Draggable 3D ViewCube · W×H×D Scale Ruler',
+    caption: 'Voxel, Paint & Terrain brushes · Auto-Biome strata · 2D Blueprints · Draggable 3D ViewCube',
     specs: [
-      'X / Y / Z symmetry, Magic Wand & Box selection, 3D Stamps, and delta-compressed Undo/Redo',
-      '256-slot PBR palette with Matte, Metal, Glass, Water, and Glow (0.00–4.00× Emission Power)',
-      'Draggable 3D ViewCube orbit control and live 3D Width × Height × Depth metric scale ruler',
+      'Terrain Sculpting (Raise, Carve, Flatten, Smooth, Erode) + automatic Snow/Rock/Grass/Sand biome painting',
+      '256-slot PBR palette with Matte, Metal, Glass, Water (with Ripples), and Glow (0.00–4.00× Emission)',
+      'X / Y / Z symmetry, 2D Blueprint reference planes, 3D Stamps, CSG booleans, and W×H×D Scale Ruler',
     ],
     ctaLabel: 'Open Edit Workspace',
     launchPersona: 'edit',
@@ -93,17 +96,17 @@ const WORKFLOW_STAGES: WorkflowStage[] = [
   {
     id: 'animate',
     number: '03',
-    label: 'Rig & Animate',
-    title: 'Hierarchical keyframe rigging, easing curves, and playable scale testing.',
+    label: 'Rig & FX',
+    title: 'Hierarchical keyframe rigging, 3D voxel particle emitters, and playable scale testing.',
     summary:
-      'Bind sub-volumes under Rig Controllers, refine 3D joint pivots, and author multi-clip animation libraries with per-keyframe easing curves, Pose Copy/Paste, L↔R Pose Mirroring, and Onion Skinning. Jump straight into Play Mode to walk and jump around your world at scale.',
+      'Bind sub-volumes under Rig Controllers, refine 3D joint pivots, and author multi-clip animation libraries with per-keyframe easing curves, Pose Copy/Paste, L↔R Pose Mirroring, and Onion Skinning. Attach transformable Fire, Smoke, Sparks, Rain, or Snow particle emitters to any rig part, then jump into Play Mode.',
     image: workflowRigAnimateImg,
     imageAlt: 'Articulated mechanical voxel quadruped hound in sprint stride with translucent onion-skin keyframe silhouette',
-    caption: 'Rig controllers · Multi-clip timeline · Easing curves & Onion Skinning · Play Mode',
+    caption: 'Rig controllers · Multi-clip timeline · Parentable 3D Particle FX · First-Person Play Mode',
     specs: [
       'Multi-clip manager (Idle, Walk, Run, Attack) with Linear, Ease In/Out/InOut & Step curves',
-      'Built-in Hero & Rig presets (Cyber Hound quadruped, Armored Scout, Robot) + 3D Local/World gizmos',
-      'First- and third-person Play Mode with real-time voxel collision and jump physics',
+      '3D Voxel Particle Emitters (Fire, Smoke, Sparks, Rain, Snow) with Move/Rotate/Scale gizmos & rig parenting',
+      'Built-in Rig presets (Cyber Hound, Armored Scout, Robot) + Play Mode with real-time voxel collision',
     ],
     ctaLabel: 'Open Animate Workspace',
     launchPersona: 'animate',
@@ -116,8 +119,8 @@ const WORKFLOW_STAGES: WorkflowStage[] = [
     title: '3D spline camera flythroughs, Multi-Camera Director, and movie export.',
     summary:
       'Plot smooth 3D Catmull-Rom camera paths with draggable Camera and Look-At handles, cubic-bezier speed curves, and live Cam View preview. Sequence multi-camera edits with Cut, Fade, and Crossfade transitions, animated Time-of-Day atmosphere, Time Remapping, and 1-click Auto-Film.',
-    image: pathTracerImg,
-    imageAlt: 'Cinematic voxel courtyard scene lit for multi-camera flythrough directing',
+    image: panorama8kImg,
+    imageAlt: 'Wide-angle blue-hour voxel courtyard pavilion with glowing amber lanterns and wet slate reflections',
     caption: '3D Camera Paths · Multi-Cam Director · Atmosphere & Time Remap · MP4 / WebM / GIF Export',
     specs: [
       'Speed-colored 3D spline paths with draggable position/target handles and cubic-bezier timing',
@@ -132,16 +135,16 @@ const WORKFLOW_STAGES: WorkflowStage[] = [
     id: 'render',
     number: '05',
     label: 'GI & Showcase',
-    title: 'Denoised WebGL2 GI path tracing, studio stages, and fullscreen showcase.',
+    title: 'Denoised WebGL2 GI path tracing, volumetric atmosphere, 8K/360° output, and showcase.',
     summary:
-      'Switch seamlessly between PBR and progressive GPU global illumination with R2 Quasi-Monte Carlo sampling and a G-Buffer À-Trous Wavelet Denoiser. Dial in 6 procedural HDRI lighting rigs, interactive Focus & Tilt-Shift blur ("X" target), pedestals, backdrops, or present fullscreen with Camera Bookmarks.',
+      'Switch seamlessly between PBR and progressive GPU global illumination with Volumetric Fog & God-Rays, Procedural Sky & Clouds, animated Water Ripples, and a G-Buffer À-Trous Wavelet Denoiser. Render up to 8K tiled stills or 360° equirectangular panoramas, place the interactive "X" Focus Target, or present fullscreen.',
     image: workflowGiPathTracerImg,
     imageAlt: 'Path-traced twilight voxel courtyard pavilion with glowing amber lanterns, glass atrium, and illuminated water caustics',
-    caption: 'WebGL2 3D DDA GI · G-Buffer Wavelet Denoiser · Focus & Tilt-Shift · Fullscreen Showcase',
+    caption: 'WebGL2 3D DDA GI · Volumetric God-Rays & Clouds · 8K & 360° Panorama · Fullscreen Showcase',
     specs: [
-      'Material-ID + Normal + Depth À-Trous denoiser, 6 HDRI presets, and 4 studio pedestal / floor modes',
-      'Interactive "X" Focus Target with Circle, Box & Tilt-Shift DoF plus Solid, Gradient & Image backdrops',
-      'Up to 4K stills & shadow-catcher Alpha PNGs with live render progress, shutter flash & Showcase Mode',
+      'Volumetric Fog, Sun God-Rays, Procedural Sky & Clouds, animated Water Ripples & 6 HDRI studio rigs',
+      'Material-ID + Normal + Depth À-Trous denoiser and interactive "X" Focus Target (Circle, Box & Tilt-Shift)',
+      'Up to 8K tiled GI stills, 360° equirectangular panoramas, shadow-catcher Alpha PNGs & Showcase Mode',
     ],
     ctaLabel: 'Open Render Studio',
     launchPersona: 'render',
@@ -163,34 +166,34 @@ const FORMAT_ROWS = [
     details: 'Full skeletal rig hierarchies (.vxr), layered models with emissive materials (.vxm), and 24 FPS animation clips (.vxa) via folder or .zip.',
   },
   {
+    ext: '.qb',
+    direction: 'Import & Export',
+    target: 'Qubicle Binary',
+    details: 'Direct multi-matrix Qubicle Binary voxel interchange preserving part names, world offsets, and full RGB palette quantization.',
+  },
+  {
     ext: '.obj · .glb · .stl · .png',
     direction: 'Voxelizer Import',
     target: '3D Meshes & 2D Images',
-    details: 'Convert textured 3D meshes (.OBJ, .GLB, .STL) or 2D pixel art and photos (.PNG, .JPG) directly into editable voxel volumes.',
+    details: 'Convert textured 3D meshes (.OBJ, .GLB, .GLTF, .STL) or 2D pixel art and photos (.PNG, .JPG) directly into editable voxel volumes.',
   },
   {
-    ext: '.glb',
-    direction: 'Export',
-    target: 'Godot · Unity · Unreal · Blender',
-    details: 'Greedy-meshed binary glTF 2.0 with baked palette texture atlas, rig hierarchy, and keyframe animation clips.',
-  },
-  {
-    ext: '.obj · .stl · .qb',
-    direction: 'Export',
-    target: '3D Print · Qubicle · DCC',
-    details: 'Wavefront OBJ + MTL, watertight manifold STL for slicing, and Qubicle Binary voxel interchange.',
+    ext: '.glb · .obj · .stl',
+    direction: 'Mesh Export',
+    target: 'Godot · Unity · Unreal · 3D Print',
+    details: 'Greedy-meshed binary glTF 2.0 with baked palette atlas & rig animations, Wavefront OBJ + MTL, and watertight manifold STL for 3D slicing.',
   },
   {
     ext: '.png · .mp4 · .webm · .gif',
     direction: 'Render & Movie Export',
-    target: '4K Stills · Movies · Spritesheets',
-    details: '4K path-traced stills & shadow-catcher Alpha PNGs, 4/8-dir isometric spritesheets, 360° turntables, and Multi-Cam Director MP4/WebM/GIF movies.',
+    target: '8K Stills · 360° · Movies · Sprites',
+    details: 'Up to 8K tiled path-traced stills, 360° equirectangular panoramas, shadow-catcher Alpha PNGs, 4/8-dir spritesheets, 360° turntables, and Multi-Cam MP4/WebM/GIF movies.',
   },
   {
     ext: '.vxbn',
     direction: 'Native Archive',
     target: 'Local Library & Autosave',
-    details: 'Complete project archive preserving all parts, palettes, animation clips, camera paths, director cuts, bookmarks, and IndexedDB library state.',
+    details: 'Complete project archive preserving all parts, palettes, animation clips, particle emitters, camera paths, director cuts, bookmarks, and IndexedDB library state.',
   },
 ];
 
@@ -371,7 +374,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </h1>
 
                   <p className="text-[14.5px] leading-relaxed text-zinc-200 max-w-md drop-shadow-[0_2px_14px_rgba(0,0,0,0.92)]">
-                    A zero-install 3D voxel workstation uniting denoised WebGL2 global illumination, VoxEdit-style rigging, a Large-World builder, Multi-Camera Director, and native exports for Godot, Unity, Unreal, Blender, and MP4/GIF video.
+                    A focused, zero-install 3D voxel workstation uniting volumetric GI path tracing, terrain sculpting with auto-biomes, VoxEdit-style rigging, 3D particle emitters, Multi-Camera Director, and native exports up to 8K, 360°, .glb, and MP4.
                   </p>
                 </div>
 
@@ -396,13 +399,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
 
                 <div className="pt-4 border-t border-white/[0.14] flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-zinc-300 drop-shadow-[0_1px_8px_rgba(0,0,0,0.9)]">
-                  <span className="whitespace-nowrap">Denoised GI Path Tracer</span>
+                  <span className="whitespace-nowrap">Volumetric GI & 8K/360°</span>
+                  <span className="text-zinc-500">·</span>
+                  <span className="whitespace-nowrap">Terrain & Particle FX</span>
                   <span className="text-zinc-500">·</span>
                   <span className="whitespace-nowrap">Multi-Cam Director</span>
                   <span className="text-zinc-500">·</span>
-                  <span className="whitespace-nowrap">Rigs & Play Mode</span>
-                  <span className="text-zinc-500">·</span>
-                  <span className="whitespace-nowrap">.vox / .glb / MP4</span>
+                  <span className="whitespace-nowrap">.vox / .vxr / .qb / .glb</span>
                   <span className="text-zinc-500">·</span>
                   <span className="whitespace-nowrap">Local-First</span>
                 </div>
@@ -541,40 +544,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </h2>
             </div>
 
-            {/* Row 1: Path Tracer (7 cols) + Studio Stage, Showcase & Capture (5 cols) */}
+            {/* Row 1: Path Tracer & Volumetric Atmosphere (7 cols) + Studio Stage, 8K/360° & Showcase (5 cols) */}
             <div id="pathtracer" className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
               <article className="lg:col-span-7 bg-[#11151d]/72 hover:bg-[#141923]/78 backdrop-blur-md border border-white/[0.1] hover:border-white/[0.18] shadow-[0_18px_44px_rgba(0,0,0,0.4)] transition-colors flex flex-col justify-between overflow-hidden">
                 <div className="p-7 md:p-8 space-y-3">
                   <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#4da3ff]">
-                    01 · Progressive WebGL2 GI Path Tracer
+                    01 · WebGL2 GI Path Tracer & Volumetric Atmosphere
                   </p>
                   <h3 className="text-[20px] font-semibold tracking-tight text-zinc-50">
-                    Clean, denoised voxel global illumination directly on the GPU.
+                    Volumetric god-rays, procedural sky & clouds, and denoised voxel GI on the GPU.
                   </h3>
                   <p className="text-[14px] leading-relaxed text-zinc-300">
-                    Every rigged node is packed into a 3D GPU volume and traversed via oriented bounding boxes and 3D DDA raymarching. R2 Quasi-Monte Carlo sampling and a 3-scale Material-ID + Normal + Depth À-Trous Wavelet Denoiser deliver clean soft shadows, multi-bounce color bleeding, metallic reflections, glass/water refraction, and 0–4× emissive glow in seconds.
+                    Every rigged voxel node is packed into a 3D GPU volume and traversed via 3D DDA raymarching. R2 Quasi-Monte Carlo sampling and a 3-scale Material-ID + Normal + Depth À-Trous Wavelet Denoiser combine with Volumetric Fog, Sun God-Rays, Procedural Sky & Clouds, animated Water Ripples, metallic reflections, and 0–4× emissive glow.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-3 border-t border-b border-white/[0.09] bg-[#0c0f15]/60 font-mono">
                   <div className="p-4 border-r border-white/[0.09]">
+                    <div className="text-[18px] font-semibold text-zinc-100 tabular-nums">8K · 360°</div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">Tiled GI & Panoramas</div>
+                  </div>
+                  <div className="p-4 border-r border-white/[0.09]">
+                    <div className="text-[18px] font-semibold text-zinc-100 tabular-nums">Volumetric</div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">God-Rays & Clouds</div>
+                  </div>
+                  <div className="p-4">
                     <div className="text-[18px] font-semibold text-zinc-100 tabular-nums">À-Trous</div>
                     <div className="text-[11px] text-zinc-400 mt-0.5">G-Buffer Denoiser</div>
                   </div>
-                  <div className="p-4 border-r border-white/[0.09]">
-                    <div className="text-[18px] font-semibold text-zinc-100 tabular-nums">6 HDRIs</div>
-                    <div className="text-[11px] text-zinc-400 mt-0.5">Studio Lighting Rigs</div>
-                  </div>
-                  <div className="p-4">
-                    <div className="text-[18px] font-semibold text-zinc-100 tabular-nums">1–4</div>
-                    <div className="text-[11px] text-zinc-400 mt-0.5">GI Light Bounces</div>
-                  </div>
                 </div>
 
-                <div className="aspect-[16/9] bg-[#0c0f15]/80 overflow-hidden">
+                <div className="aspect-[16/9] bg-gradient-to-br from-[#141a26] to-[#0b0e14] overflow-hidden">
                   <img
-                    src={pathTracerImg}
-                    alt="Global illumination courtyard with water and glowing lanterns"
+                    src={volumetricSkyImg}
+                    alt="Path-traced voxel sanctuary archway with diagonal golden-hour volumetric god-rays, procedural cumulus clouds, and rippled turquoise voxel water"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -584,21 +587,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <article className="lg:col-span-5 bg-[#11151d]/72 hover:bg-[#141923]/78 backdrop-blur-md border border-white/[0.1] hover:border-white/[0.18] shadow-[0_18px_44px_rgba(0,0,0,0.4)] transition-colors p-7 md:p-8 flex flex-col justify-between space-y-6">
                 <div className="space-y-4">
                   <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#4da3ff]">
-                    02 · Studio Stage, Showcase & Capture
+                    02 · Studio Stage, 8K/360° & Showcase
                   </p>
                   <h3 className="text-[20px] font-semibold tracking-tight text-zinc-50">
-                    Pedestals, interactive focus optics, fullscreen showcase, and movie output.
+                    Pedestals, interactive focus optics, 8K panoramas, and fullscreen showcase.
                   </h3>
                   <p className="text-[14px] leading-relaxed text-zinc-300">
-                    Frame shots with aspect safe guides, click anywhere to place the "X" focus target for Tilt-Shift or Circle/Box DoF, present live in Fullscreen Showcase Mode with Camera Bookmarks, and capture crisp stills or multi-cam movies with live render progress.
+                    Frame shots with aspect safe guides, click anywhere to place the "X" focus target for Tilt-Shift or Circle/Box DoF, present live in Fullscreen Showcase Mode with Camera Bookmarks, and capture up to 8K stills, 360° equirectangular panoramas, or multi-cam movies.
                   </p>
                 </div>
 
                 <dl className="divide-y divide-white/[0.09] border-t border-b border-white/[0.09] text-[12.5px]">
                   <div className="py-3 flex items-baseline justify-between gap-3">
-                    <dt className="text-zinc-400 whitespace-nowrap">Still & Alpha Output</dt>
+                    <dt className="text-zinc-400 whitespace-nowrap">Still & 360° Output</dt>
                     <dd className="font-mono text-zinc-100 text-right tabular-nums whitespace-nowrap">
-                      720p – 4K PNG · Shadow Alpha
+                      720p – 8K PNG · 360° Pano
                     </dd>
                   </div>
                   <div className="py-3 flex items-baseline justify-between gap-3">
@@ -608,15 +611,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </dd>
                   </div>
                   <div className="py-3 flex items-baseline justify-between gap-3">
-                    <dt className="text-zinc-400 whitespace-nowrap">Focus & Optics</dt>
+                    <dt className="text-zinc-400 whitespace-nowrap">Atmosphere & Sky</dt>
                     <dd className="font-mono text-zinc-100 text-right whitespace-nowrap">
-                      Circle · Box · Tilt-Shift ("X")
+                      Volumetric Fog · Clouds · Ripples
                     </dd>
                   </div>
                   <div className="py-3 flex items-baseline justify-between gap-3">
-                    <dt className="text-zinc-400 whitespace-nowrap">Stage & Backdrops</dt>
+                    <dt className="text-zinc-400 whitespace-nowrap">Focus & Optics</dt>
                     <dd className="font-mono text-zinc-100 text-right whitespace-nowrap">
-                      4 Pedestals · Gradient · Image
+                      Circle · Box · Tilt-Shift ("X")
                     </dd>
                   </div>
                   <div className="py-3 flex items-baseline justify-between gap-3">
@@ -626,9 +629,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </dd>
                   </div>
                   <div className="py-3 flex items-baseline justify-between gap-3">
-                    <dt className="text-zinc-400 whitespace-nowrap">Branding & Capture</dt>
+                    <dt className="text-zinc-400 whitespace-nowrap">Stage & Branding</dt>
                     <dd className="font-mono text-zinc-100 text-right whitespace-nowrap">
-                      PNG Logo · Progress · Shutter
+                      6 HDRIs · 4 Pedestals · PNG Logo
                     </dd>
                   </div>
                 </dl>
@@ -704,6 +707,75 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
               </article>
             </div>
+
+            {/* Row 3: Terrain Sculpting & Auto-Biomes (7 cols) + 3D Voxel Particle Emitters (5 cols) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+              <article className="lg:col-span-7 bg-[#11151d]/72 hover:bg-[#141923]/78 backdrop-blur-md border border-white/[0.1] hover:border-white/[0.18] shadow-[0_18px_44px_rgba(0,0,0,0.4)] transition-colors flex flex-col justify-between overflow-hidden">
+                <div className="p-7 md:p-8 space-y-3">
+                  <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#4da3ff]">
+                    05 · Terrain Sculpting, Auto-Biome & Blueprints
+                  </p>
+                  <h3 className="text-[20px] font-semibold tracking-tight text-zinc-50">
+                    Sculpt landscapes organically and paint elevation biomes in one click.
+                  </h3>
+                  <p className="text-[14px] leading-relaxed text-zinc-300">
+                    Shape mountains, terraced plateaus, and river valleys with Raise, Carve, Flatten, Smooth, and Erode terrain brushes. Run Auto-Biome Painting to automatically layer snow peaks, steep rock cliffs, grass meadows, and sandy shores by height and slope — or drop 2D Front, Side, and Top Blueprint planes for exact model tracing.
+                  </p>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onLaunchStudio({ persona: 'edit' })}
+                      className="inline-flex items-center space-x-2 text-[13px] font-medium text-zinc-100 hover:text-[#4da3ff] transition-colors"
+                    >
+                      <span>Sculpt Terrain & Biomes</span>
+                      <ArrowUpRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="aspect-[16/9] bg-gradient-to-br from-[#141a26] to-[#0b0e14] border-t border-white/[0.09] overflow-hidden">
+                  <img
+                    src={terrainBiomesImg}
+                    alt="Isometric voxel island terrain cutaway with snow peaks, rock cliffs, green meadows, sand beaches, and translucent turquoise water"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              </article>
+
+              <article className="lg:col-span-5 bg-[#11151d]/72 hover:bg-[#141923]/78 backdrop-blur-md border border-white/[0.1] hover:border-white/[0.18] shadow-[0_18px_44px_rgba(0,0,0,0.4)] transition-colors flex flex-col justify-between overflow-hidden">
+                <div className="p-7 md:p-8 space-y-3">
+                  <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#4da3ff]">
+                    06 · 3D Voxel Particle Emitters & Water FX
+                  </p>
+                  <h3 className="text-[20px] font-semibold tracking-tight text-zinc-50">
+                    Transformable fire, smoke, sparks, and weather attached to any part.
+                  </h3>
+                  <p className="text-[14px] leading-relaxed text-zinc-300">
+                    Add GPU-instanced Fire, Smoke, Sparks, Rain, and Snow voxel emitters as full 3D scene objects. Move, rotate, and scale every emitter directly in the viewport or parent it to any moving rig limb, thruster, or torch — paired with animated Water Surface Ripples.
+                  </p>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onLaunchStudio({ persona: 'render' })}
+                      className="inline-flex items-center space-x-2 text-[13px] font-medium text-zinc-100 hover:text-[#4da3ff] transition-colors"
+                    >
+                      <span>Open Particle & Render FX</span>
+                      <ArrowUpRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="aspect-[16/9] bg-gradient-to-br from-[#1b1512] to-[#0b0e14] border-t border-white/[0.09] overflow-hidden">
+                  <img
+                    src={particlesFxImg}
+                    alt="Path-traced dark slate voxel forge hearth with cubic fire particles, rising smoke puffs, and glowing orange sparks"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              </article>
+            </div>
           </div>
         </section>
 
@@ -728,7 +800,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     className="inline-flex items-center space-x-2 px-4 py-2.5 text-[12px] font-medium bg-[#11151d]/70 hover:bg-[#19202d]/85 backdrop-blur-md text-zinc-100 border border-white/[0.12] hover:border-white/[0.22] transition-colors whitespace-nowrap shrink-0"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-[#4da3ff]" />
-                    <span>Import .vox, .glb, .obj or Image</span>
+                    <span>Import .vox, .vxr, .qb, Mesh or Image</span>
                   </button>
                 </div>
               </div>

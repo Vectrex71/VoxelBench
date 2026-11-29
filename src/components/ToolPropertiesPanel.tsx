@@ -6,6 +6,8 @@
 import React, { memo, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   AnimationClip,
+  AutoBiomeConfig,
+  BiomePresetId,
   BlueprintOverlaySettings,
   BlueprintPlaneId,
   BoxToolSettings,
@@ -20,6 +22,8 @@ import {
   PaintTool,
   PaletteColor,
   PanoramaResolutionPreset,
+  ParticleGizmoMode,
+  ParticlePresetType,
   PathTracerQuality,
   PrimitiveAction,
   RenderAspectRatio,
@@ -61,7 +65,10 @@ import {
 } from '../utils/studioPresets';
 import {
   PARTICLE_PRESETS,
+  computeSmartEmitterSpawnPos,
   createParticleEmitter,
+  getEmitterRotation,
+  getEmitterScale,
 } from '../utils/voxelParticles';
 import {
   TIME_OF_DAY_PRESETS,
@@ -69,6 +76,7 @@ import {
   formatTimeOfDay,
   getTimeOfDayPhaseLabel,
 } from '../utils/atmosphere';
+import { BIOME_PRESETS, DEFAULT_AUTO_BIOME_CONFIG } from '../utils/biomePainter';
 import {
   Paintbrush,
   Mountain,
@@ -126,13 +134,10 @@ import {
   Play,
   Pause,
   FileBox,
+  Link,
+  BookOpen,
+  Bot,
 } from 'lucide-react';
-import {
-  DEFAULT_GLTF_STAGE_SETTINGS,
-  GltfStageSettings,
-  LoadedGltfStageAsset,
-  pickLocalFolder,
-} from '../utils/gltfStageLoader';
 import { PartsLibraryView } from './PartsLibraryView';
 import { WorldBuilderPanel } from './WorldBuilderPanel';
 import { CameraPathPanel } from './CameraPathPanel';
@@ -293,6 +298,7 @@ interface ToolPropertiesPanelProps {
   onUpdatePaletteColor: (idx: number, updates: Partial<PaletteColor>) => void;
   terrainSettings: TerrainToolSettings;
   onChangeTerrainSettings: (updates: Partial<TerrainToolSettings>) => void;
+  onApplyAutoBiome?: (config: AutoBiomeConfig) => void;
   boxSettings: BoxToolSettings;
   onChangeBoxSettings: (updates: Partial<BoxToolSettings>) => void;
   sphereSettings: SphereToolSettings;
@@ -395,17 +401,20 @@ interface ToolPropertiesPanelProps {
   onChangeParticleEmitters?: (
     updater: (prev: VoxelParticleEmitter[]) => VoxelParticleEmitter[]
   ) => void;
+  selectedEmitterId?: string | null;
+  onSelectEmitter?: (id: string | null) => void;
+  particleGizmoMode?: ParticleGizmoMode;
+  onChangeParticleGizmoMode?: (mode: ParticleGizmoMode) => void;
+  onAddParticleEmitter?: (type: ParticlePresetType, parentId?: string | null) => void;
+  onReparentParticleEmitter?: (id: string, newParentId: string | null) => void;
+  onDeleteParticleEmitter?: (id: string) => void;
   // Interactive Renderer Focus / Tilt-Shift ("X" Target)
   isPickingFocus?: boolean;
   onTogglePickFocus?: (active: boolean) => void;
   isPickingColor?: boolean;
   onTogglePickColor?: (active: boolean) => void;
-  // PRES-2: Native glTF Showcase Stage
-  nativeGltfAsset?: LoadedGltfStageAsset | null;
-  nativeGltfSettings?: GltfStageSettings;
-  onLoadNativeGltfFiles?: (files: File[]) => Promise<void>;
-  onUpdateNativeGltfSettings?: (patch: Partial<GltfStageSettings>) => void;
-  onClearNativeGltfStage?: () => void;
+  onOpenManual?: () => void;
+  onStartTour?: () => void;
 }
 
 export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
@@ -440,6 +449,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   onUpdatePaletteColor,
   terrainSettings,
   onChangeTerrainSettings,
+  onApplyAutoBiome,
   boxSettings,
   onChangeBoxSettings,
   sphereSettings,
@@ -530,21 +540,29 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   onChangeBlueprints,
   particleEmitters = [],
   onChangeParticleEmitters,
+  selectedEmitterId: controlledSelectedEmitterId,
+  onSelectEmitter,
+  particleGizmoMode = 'translate',
+  onChangeParticleGizmoMode,
+  onAddParticleEmitter,
+  onReparentParticleEmitter,
+  onDeleteParticleEmitter,
   isPickingFocus = false,
   onTogglePickFocus,
   isPickingColor = false,
   onTogglePickColor,
-  nativeGltfAsset = null,
-  nativeGltfSettings = DEFAULT_GLTF_STAGE_SETTINGS,
-  onLoadNativeGltfFiles,
-  onUpdateNativeGltfSettings,
-  onClearNativeGltfStage,
+  onOpenManual,
+  onStartTour,
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [showAnimateCameraPath, setShowAnimateCameraPath] = useState(false);
-  const [selectedEmitterId, setSelectedEmitterId] = useState<string | null>(null);
-  const [gltfStageBusy, setGltfStageBusy] = useState(false);
-  const [gltfStageError, setGltfStageError] = useState<string | null>(null);
+  const [internalSelectedEmitterId, setInternalSelectedEmitterId] = useState<string | null>(null);
+  const selectedEmitterId =
+    controlledSelectedEmitterId !== undefined ? controlledSelectedEmitterId : internalSelectedEmitterId;
+  const setSelectedEmitterId = (id: string | null) => {
+    if (onSelectEmitter) onSelectEmitter(id);
+    else setInternalSelectedEmitterId(id);
+  };
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
   const prevCollapsedRef = useRef(isCollapsed);
   const [animMode, setAnimMode] = useState<'none' | 'in' | 'out'>('none');
@@ -562,39 +580,24 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   const [isDraggingBackdrop, setIsDraggingBackdrop] = useState(false);
   const [editingClipId, setEditingClipId] = useState<string | null>(null);
   const [editingClipName, setEditingClipName] = useState('');
-  const [showEditShortcuts, setShowEditShortcuts] = useState(false);
+  const [showShortcutsDrawer, setShowShortcutsDrawer] = useState(false);
   const [showBlueprintPanel, setShowBlueprintPanel] = useState(false);
   const [activeBlueprintPlane, setActiveBlueprintPlane] = useState<BlueprintPlaneId>('front');
   const [booleanPartnerId, setBooleanPartnerId] = useState<string>('');
   const backdropFileInputRef = useRef<HTMLInputElement>(null);
   const logoFileInputRef = useRef<HTMLInputElement>(null);
   const blueprintFileInputRef = useRef<HTMLInputElement>(null);
-  const gltfStageFileInputRef = useRef<HTMLInputElement>(null);
-  const gltfStageFolderInputRef = useRef<HTMLInputElement>(null);
 
-  const handleLoadStageGltfFiles = async (files: File[]) => {
-    if (!onLoadNativeGltfFiles || files.length === 0) return;
-    setGltfStageError(null);
-    setGltfStageBusy(true);
-    try {
-      await onLoadNativeGltfFiles(files);
-      sounds.playClick();
-    } catch (err) {
-      setGltfStageError((err as Error)?.message || 'Failed to load glTF/GLB asset.');
-    } finally {
-      setGltfStageBusy(false);
-    }
-  };
-
-  const handlePickStageGltfFolder = async () => {
-    setGltfStageError(null);
-    const res = await pickLocalFolder();
-    if (res.status === 'ok') {
-      await handleLoadStageGltfFiles(res.files);
-    } else if (res.status === 'restricted' || res.status === 'unsupported') {
-      gltfStageFolderInputRef.current?.click();
-    }
-  };
+  useEffect(() => {
+    if (!showShortcutsDrawer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowShortcutsDrawer(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showShortcutsDrawer]);
 
   useLayoutEffect(() => {
     if (prevCollapsedRef.current !== isCollapsed) {
@@ -978,17 +981,20 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
       {/* Fixed-width GPU-Sliding Panel (zero width/layout reflow) */}
       <div
         aria-hidden={isCollapsed}
-        className={`relative z-20 w-72 h-full bg-[#181a1f] border-l border-[#2a2e36] flex flex-col ${panelAnimClass} ${
+        className={`relative z-20 w-[328px] h-full bg-[#181a1f] border-l border-[#2a2e36] flex flex-col ${panelAnimClass} ${
           isCollapsed ? 'pointer-events-none' : 'pointer-events-auto'
         }`}
         style={
           animMode === 'none' && isCollapsed
-            ? { transform: 'translate3d(288px, 0, 0)' }
+            ? { transform: 'translate3d(328px, 0, 0)' }
             : undefined
         }
       >
-        {/* Inspector Tab Bar: Render Mode (Stage | Light | Camera | Export) vs Edit/Paint/Animate (Tools | Parts | Matter | Light) */}
-        <div className="h-9 px-2 border-b border-[#2a2e36] flex items-center justify-between bg-[#14161a] shrink-0">
+        {/* Inspector Tab Bar: Render Mode (Stage | Matter | Light | Cam | Export) vs Edit/Paint/Animate (Tools | Parts | Matter | Light | Cam) */}
+        <div
+          data-tour="inspector-tabs"
+          className="h-9 px-2 border-b border-[#2a2e36] flex items-center justify-between gap-1 bg-[#14161a] shrink-0"
+        >
           {persona === 'render' ? (
             <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
               <button
@@ -1005,6 +1011,21 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
               >
                 <Layers className="w-3 h-3 shrink-0" />
                 <span>Stage</span>
+              </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'matter';
+                  setActiveTab('matter');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
+                  activeTab === 'matter'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Scene Color Palette & Physical PBR Materials"
+              >
+                <Droplets className="w-3 h-3 shrink-0" />
+                <span>Matter</span>
               </button>
               <button
                 onClick={() => {
@@ -1034,7 +1055,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 title="Frame, Resolution, FOV, Exposure, Bloom, Focus & Tilt-Shift, Depth of Field"
               >
                 <Camera className="w-3 h-3 shrink-0" />
-                <span>Camera</span>
+                <span>Cam</span>
               </button>
               <button
                 onClick={() => {
@@ -1104,7 +1125,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                   lastNonSettingsTabRef.current = 'light';
                   setActiveTab('light');
                 }}
-                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium border-r border-[#2a2e36] whitespace-nowrap transition-colors ${
                   activeTab === 'light'
                     ? 'bg-[#253244] text-white'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -1114,10 +1135,25 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 <SunMedium className="w-3 h-3 shrink-0" />
                 <span>Light</span>
               </button>
+              <button
+                onClick={() => {
+                  lastNonSettingsTabRef.current = 'camera';
+                  setActiveTab('camera');
+                }}
+                className={`flex items-center space-x-1 px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                  activeTab === 'camera'
+                    ? 'bg-[#253244] text-white'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Camera Frame, Resolution, FOV, Exposure, Bloom, Focus & Tilt-Shift"
+              >
+                <Camera className="w-3 h-3 shrink-0" />
+                <span>Cam</span>
+              </button>
             </div>
           )}
 
-          <div className="flex items-center">
+          <div className="flex items-center shrink-0">
             <button
               onClick={() => toggleCollapse(true)}
               className="p-1 text-zinc-500 hover:text-zinc-200 transition"
@@ -1189,26 +1225,10 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
           <>
             {persona === 'edit' && (
               <div className="space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                      Voxel Sculpting
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowEditShortcuts(s => !s);
-                        sounds.playClick();
-                      }}
-                      className={`p-0.5 transition ${
-                        showEditShortcuts ? 'text-[#4da3ff]' : 'text-zinc-500 hover:text-zinc-200'
-                      }`}
-                      title="Controls & Shortcuts"
-                      aria-label="Controls & Shortcuts"
-                    >
-                      <HelpCircle className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                <div data-tour="inspector-tools">
+                  <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5 block">
+                    Voxel Sculpting
+                  </span>
                   <div className="grid grid-cols-3 gap-1">
                     {[
                       { id: 'brush' as EditTool, label: 'Voxel', key: 'B', icon: <Paintbrush className="w-3.5 h-3.5" /> },
@@ -1710,12 +1730,14 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </span>
                     </div>
 
-                    {/* Action: Raise / Carve / Flatten */}
-                    <div className="grid grid-cols-3 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                    {/* Action: Raise / Carve / Flatten / Smooth / Erode */}
+                    <div className="grid grid-cols-5 bg-[#121418] border border-[#2a2e36] text-[10px]">
                       {([
                         { id: 'raise', label: 'Raise' },
                         { id: 'carve', label: 'Carve' },
-                        { id: 'flatten', label: 'Flatten' },
+                        { id: 'flatten', label: 'Flat' },
+                        { id: 'smooth', label: 'Smooth' },
+                        { id: 'erode', label: 'Erode' },
                       ] as { id: TerrainMode; label: string }[]).map(m => (
                         <button
                           key={m.id}
@@ -1778,10 +1800,12 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       />
                     </div>
 
-                    {/* Step Height */}
+                    {/* Step Height / Strength */}
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-zinc-400">Step Height</span>
+                        <span className="text-zinc-400">
+                          {terrainSettings.mode === 'smooth' || terrainSettings.mode === 'erode' ? 'Strength' : 'Step Height'}
+                        </span>
                         <span className="font-mono text-zinc-200">{terrainSettings.height} vx</span>
                       </div>
                       <input
@@ -1798,7 +1822,9 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     {/* Surface Roughness */}
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-zinc-400">Roughness</span>
+                        <span className="text-zinc-400">
+                          {terrainSettings.mode === 'erode' ? 'Gully Intensity' : 'Roughness'}
+                        </span>
                         <span className="font-mono text-zinc-200">{terrainSettings.roughness}%</span>
                       </div>
                       <input
@@ -1811,6 +1837,11 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
                       />
                     </div>
+
+                    {/* Auto-Biome & Slope Painting (AV-5) */}
+                    {onApplyAutoBiome && (
+                      <AutoBiomeSection onApply={onApplyAutoBiome} />
+                    )}
                   </div>
                 )}
 
@@ -2596,17 +2627,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                   );
                 })()}
 
-                {showEditShortcuts && (
-                  <div className="p-2 bg-[#121418] border border-[#2a2e36] text-[10px] text-zinc-500 space-y-1">
-                    <div className="flex justify-between"><span>Place / Sculpt</span><span className="font-mono text-zinc-400">Left Click</span></div>
-                    <div className="flex justify-between"><span>Erase Voxel</span><span className="font-mono text-zinc-400">Right Click</span></div>
-                    <div className="flex justify-between"><span>Orbit Camera</span><span className="font-mono text-zinc-400">Right Drag</span></div>
-                    <div className="flex justify-between"><span>Persp / Ortho</span><span className="font-mono text-zinc-400">O</span></div>
-                    <div className="flex justify-between"><span>Box / Wand / Color</span><span className="font-mono text-zinc-400">V / G / C</span></div>
-                    <div className="flex justify-between"><span>Copy / Cut / Paste</span><span className="font-mono text-zinc-400">Ctrl+C / X / V</span></div>
-                    <div className="flex justify-between"><span>Move / Rotate Gizmo</span><span className="font-mono text-zinc-400">W / E (Q)</span></div>
-                  </div>
-                )}
               </div>
             )}
 
@@ -2917,7 +2937,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
             {persona === 'animate' && (() => {
               const currentClip = clips.find(c => c.id === activeClipId) || clips[0];
-              const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
               const commitRename = () => {
                 if (editingClipId && editingClipName.trim()) {
                   onRenameClip(editingClipId, editingClipName.trim());
@@ -2927,142 +2946,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
               return (
                 <div className="space-y-3.5">
-                  {/* Native glTF Embedded Animations Manager */}
-                  {nativeGltfAsset && onUpdateNativeGltfSettings && (
-                    <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold flex items-center space-x-1 min-w-0">
-                          <FileBox className="w-3 h-3 text-[#4da3ff] shrink-0" />
-                          <span className="truncate">glTF Animations</span>
-                        </span>
-                        <span className="font-mono text-[9px] text-emerald-400 shrink-0">
-                          {nativeGltfAsset.animationMetas.length}{' '}
-                          {nativeGltfAsset.animationMetas.length === 1 ? 'clip' : 'clips'}
-                        </span>
-                      </div>
-
-                      <div className="text-[10px] text-zinc-400 truncate bg-[#121418] border border-[#2a2e36] px-2 py-1">
-                        {nativeGltfAsset.name}
-                      </div>
-
-                      {nativeGltfAsset.animationMetas.length === 0 ? (
-                        <div className="px-2 py-2 bg-[#121418] border border-[#2a2e36] text-[10px] text-zinc-400">
-                          No embedded animations in this glTF model.
-                        </div>
-                      ) : (
-                        <>
-                          <div className="space-y-1 max-h-56 overflow-y-auto pr-0.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onUpdateNativeGltfSettings({
-                                  activeClipIndex: -1,
-                                  animPlaying: false,
-                                });
-                                sounds.playClick();
-                              }}
-                              className={`w-full flex items-center justify-between px-2 py-1.5 border text-[11px] text-left transition ${
-                                nativeGltfSettings.activeClipIndex < 0
-                                  ? 'bg-[#253244] border-[#4da3ff] text-white'
-                                  : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:border-[#3c424e] hover:text-zinc-100'
-                              }`}
-                            >
-                              <span className="truncate font-medium">Bind Pose (Static)</span>
-                              <span className="text-[9px] font-mono text-zinc-500 shrink-0">0s</span>
-                            </button>
-                            {nativeGltfAsset.animationMetas.map((clip) => {
-                              const isSelected = nativeGltfSettings.activeClipIndex === clip.index;
-                              return (
-                                <button
-                                  key={clip.index}
-                                  type="button"
-                                  onClick={() => {
-                                    onUpdateNativeGltfSettings({
-                                      activeClipIndex: clip.index,
-                                      animPlaying: true,
-                                    });
-                                    sounds.playClick();
-                                  }}
-                                  className={`w-full flex items-center justify-between px-2 py-1.5 border text-[11px] text-left transition ${
-                                    isSelected
-                                      ? 'bg-[#253244] border-[#4da3ff] text-white'
-                                      : 'bg-[#121418] border-[#2a2e36] text-zinc-300 hover:border-[#3c424e] hover:text-zinc-100'
-                                  }`}
-                                >
-                                  <span className="truncate font-medium pr-2">{clip.name}</span>
-                                  <span className="text-[9px] font-mono text-zinc-400 shrink-0">
-                                    {clip.duration.toFixed(2)}s
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          <div className="flex items-center space-x-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const willPlay = !(
-                                  nativeGltfSettings.animPlaying &&
-                                  nativeGltfSettings.activeClipIndex >= 0
-                                );
-                                onUpdateNativeGltfSettings({
-                                  animPlaying: willPlay,
-                                  ...(willPlay && nativeGltfSettings.activeClipIndex < 0
-                                    ? { activeClipIndex: nativeGltfAsset.animationMetas[0].index }
-                                    : {}),
-                                });
-                                sounds.playClick();
-                              }}
-                              className={`flex-1 flex items-center justify-center space-x-1.5 py-1.5 border text-[11px] font-medium transition ${
-                                nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0
-                                  ? 'border-red-500/70 bg-red-950/60 text-red-200 hover:bg-red-900/60'
-                                  : 'border-emerald-600/70 bg-emerald-950/60 text-emerald-200 hover:bg-emerald-900/60'
-                              }`}
-                            >
-                              {nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 ? (
-                                <>
-                                  <Pause className="w-3 h-3 fill-current" />
-                                  <span>Pause</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Play className="w-3 h-3 fill-current" />
-                                  <span>Play Clip</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[10px]">
-                              <span className="text-zinc-400">Playback Speed</span>
-                              <span className="font-mono text-zinc-200">
-                                {(nativeGltfSettings.animSpeed ?? 1).toFixed(2)}×
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0.25}
-                              max={2.5}
-                              step={0.05}
-                              value={nativeGltfSettings.animSpeed ?? 1}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings({
-                                  animSpeed: parseFloat(e.target.value),
-                                })
-                              }
-                              className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                            />
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Voxel Rig Animation Clips Manager (hidden when a solo glTF model is loaded) */}
-                  {!isSoloGltf && (
-                  <>
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
@@ -3472,8 +3355,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </>
                     );
                   })()}
-                  </>
-                  )}
 
                   {/* CAM-1 & CAM-2: Collapsible Camera Path Studio inside Animate Mode */}
                   {cameraPath &&
@@ -3678,214 +3559,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </div>
                     )}
                   </div>
-
-                  {/* Native glTF Stage (Unvoxelized Lighttracer Mode) */}
-                  {onLoadNativeGltfFiles && (
-                    <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                          <FileBox className="w-3 h-3 text-[#4da3ff]" />
-                          <span>Native glTF Stage</span>
-                        </span>
-                        {nativeGltfAsset ? (
-                          <span className="font-mono text-[9px] text-emerald-400">
-                            {nativeGltfAsset.triangleCount.toLocaleString()} tris
-                          </span>
-                        ) : (
-                          <span className="font-mono text-[9px] text-zinc-500">PBR + GI Trace</span>
-                        )}
-                      </div>
-
-                      <input
-                        ref={gltfStageFileInputRef}
-                        type="file"
-                        multiple
-                        accept=".glb,.gltf,.bin,.zip,.png,.jpg,.jpeg,.webp"
-                        onChange={(e) => {
-                          const files = e.target.files ? Array.from(e.target.files) : [];
-                          e.target.value = '';
-                          if (files.length > 0) void handleLoadStageGltfFiles(files);
-                        }}
-                        className="hidden"
-                      />
-                      <input
-                        ref={gltfStageFolderInputRef}
-                        type="file"
-                        multiple
-                        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                        onChange={(e) => {
-                          const files = e.target.files ? Array.from(e.target.files) : [];
-                          e.target.value = '';
-                          if (files.length > 0) void handleLoadStageGltfFiles(files);
-                        }}
-                        className="hidden"
-                      />
-
-                      {!nativeGltfAsset ? (
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            disabled={gltfStageBusy}
-                            onClick={() => void handlePickStageGltfFolder()}
-                            className="py-1.5 px-2 bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-medium text-zinc-200 flex items-center justify-center space-x-1 transition disabled:opacity-50"
-                            title="Open a folder containing .gltf + .bin + textures"
-                          >
-                            <FolderOpen className="w-3 h-3 text-[#4da3ff]" />
-                            <span>{gltfStageBusy ? 'Loading…' : 'glTF Folder'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={gltfStageBusy}
-                            onClick={() => gltfStageFileInputRef.current?.click()}
-                            className="py-1.5 px-2 bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-medium text-zinc-200 flex items-center justify-center space-x-1 transition disabled:opacity-50"
-                            title="Load a .glb, self-contained .gltf, or .zip bundle"
-                          >
-                            <Upload className="w-3 h-3 text-emerald-400" />
-                            <span>.glb / .zip</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-2 bg-[#121418] border border-[#2a2e36] p-2">
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="text-[11px] font-semibold text-zinc-100 truncate">
-                              {nativeGltfAsset.name}
-                            </span>
-                            {onClearNativeGltfStage && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClearNativeGltfStage();
-                                  sounds.playClick();
-                                }}
-                                className="px-1.5 py-0.5 text-[9px] bg-[#2a181c] hover:bg-[#3b2026] border border-rose-500/40 text-rose-300 shrink-0"
-                              >
-                                Unload
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[10px]">
-                              <span className="text-zinc-400">Stage Scale</span>
-                              <span className="font-mono text-zinc-200">{nativeGltfSettings.scale.toFixed(2)}×</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0.25}
-                              max={2.5}
-                              step={0.05}
-                              value={nativeGltfSettings.scale}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({ scale: parseFloat(e.target.value) })
-                              }
-                              className="w-full accent-[#4da3ff] bg-[#181a1f] h-1.5 cursor-pointer"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[10px]">
-                              <span className="text-zinc-400">Rotate Y</span>
-                              <span className="font-mono text-zinc-200">{Math.round(nativeGltfSettings.rotationY)}°</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={-180}
-                              max={180}
-                              step={5}
-                              value={nativeGltfSettings.rotationY}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({ rotationY: parseInt(e.target.value, 10) })
-                              }
-                              className="w-full accent-[#4da3ff] bg-[#181a1f] h-1.5 cursor-pointer"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex justify-between text-[10px]">
-                              <span className="text-zinc-400">HDRI Reflection Boost</span>
-                              <span className="font-mono text-zinc-200">{nativeGltfSettings.envReflectionBoost.toFixed(2)}×</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0.2}
-                              max={2.5}
-                              step={0.05}
-                              value={nativeGltfSettings.envReflectionBoost}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({
-                                  envReflectionBoost: parseFloat(e.target.value),
-                                })
-                              }
-                              className="w-full accent-[#4da3ff] bg-[#181a1f] h-1.5 cursor-pointer"
-                            />
-                          </div>
-
-                          {nativeGltfAsset.animationMetas.length > 0 && (
-                            <div className="space-y-1.5 pt-1 border-t border-[#242830]">
-                              <div className="flex items-center space-x-1">
-                                <select
-                                  value={nativeGltfSettings.activeClipIndex}
-                                  onChange={(e) =>
-                                    onUpdateNativeGltfSettings?.({
-                                      activeClipIndex: parseInt(e.target.value, 10),
-                                    })
-                                  }
-                                  className="flex-1 min-w-0 bg-[#181a1f] border border-[#2a2e36] px-1.5 py-0.5 text-[10px] text-zinc-100 outline-none"
-                                >
-                                  <option value={-1}>Bind Pose</option>
-                                  {nativeGltfAsset.animationMetas.map((clip) => (
-                                    <option key={clip.index} value={clip.index}>
-                                      {clip.name}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={nativeGltfSettings.activeClipIndex < 0}
-                                  onClick={() =>
-                                    onUpdateNativeGltfSettings?.({
-                                      animPlaying: !nativeGltfSettings.animPlaying,
-                                    })
-                                  }
-                                  className="p-1 bg-[#181a1f] border border-[#2a2e36] text-zinc-200 hover:text-white disabled:opacity-40"
-                                  title={nativeGltfSettings.animPlaying ? 'Pause Animation' : 'Play Animation'}
-                                >
-                                  {nativeGltfSettings.animPlaying ? (
-                                    <Pause className="w-3 h-3" />
-                                  ) : (
-                                    <Play className="w-3 h-3 fill-current" />
-                                  )}
-                                </button>
-                              </div>
-                              {renderEngine === 'pathtracer' && nativeGltfSettings.animPlaying && nativeGltfSettings.activeClipIndex >= 0 && (
-                                <p className="text-[9px] text-zinc-400">
-                                  Realtime PBR while playing — pause for live GI Path Tracing.
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          <label className="flex items-center justify-between text-[10px] text-zinc-300 cursor-pointer pt-0.5">
-                            <span>Show Voxel Scene Too</span>
-                            <input
-                              type="checkbox"
-                              checked={nativeGltfSettings.showWithVoxels}
-                              onChange={(e) =>
-                                onUpdateNativeGltfSettings?.({ showWithVoxels: e.target.checked })
-                              }
-                              className="accent-[#4da3ff] cursor-pointer"
-                            />
-                          </label>
-                        </div>
-                      )}
-
-                      {gltfStageError && (
-                        <p className="text-[10px] text-rose-300 bg-[#2a161a] border border-rose-500/40 px-2 py-1">
-                          {gltfStageError}
-                        </p>
-                      )}
-                    </div>
-                  )}
 
                   {/* Virtual Studio Floor */}
                   <div className="space-y-2">
@@ -5022,20 +4695,27 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         key={preset.type}
                         type="button"
                         onClick={() => {
-                          const anchorNode = nodes.find((n) => n.id === activeNodeId) || nodes[0];
-                          const anchorPos: [number, number, number] = anchorNode
-                            ? [
-                                anchorNode.position[0] + Math.round(anchorNode.size[0] * 0.5),
-                                anchorNode.position[1],
-                                anchorNode.position[2] + Math.round(anchorNode.size[2] * 0.5),
-                              ]
-                            : [0, 0, 0];
-                          const sameCount =
-                            particleEmitters.filter((e) => e.type === preset.type).length + 1;
-                          const created = createParticleEmitter(preset.type, anchorPos, sameCount);
-                          onChangeParticleEmitters((prev) => [...prev, created]);
-                          setSelectedEmitterId(created.id);
-                          sounds.playClick();
+                          if (onAddParticleEmitter) {
+                            onAddParticleEmitter(preset.type, null);
+                          } else {
+                            const spawnPos = computeSmartEmitterSpawnPos(
+                              preset.type,
+                              nodes,
+                              activeNodeId,
+                              null
+                            );
+                            const sameCount =
+                              particleEmitters.filter((e) => e.type === preset.type).length + 1;
+                            const created = createParticleEmitter(
+                              preset.type,
+                              spawnPos,
+                              sameCount,
+                              null
+                            );
+                            onChangeParticleEmitters((prev) => [...prev, created]);
+                            setSelectedEmitterId(created.id);
+                            sounds.playClick();
+                          }
                         }}
                         title={`Add ${preset.label} voxel particle emitter`}
                         className="py-1 px-1 bg-[#121418] hover:bg-[#1c2330] border border-[#2a2e36] hover:border-[#4da3ff] text-[9px] text-zinc-200 flex flex-col items-center space-y-0.5 transition"
@@ -5053,6 +4733,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     const activeEmitter =
                       particleEmitters.find((e) => e.id === selectedEmitterId) ||
                       particleEmitters[0];
+                    const activeRot = getEmitterRotation(activeEmitter);
+                    const activeScale = getEmitterScale(activeEmitter);
                     const updateActiveEmitter = (patch: Partial<VoxelParticleEmitter>) => {
                       onChangeParticleEmitters((prev) =>
                         prev.map((e) => (e.id === activeEmitter.id ? { ...e, ...patch } : e))
@@ -5063,20 +4745,26 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       <div className="space-y-2">
                         <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
                           {particleEmitters.map((em) => {
-                            const isSel = em.id === activeEmitter.id;
+                            const isSel = em.id === selectedEmitterId;
                             const meta = PARTICLE_PRESETS.find((p) => p.type === em.type);
+                            const parentNode = em.parentId
+                              ? nodes.find((n) => n.id === em.parentId)
+                              : null;
                             return (
                               <div
                                 key={em.id}
                                 onClick={() => {
-                                  setSelectedEmitterId(em.id);
+                                  setSelectedEmitterId(isSel ? null : em.id);
                                   sounds.playTick();
                                 }}
                                 className={`flex items-center justify-between px-1.5 py-1 border text-[10px] cursor-pointer transition ${
                                   isSel
-                                    ? 'bg-[#1c2838] border-[#4da3ff] text-white'
+                                    ? 'bg-amber-950/45 border-amber-500/80 text-amber-100'
+                                    : em.id === activeEmitter.id
+                                    ? 'bg-[#1c2838] border-[#4da3ff]/70 text-white'
                                     : 'bg-[#121418] border-[#2a2e36] text-zinc-300 hover:border-zinc-500'
                                 }`}
+                                title="Click to select & show 3D Move/Rotate/Scale gizmo"
                               >
                                 <div className="flex items-center space-x-1.5 min-w-0">
                                   <span
@@ -5085,6 +4773,9 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                                   />
                                   <span className={`truncate ${em.enabled ? '' : 'line-through text-zinc-500'}`}>
                                     {em.name}
+                                  </span>
+                                  <span className="px-1 py-0 bg-[#0d1016] border border-[#2a2e36] text-[8px] font-mono text-zinc-400 shrink-0 truncate max-w-[68px]">
+                                    {parentNode ? `↳ ${parentNode.name}` : 'World'}
                                   </span>
                                 </div>
                                 <div className="flex items-center space-x-1 shrink-0">
@@ -5108,8 +4799,13 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                                     type="button"
                                     onClick={(ev) => {
                                       ev.stopPropagation();
-                                      onChangeParticleEmitters((prev) => prev.filter((item) => item.id !== em.id));
-                                      sounds.playClick();
+                                      if (onDeleteParticleEmitter) {
+                                        onDeleteParticleEmitter(em.id);
+                                      } else {
+                                        onChangeParticleEmitters((prev) => prev.filter((item) => item.id !== em.id));
+                                        if (selectedEmitterId === em.id) setSelectedEmitterId(null);
+                                        sounds.playClick();
+                                      }
                                     }}
                                     title="Remove emitter"
                                     className="p-0.5 text-zinc-400 hover:text-red-400"
@@ -5123,14 +4819,63 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         </div>
 
                         <div className="bg-[#121418] border border-[#2a2e36] p-2 space-y-2 text-[10px]">
+                          {/* Parent Object Selector (Standalone World vs Child of SceneNode) */}
+                          <div className="flex items-center space-x-1 bg-[#0e1014] px-1.5 py-1 border border-[#2a2e36]">
+                            <Link className="w-3 h-3 text-amber-400/80 shrink-0" />
+                            <span className="text-[9px] text-zinc-500 shrink-0">Parent</span>
+                            <select
+                              value={activeEmitter.parentId || ''}
+                              onChange={(e) => {
+                                const nextParentId = e.target.value === '' ? null : e.target.value;
+                                if (onReparentParticleEmitter) {
+                                  onReparentParticleEmitter(activeEmitter.id, nextParentId);
+                                } else {
+                                  updateActiveEmitter({ parentId: nextParentId });
+                                }
+                              }}
+                              className="bg-transparent text-[10px] text-zinc-200 outline-none cursor-pointer flex-1 min-w-0 truncate"
+                            >
+                              <option value="" className="bg-[#181a1f] text-zinc-300">
+                                World (Standalone)
+                              </option>
+                              {nodes.map((n) => (
+                                <option key={n.id} value={n.id} className="bg-[#181a1f] text-zinc-300">
+                                  {n.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextPos = computeSmartEmitterSpawnPos(
+                                  activeEmitter.type,
+                                  nodes,
+                                  activeEmitter.parentId || activeNodeId,
+                                  activeEmitter.parentId || null
+                                );
+                                updateActiveEmitter({
+                                  position: nextPos,
+                                  rotation: [0, 0, 0],
+                                  scale: [1, 1, 1],
+                                });
+                                sounds.playClick();
+                              }}
+                              className="px-1 py-0.5 bg-[#1b2029] hover:bg-[#253244] border border-[#2a2e36] text-[8px] font-mono text-zinc-300 hover:text-white shrink-0 transition"
+                              title="Reset position, rotation & scale"
+                            >
+                              Reset
+                            </button>
+                          </div>
+
+                          {/* Position X / Y / Z */}
                           <div className="grid grid-cols-3 gap-1">
                             {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
                               <div key={axis} className="space-y-0.5">
                                 <span className="text-[9px] text-zinc-500 font-mono">Pos {axis}</span>
                                 <input
                                   type="number"
-                                  step={1}
-                                  value={Math.round(activeEmitter.position[idx])}
+                                  step={0.5}
+                                  value={parseFloat((activeEmitter.position[idx] || 0).toFixed(1))}
                                   onChange={(e) => {
                                     const v = parseFloat(e.target.value);
                                     const nextPos: [number, number, number] = [...activeEmitter.position];
@@ -5143,7 +4888,51 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                             ))}
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2">
+                          {/* Rotation X / Y / Z (°) */}
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                              <div key={axis} className="space-y-0.5">
+                                <span className="text-[9px] text-zinc-500 font-mono">Rot {axis}°</span>
+                                <input
+                                  type="number"
+                                  step={5}
+                                  value={Math.round(activeRot[idx])}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    const nextRot: [number, number, number] = [...activeRot];
+                                    nextRot[idx] = Number.isFinite(v) ? v : 0;
+                                    updateActiveEmitter({ rotation: nextRot });
+                                  }}
+                                  className="w-full bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-1 py-0.5 font-mono text-[10px] text-zinc-200 outline-none"
+                                />
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Scale X / Y / Z */}
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                              <div key={axis} className="space-y-0.5">
+                                <span className="text-[9px] text-zinc-500 font-mono">Scale {axis}</span>
+                                <input
+                                  type="number"
+                                  step={0.1}
+                                  min={0.05}
+                                  max={20}
+                                  value={parseFloat(activeScale[idx].toFixed(2))}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    const nextScl: [number, number, number] = [...activeScale];
+                                    nextScl[idx] = Number.isFinite(v) ? Math.max(0.05, Math.min(20, v)) : 1;
+                                    updateActiveEmitter({ scale: nextScl });
+                                  }}
+                                  className="w-full bg-[#0e1014] border border-[#2a2e36] focus:border-[#4da3ff] px-1 py-0.5 font-mono text-[10px] text-zinc-200 outline-none"
+                                />
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#232730]">
                             <div>
                               <div className="flex justify-between text-[9px] mb-0.5">
                                 <span className="text-zinc-400">Density</span>
@@ -5669,8 +5458,6 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         {/* ================= TAB 5: EXPORT (PNG, 360° VR Panorama, Video Turntable, 3D Camera Path) ================= */}
         {activeTab === 'export' && (() => {
           const panoDims = getPanoramaDimensions(panoResolution);
-          const isSoloGltf = Boolean(nativeGltfAsset && !nativeGltfSettings.showWithVoxels);
-          const hasGltfClips = Boolean(nativeGltfAsset && nativeGltfAsset.animationMetas.length > 0);
           return (
             <div className="space-y-3.5">
               {/* Still Image (PNG) */}
@@ -5889,54 +5676,27 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     />
                   </div>
 
-                  {/* Animation Clip Selection — glTF embedded clips when solo glTF loaded, otherwise voxel rig clips */}
+                  {/* Animation Clip Selection */}
                   <div className="space-y-1">
                     <span className="text-[10px] text-zinc-400 block">
-                      {isSoloGltf ? 'glTF Animation During Export' : 'Play Animation During Export'}
+                      Play Animation During Export
                     </span>
-                    {isSoloGltf ? (
-                      hasGltfClips && nativeGltfAsset ? (
-                        <select
-                          value={nativeGltfSettings.activeClipIndex}
-                          onChange={(e) => {
-                            const idx = parseInt(e.target.value, 10);
-                            onUpdateNativeGltfSettings?.({
-                              activeClipIndex: idx,
-                              animPlaying: idx >= 0,
-                            });
-                          }}
-                          className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
-                        >
-                          <option value={-1}>Bind Pose (Static)</option>
-                          {nativeGltfAsset.animationMetas.map((clip) => (
-                            <option key={clip.index} value={clip.index}>
-                              {clip.name} ({clip.duration.toFixed(1)}s)
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <div className="px-2 py-1 bg-[#121418] border border-[#2a2e36] text-[10px] text-zinc-500">
-                          No embedded animations in this glTF
-                        </div>
-                      )
-                    ) : (
-                      <select
-                        value={turntableConfig.clipId ?? ''}
-                        onChange={(e) =>
-                          onChangeTurntableConfig({
-                            clipId: e.target.value ? e.target.value : null,
-                          })
-                        }
-                        className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
-                      >
-                        <option value="">None (Static Pose)</option>
-                        {clips.map(cl => (
-                          <option key={cl.id} value={cl.id}>
-                            {cl.name} ({cl.duration.toFixed(1)}s loop)
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <select
+                      value={turntableConfig.clipId ?? ''}
+                      onChange={(e) =>
+                        onChangeTurntableConfig({
+                          clipId: e.target.value ? e.target.value : null,
+                        })
+                      }
+                      className="w-full bg-[#121418] border border-[#2a2e36] focus:border-[#4da3ff] px-2 py-1 text-[10px] font-mono text-zinc-200 outline-none"
+                    >
+                      <option value="">None (Static Pose)</option>
+                      {clips.map(cl => (
+                        <option key={cl.id} value={cl.id}>
+                          {cl.name} ({cl.duration.toFixed(1)}s loop)
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   {/* Custom Logo / Watermark Upload */}
@@ -6092,10 +5852,10 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                             ? `Rendering ${turntableProgress.currentFrame}/${turntableProgress.totalFrames} (${turntableProgress.percent}%)`
                             : `Rendering (${turntableConfig.durationSec.toFixed(1)}s)...`
                           : turntableConfig.spinEnabled
-                            ? (isSoloGltf ? nativeGltfSettings.activeClipIndex >= 0 : Boolean(turntableConfig.clipId))
+                            ? Boolean(turntableConfig.clipId)
                               ? 'Export 360° + Anim (.webm)'
                               : 'Export 360° Turntable (.webm)'
-                            : (isSoloGltf ? nativeGltfSettings.activeClipIndex >= 0 : Boolean(turntableConfig.clipId))
+                            : Boolean(turntableConfig.clipId)
                               ? 'Export Animation Video (.webm)'
                               : 'Export Fixed Angle (.webm)'}
                       </span>
@@ -6637,53 +6397,150 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         )}
       </div>
 
-      {/* Bottom Footer Bar: Contextual Quick-Tab (Matter in Render / Camera in Edit) + Settings */}
-      <div className="h-8 px-2 border-t border-[#2a2e36] bg-[#14161a] flex items-center justify-between shrink-0">
-        {persona === 'render' ? (
+      {/* Slide-Up Controls & Shortcuts Drawer (rises smoothly above the bottom sidepanel footer) */}
+      <div
+        aria-hidden={!showShortcutsDrawer}
+        className={`absolute left-0 right-0 bottom-8 z-30 bg-[#14161a]/98 backdrop-blur-md border-t border-[#3b5272] shadow-[0_-12px_32px_rgba(0,0,0,0.72)] transition-all duration-200 ease-out ${
+          showShortcutsDrawer
+            ? 'translate-y-0 opacity-100 pointer-events-auto'
+            : 'translate-y-4 opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="px-3 py-2 border-b border-[#2a2e36] flex items-center justify-between bg-[#111317]">
+          <div className="flex items-center space-x-1.5">
+            <HelpCircle className="w-3.5 h-3.5 text-[#4da3ff]" />
+            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-100">
+              Controls &amp; Shortcuts
+            </span>
+          </div>
           <button
+            type="button"
             onClick={() => {
-              if (activeTab === 'matter') {
-                setActiveTab('tools');
-                lastNonSettingsTabRef.current = 'tools';
-              } else {
-                lastNonSettingsTabRef.current = 'matter';
-                setActiveTab('matter');
-              }
+              setShowShortcutsDrawer(false);
               sounds.playClick();
             }}
-            className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
-              activeTab === 'matter'
-                ? 'bg-[#253244] border-[#4da3ff] text-white'
-                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-            }`}
-            title="Voxel Scene Palette & Physical Materials"
+            className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
+            title="Close Shortcuts (Esc)"
           >
-            <Droplets className={`w-3 h-3 ${activeTab === 'matter' ? 'text-[#4da3ff]' : ''}`} />
-            <span>Matter</span>
+            <X className="w-3.5 h-3.5" />
           </button>
-        ) : (
+        </div>
+        <div className="px-3 py-2.5 max-h-[340px] overflow-y-auto space-y-2.5 text-[10px]">
+          <div className="space-y-1 text-zinc-400">
+            <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
+              Sculpt &amp; Selection
+            </div>
+            <div className="flex justify-between"><span>Place / Sculpt</span><span className="font-mono text-zinc-200">Left Click</span></div>
+            <div className="flex justify-between"><span>Erase Voxel</span><span className="font-mono text-zinc-200">Right Click</span></div>
+            <div className="flex justify-between"><span>Box / Wand / Color</span><span className="font-mono text-zinc-200">V / G / C</span></div>
+            <div className="flex justify-between"><span>Copy / Cut / Paste</span><span className="font-mono text-zinc-200">Ctrl+C / X / V</span></div>
+            <div className="flex justify-between"><span>Move / Rotate Gizmo</span><span className="font-mono text-zinc-200">W / E (Q)</span></div>
+          </div>
+
+          <div className="pt-2 border-t border-[#232730] space-y-1 text-zinc-400">
+            <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
+              Camera &amp; Studio
+            </div>
+            <div className="flex justify-between"><span>Orbit Camera</span><span className="font-mono text-zinc-200">Right Drag</span></div>
+            <div className="flex justify-between"><span>Pan Camera</span><span className="font-mono text-zinc-200">Middle / Shift+R</span></div>
+            <div className="flex justify-between"><span>Persp / Ortho</span><span className="font-mono text-zinc-200">O</span></div>
+            <div className="flex justify-between"><span>Undo / Redo</span><span className="font-mono text-zinc-200">Ctrl+Z / Ctrl+Y</span></div>
+            <div className="flex justify-between"><span>Save / Save As</span><span className="font-mono text-zinc-200">Ctrl+S / Shift+S</span></div>
+            {persona === 'animate' && (
+              <div className="flex justify-between"><span>Play / Pause Timeline</span><span className="font-mono text-zinc-200">Space</span></div>
+            )}
+          </div>
+
+          {(onOpenManual || onStartTour) && (
+            <div className="pt-2 border-t border-[#232730] grid grid-cols-2 gap-1.5">
+              {onOpenManual && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShortcutsDrawer(false);
+                    onOpenManual();
+                    sounds.playClick();
+                  }}
+                  className="flex items-center justify-center space-x-1.5 py-1.5 px-2 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-medium text-zinc-200 hover:text-white transition"
+                >
+                  <BookOpen className="w-3 h-3 text-[#4da3ff]" />
+                  <span>Open Manual</span>
+                </button>
+              )}
+              {onStartTour && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowShortcutsDrawer(false);
+                    onStartTour();
+                    sounds.playClick();
+                  }}
+                  className="flex items-center justify-center space-x-1.5 py-1.5 px-2 bg-[#253244] hover:bg-[#2d3e54] border border-[#4da3ff] text-[10px] font-semibold text-white transition"
+                >
+                  <Bot className="w-3 h-3 text-[#4da3ff]" />
+                  <span>VoxBot Tour</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Footer Bar: Manual, Controls/Shortcuts (?) & Workspace Settings */}
+      <div
+        data-tour="bottom-help"
+        className="h-8 px-2 border-t border-[#2a2e36] bg-[#14161a] flex items-center justify-end gap-1.5 shrink-0 relative z-40"
+      >
+        {onStartTour && (
           <button
+            type="button"
             onClick={() => {
-              if (activeTab === 'camera') {
-                setActiveTab('tools');
-                lastNonSettingsTabRef.current = 'tools';
-              } else {
-                lastNonSettingsTabRef.current = 'camera';
-                setActiveTab('camera');
-              }
+              setShowShortcutsDrawer(false);
+              onStartTour();
               sounds.playClick();
             }}
-            className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
-              activeTab === 'camera'
-                ? 'bg-[#253244] border-[#4da3ff] text-white'
-                : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-            }`}
-            title="Camera FOV, Exposure, Bloom, Focus & Tilt-Shift"
+            className="flex items-center justify-center w-6 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-[#4da3ff] hover:border-[#3c424e] transition"
+            title="Start Interactive VoxBot GUI Tour"
+            aria-label="Start VoxBot Tour"
           >
-            <Camera className={`w-3 h-3 ${activeTab === 'camera' ? 'text-[#4da3ff]' : ''}`} />
-            <span>Camera</span>
+            <Bot className="w-3.5 h-3.5" />
           </button>
         )}
+
+        {onOpenManual && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowShortcutsDrawer(false);
+              onOpenManual();
+              sounds.playClick();
+            }}
+            className="flex items-center space-x-1 px-2 h-6 border bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e] text-[10px] font-medium whitespace-nowrap transition"
+            title="Open Searchable Studio Manual"
+          >
+            <BookOpen className="w-3 h-3 text-[#4da3ff]" />
+            <span>Manual</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowShortcutsDrawer(s => !s);
+            sounds.playClick();
+          }}
+          className={`flex items-center justify-center w-6 h-6 border transition ${
+            showShortcutsDrawer
+              ? 'bg-[#253244] border-[#4da3ff] text-white'
+              : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
+          }`}
+          title={showShortcutsDrawer ? 'Hide Shortcuts (Esc)' : 'Controls & Shortcuts'}
+          aria-label="Controls & Shortcuts"
+          aria-expanded={showShortcutsDrawer}
+        >
+          <HelpCircle className={`w-3.5 h-3.5 ${showShortcutsDrawer ? 'text-[#4da3ff]' : ''}`} />
+        </button>
+
         <button
           onClick={() => {
             if (activeTab === 'settings') {
@@ -6694,7 +6551,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
             }
             sounds.playClick();
           }}
-          className={`flex items-center space-x-1.5 px-2 py-1 border text-[10px] font-medium whitespace-nowrap transition ${
+          className={`flex items-center space-x-1.5 px-2 h-6 border text-[10px] font-medium whitespace-nowrap transition ${
             activeTab === 'settings'
               ? 'bg-[#253244] border-[#4da3ff] text-white'
               : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
@@ -6709,3 +6566,137 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
     </aside>
   );
 });
+
+interface AutoBiomeSectionProps {
+  onApply: (config: AutoBiomeConfig) => void;
+}
+
+const AutoBiomeSection: React.FC<AutoBiomeSectionProps> = ({ onApply }) => {
+  const [config, setConfig] = useState<AutoBiomeConfig>(DEFAULT_AUTO_BIOME_CONFIG);
+  const activePreset = BIOME_PRESETS.find(p => p.id === config.preset) || BIOME_PRESETS[0];
+
+  const selectPreset = (presetId: BiomePresetId) => {
+    const found = BIOME_PRESETS.find(p => p.id === presetId);
+    if (!found) return;
+    setConfig({ preset: found.id, ...found.defaults });
+    sounds.playClick();
+  };
+
+  return (
+    <div className="pt-2.5 mt-1 border-t border-[#2a2e36] space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">
+          Auto-Biome Paint
+        </span>
+        <span className="text-[9px] font-mono text-emerald-400">Height + Slope</span>
+      </div>
+
+      {/* 5 Biome Presets */}
+      <div className="grid grid-cols-5 gap-1">
+        {BIOME_PRESETS.map(p => {
+          const active = config.preset === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => selectPreset(p.id)}
+              title={`${p.name} — ${p.subtitle}`}
+              className={`p-1 border text-center transition ${
+                active
+                  ? 'bg-[#253244] border-[#4da3ff] text-white'
+                  : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:border-[#3c424e] hover:text-zinc-200'
+              }`}
+            >
+              <div className="grid grid-cols-4 h-2 mb-1 overflow-hidden border border-black/40">
+                {p.previewHexes.map((hex, idx) => (
+                  <span key={idx} style={{ backgroundColor: hex }} />
+                ))}
+              </div>
+              <div className="text-[9px] leading-none truncate">
+                {p.name.split(' ')[0]}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <p className="text-[9px] text-zinc-500 leading-tight">{activePreset.subtitle}</p>
+
+      {/* Water / Lava Level */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-zinc-400">
+            {config.preset === 'volcanic' ? 'Lava Level' : 'Water Level'}
+          </span>
+          <div className="flex items-center space-x-2">
+            <label className="flex items-center space-x-1 text-[9px] text-zinc-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.fillWater}
+                onChange={(e) => setConfig(prev => ({ ...prev, fillWater: e.target.checked }))}
+                className="accent-[#4da3ff] w-2.5 h-2.5 cursor-pointer"
+              />
+              <span>Fill</span>
+            </label>
+            <span className="font-mono text-zinc-200">{config.waterLevel}%</span>
+          </div>
+        </div>
+        <input
+          type="range"
+          min="0"
+          max="80"
+          step="2"
+          value={config.waterLevel}
+          onChange={(e) => setConfig(prev => ({ ...prev, waterLevel: parseInt(e.target.value, 10) }))}
+          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+        />
+      </div>
+
+      {/* Snow / Peak Line */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-zinc-400">
+            {config.preset === 'alpine' ? 'Snow Line' : 'Peak Cap Line'}
+          </span>
+          <span className="font-mono text-zinc-200">{config.snowLine}%</span>
+        </div>
+        <input
+          type="range"
+          min="20"
+          max="100"
+          step="2"
+          value={config.snowLine}
+          onChange={(e) => setConfig(prev => ({ ...prev, snowLine: parseInt(e.target.value, 10) }))}
+          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+        />
+      </div>
+
+      {/* Cliff Slope Threshold */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="text-zinc-400">Cliff Slope</span>
+          <span className="font-mono text-zinc-200">{config.cliffSlope.toFixed(2)}</span>
+        </div>
+        <input
+          type="range"
+          min="0.45"
+          max="2.2"
+          step="0.05"
+          value={config.cliffSlope}
+          onChange={(e) => setConfig(prev => ({ ...prev, cliffSlope: parseFloat(e.target.value) }))}
+          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
+        />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onApply(config)}
+        className="w-full py-1.5 px-2 bg-[#253244] hover:bg-[#2d3e54] border border-[#3b5272] hover:border-[#4da3ff] text-[10px] font-semibold text-white transition flex items-center justify-center space-x-1.5"
+      >
+        <Mountain className="w-3.5 h-3.5 text-[#4da3ff]" />
+        <span>Auto-Paint {activePreset.name}</span>
+      </button>
+    </div>
+  );
+};
+

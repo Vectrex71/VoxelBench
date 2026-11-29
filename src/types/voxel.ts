@@ -56,7 +56,7 @@ export interface SavedProjectMeta {
   thumbnail: string | null;
 }
 
-export type TerrainMode = 'raise' | 'carve' | 'flatten';
+export type TerrainMode = 'raise' | 'carve' | 'flatten' | 'smooth' | 'erode';
 export type TerrainFalloff = 'peak' | 'dome' | 'plateau';
 export type PrimitiveAction = 'add' | 'carve';
 
@@ -66,6 +66,17 @@ export interface TerrainToolSettings {
   radius: number;
   height: number;
   roughness: number; // 0..100
+}
+
+export type BiomePresetId = 'alpine' | 'coastal' | 'desert' | 'volcanic' | 'meadow';
+
+export interface AutoBiomeConfig {
+  preset: BiomePresetId;
+  waterLevel: number;     // 0..100 (% of terrain height span)
+  snowLine: number;       // 0..100 (% of terrain height span)
+  cliffSlope: number;     // 0.4..2.5 gradient threshold for steep cliff rock
+  fillWater: boolean;     // Fill empty low-altitude basins up to waterLevel
+  surfaceDepth: number;   // 1..4 voxels deep from top surface
 }
 
 export type BoxShapeMode = 'box' | 'rectangle';
@@ -575,18 +586,23 @@ export const DEFAULT_BLUEPRINT_SETTINGS: BlueprintOverlaySettings = {
 
 export type ParticlePresetType = 'fire' | 'smoke' | 'sparks' | 'rain' | 'snow';
 
+export type ParticleGizmoMode = 'translate' | 'rotate' | 'scale';
+
 export interface VoxelParticleEmitter {
   id: string;
   name: string;
   type: ParticlePresetType;
   enabled: boolean;
-  position: [number, number, number]; // World voxel coords [x, y, z]
-  spread: [number, number, number];   // Spawn volume box size [sx, sy, sz]
-  density: number;                    // 10..220 active voxel particles
-  speed: number;                      // 0.2..3.0 playback speed multiplier
-  voxelSize: number;                  // 0.3..2.5 cube scale
-  height: number;                     // 8..96 travel height/fall distance
-  colorHex?: string;                  // Optional custom tint override
+  position: [number, number, number];  // Local voxel coords [x, y, z] (World when parentId is null)
+  rotation?: [number, number, number]; // Euler degrees [rx, ry, rz] (default [0, 0, 0])
+  scale?: [number, number, number];    // 3D scale [sx, sy, sz] (default [1, 1, 1])
+  parentId?: string | null;            // Optional parent SceneNode id (null/undefined = standalone World object)
+  spread: [number, number, number];    // Spawn volume box size [sx, sy, sz]
+  density: number;                     // 10..260 active voxel particles
+  speed: number;                       // 0.2..3.0 playback speed multiplier
+  voxelSize: number;                   // 0.2..2.5 cube scale
+  height: number;                      // 6..96 travel height/fall distance
+  colorHex?: string;                   // Optional custom tint override
 }
 
 export type ProceduralGeneratorKind = 'tree' | 'rock' | 'cloud' | 'road' | 'facade';
@@ -598,3 +614,33 @@ export interface ProceduralGeneratorParams {
   scale: number;  // 1..3 (or floors 2..5 for facade)
   detail: number; // 0.5..1.5 density/richness
 }
+
+export type SpriteSheetCameraStyle = 'iso' | 'dimetric' | 'side';
+
+export interface SpriteSheetExportOptions {
+  /** Number of camera directions: 1 (single angle), 4 (NE/SE/SW/NW), or 8 (all compass directions). */
+  directions: 1 | 4 | 8;
+  /** Per-sprite tile resolution in pixels. */
+  tileSize: 64 | 128 | 256;
+  /** Animation clip ID to sample across columns, or null for a static single-frame pose. */
+  clipId: string | null;
+  /** Number of animation frames sampled seamlessly across clip duration (ignored when clipId is null). */
+  frameCount: number;
+  /** Projection elevation: true isometric (35.26°), 2:1 dimetric (30°), or 0° side-scroller. */
+  cameraStyle: SpriteSheetCameraStyle;
+}
+
+export interface SpriteSheetExportResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  tileSize: number;
+  columns: number;
+  rows: number;
+  directionLabels: string[];
+  frameCount: number;
+  clipName: string | null;
+  fps: number;
+  cameraStyle: SpriteSheetCameraStyle;
+}
+
