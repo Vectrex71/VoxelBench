@@ -2538,6 +2538,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
           if (usePathTracer && pathTracerRef.current) {
             const pt = pathTracerRef.current;
+            await pt.waitUntilReady(r);
 
             if (!effTransparent && rs.backdropMode === 'image') {
               applyBackdropToScene(Math.min(2048, targetW), Math.min(2048, targetH), true);
@@ -3547,6 +3548,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
           if (usePtVideo && pathTracerRef.current) {
             const pt = pathTracerRef.current;
+            await pt.waitUntilReady(r);
             pt.syncSceneVoxels(nodesRef.current, isolatedNodeIdRef.current, r);
             pt.syncPalette(paletteRef.current);
             const vScale = isSoftwareGlRef.current ? 0.72 : 1.0;
@@ -4072,6 +4074,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           const rs = renderSettingsRef.current;
 
           if (usePt && pt) {
+            await pt.waitUntilReady(r);
             pt.syncSceneVoxels(nodesRef.current, isolatedNodeIdRef.current, r);
             pt.syncPalette(paletteRef.current);
             const ptScale = isSoftwareGlRef.current ? 0.5 : outW >= 1920 ? 0.72 : 0.85;
@@ -4824,8 +4827,51 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         pathTracerRef.current
       );
 
-      if (usePathTracer && pathTracerRef.current) {
+      const renderRealtimePbrFrame = () => {
+        const useComposer = Boolean(
+          composerRef.current &&
+          !isSoftwareGlRef.current &&
+          (
+            (rsLive.bloomGlow &&
+              (rsLive.bloomIntensity ?? 0) > 0.005) ||
+            Boolean(rsLive.dofEnabled) ||
+            (rsLive.focusMode || 'off') !== 'off'
+          )
+        );
+        if (useComposer && composerRef.current) {
+          composerRef.current.render();
+        } else {
+          renderer.render(scene, activeCam);
+        }
+      };
+
+      const ptReady = usePathTracer && pathTracerRef.current
+        ? pathTracerRef.current.ensureCompiledAsync(renderer)
+        : false;
+
+      if (usePathTracer && pathTracerRef.current && !ptReady) {
+        // Non-blocking background shader compile (KHR_parallel_shader_compile):
+        // keep rendering live 60 FPS PBR while ANGLE/D3D11 finishes compiling GI shaders.
         const pt = pathTracerRef.current;
+        if (onPathTracerStatusRef.current && ptLastReportedSamplesRef.current !== -2) {
+          ptLastReportedSamplesRef.current = -2;
+          onPathTracerStatusRef.current({
+            samples: 0,
+            targetSamples: pt.targetSamples,
+            converged: false,
+            compiling: pt.isCompiling(),
+          });
+        }
+        renderRealtimePbrFrame();
+      } else if (usePathTracer && pathTracerRef.current && ptReady) {
+        const pt = pathTracerRef.current;
+
+        // WebGL2 fenceSync GPU frame pacing: if the GPU is still executing the previous
+        // Path Tracer sample (e.g. mid-range GTX 1650), skip queuing another heavy pass
+        // this tick so the browser tab, mouse input, and Windows TDR never stall.
+        if (pt.sampleCount > 0 && pt.isGpuBusy(renderer)) {
+          return;
+        }
 
         // Disable OrbitControls damping while Path Tracer is active so releasing drag/wheel
         // stops camera motion immediately instead of triggering a 30+ second damping reset loop.
@@ -4946,15 +4992,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const targetScale = isInteracting
           ? isLowPower
             ? 0.42
-            : 0.55
+            : 0.52
           : q === 'fast'
-            ? 0.78
+            ? 0.75
             : q === 'ultra'
               ? 1.0
               : isLowPower
-                ? 0.9
-                : 0.95;
-        const maxSide = isLowPower ? 1440 : 1920;
+                ? 0.85
+                : 0.92;
+        const maxSide = isLowPower ? 1280 : 1920;
         const rawW = renderer.domElement.width * targetScale;
         const rawH = renderer.domElement.height * targetScale;
         const clampRatio = Math.min(1, maxSide / Math.max(1, rawW, rawH));
@@ -4973,30 +5019,23 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           pedestalCenterRef.current
         );
 
-        // Time-budgeted progressive sampling: render 1..3 samples per frame on fast GPUs for rapid convergence
-        const sampleStart = performance.now();
-        let ptStatus = pt.renderSample(renderer, true);
-        if (!isInteracting && !isLowPower && !ptStatus.converged) {
-          const firstMs = performance.now() - sampleStart;
-          if (firstMs < 6) {
-            ptStatus = pt.renderSample(renderer, false);
-            if (!ptStatus.converged && performance.now() - sampleStart < 11) {
-              ptStatus = pt.renderSample(renderer, true);
-            } else {
-              pt.displayToCanvas(renderer);
-            }
-          }
+        // Strictly 1 sample per GPU turn + WebGL2 fenceSync pacing (prevents GPU queue saturation!)
+        const prevSamples = pt.sampleCount;
+        const ptStatus = pt.renderSample(renderer, true);
+        if (pt.sampleCount !== prevSamples) {
+          pt.markGpuFence(renderer);
         }
 
         if (
           onPathTracerStatusRef.current &&
-          (ptStatus.samples <= 2 ||
+          (ptLastReportedSamplesRef.current === -2 ||
+            ptStatus.samples <= 2 ||
             ptStatus.samples % 4 === 0 ||
             ptStatus.converged !== (ptLastReportedSamplesRef.current >= ptStatus.targetSamples)) &&
           ptStatus.samples !== ptLastReportedSamplesRef.current
         ) {
           ptLastReportedSamplesRef.current = ptStatus.samples;
-          onPathTracerStatusRef.current(ptStatus);
+          onPathTracerStatusRef.current({ ...ptStatus, compiling: false });
         }
       } else {
         if (ptWasActiveRef.current) {
@@ -5007,21 +5046,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             orbitControlsRef.current.enableDamping = !isSoftwareGlRef.current;
           }
         }
-        const useComposer = Boolean(
-          composerRef.current &&
-          !isSoftwareGlRef.current &&
-          (
-            (rsLive.bloomGlow &&
-              (rsLive.bloomIntensity ?? 0) > 0.005) ||
-            Boolean(rsLive.dofEnabled) ||
-            (rsLive.focusMode || 'off') !== 'off'
-          )
-        );
-        if (useComposer && composerRef.current) {
-          composerRef.current.render();
-        } else {
-          renderer.render(scene, activeCam);
-        }
+        renderRealtimePbrFrame();
       }
 
       // CAM-1: Render 3D speed-colored camera spline, handles & live frustum overlay cleanly on top of PBR & Path Tracer (Animate & Render only)

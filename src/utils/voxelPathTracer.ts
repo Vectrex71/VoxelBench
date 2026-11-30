@@ -25,6 +25,7 @@ export interface PathTracerStatus {
   samples: number;
   targetSamples: number;
   converged: boolean;
+  compiling?: boolean;
 }
 
 const FULLSCREEN_VERT = /* glsl */ `
@@ -409,9 +410,9 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
     }
   }
 
-  // 3. Per-node World-AABB fast reject + OBB + local integer DDA
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (i >= uNodeCount) break;
+  // 3. Per-node World-AABB fast reject + OBB + local integer DDA (dynamic bound prevents D3D11 FXC unrolling)
+  int nodeLimit = min(uNodeCount, MAX_NODES) + min(uFrame, 0);
+  for (int i = 0; i < nodeLimit; i++) {
 
     vec3 wMin = texelFetch(uNodeDataTex, ivec2(9, i), 0).xyz;
     vec3 wMax = texelFetch(uNodeDataTex, ivec2(10, i), 0).xyz;
@@ -489,7 +490,8 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
     ivec3 atlasBase = ivec3(texelFetch(uNodeDataTex, ivec2(8, i), 0).xyz);
     ivec3 maxCell = ivec3(bMax);
 
-    for (int step = 0; step < 640; step++) {
+    int maxSteps = 512 + min(uFrame, 0);
+    for (int step = 0; step < maxSteps; step++) {
       if (
         cell.x < 0 || cell.y < 0 || cell.z < 0 ||
         cell.x >= maxCell.x || cell.y >= maxCell.y || cell.z >= maxCell.z
@@ -588,8 +590,8 @@ vec3 traceShadowTransmittance(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissi
     }
   }
 
-  for (int i = 0; i < MAX_NODES; i++) {
-    if (i >= uNodeCount) break;
+  int nodeLimit = min(uNodeCount, MAX_NODES) + min(uFrame, 0);
+  for (int i = 0; i < nodeLimit; i++) {
 
     vec3 wMin = texelFetch(uNodeDataTex, ivec2(9, i), 0).xyz;
     vec3 wMax = texelFetch(uNodeDataTex, ivec2(10, i), 0).xyz;
@@ -645,7 +647,8 @@ vec3 traceShadowTransmittance(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissi
     ivec3 atlasBase = ivec3(texelFetch(uNodeDataTex, ivec2(8, i), 0).xyz);
     ivec3 maxCell = ivec3(bMax);
 
-    for (int step = 0; step < 512; step++) {
+    int maxSteps = 384 + min(uFrame, 0);
+    for (int step = 0; step < maxSteps; step++) {
       if (
         cell.x < 0 || cell.y < 0 || cell.z < 0 ||
         cell.x >= maxCell.x || cell.y >= maxCell.y || cell.z >= maxCell.z
@@ -912,8 +915,8 @@ void evalVolumetricFog(
   float tStart = 0.25;
   if (marchEnd <= tStart) return;
 
-  const int VOL_STEPS = 10;
-  float dt = (marchEnd - tStart) / float(VOL_STEPS);
+  int volSteps = 8 + min(uFrame, 0);
+  float dt = (marchEnd - tStart) / float(volSteps);
   float jitter = rand(rng);
 
   float g = clamp(uVolFogAnisotropy, 0.0, 0.88);
@@ -935,7 +938,7 @@ void evalVolumetricFog(
   float heightCeil = max(4.0, uVolFogHeight);
   float tr = 1.0;
 
-  for (int i = 0; i < VOL_STEPS; i++) {
+  for (int i = 0; i < volSteps; i++) {
     float t = tStart + (float(i) + jitter) * dt;
     vec3 p = ro + rd * t;
 
@@ -944,20 +947,30 @@ void evalVolumetricFog(
     float heightFactor = exp(-max(0.0, yAbove - heightCeil * 0.30) / max(3.5, heightCeil * 0.85));
     float rho = densityBase * (0.16 + 0.84 * heightFactor);
 
-    // Light visibility along raymarch sample (true shadow-ray God-Rays!)
-    vec3 sunVis = traceShadowTransmittance(p, uSunDir, 380.0, false);
-    vec3 stepLight = ambientMist + sunMistLight * sunVis * phaseSun;
-
-    // Emissive lamp volumetric halo in fog
+    // Single stochastic shadow query per step (unbiased Monte Carlo & halves D3D11 FXC shader IR!)
+    bool sampleEmStep = false;
+    vec3 shadowDir = uSunDir;
+    float shadowDist = 380.0;
+    float emAtten = 0.0;
     if (hasEmHalo) {
       vec3 toEm = emPos - p;
       float d2 = dot(toEm, toEm);
-      if (d2 < 2400.0) {
+      if (d2 < 2400.0 && rand(rng) < 0.35) {
+        sampleEmStep = true;
         float distEm = sqrt(max(d2, 0.35));
-        float atten = 1.0 / (1.0 + d2 * 0.032);
-        vec3 emVis = traceShadowTransmittance(p, toEm / distEm, max(0.1, distEm - 0.85), true);
-        stepLight += emCol * emVis * atten * 0.32;
+        shadowDir = toEm / distEm;
+        shadowDist = max(0.1, distEm - 0.85);
+        emAtten = 1.0 / (1.0 + d2 * 0.032);
       }
+    }
+
+    vec3 vis = traceShadowTransmittance(p, shadowDir, shadowDist, sampleEmStep);
+    vec3 stepLight = ambientMist;
+    if (sampleEmStep) {
+      stepLight += emCol * vis * emAtten * (0.32 / 0.35);
+    } else {
+      float sunWeight = hasEmHalo ? (1.0 / 0.65) : 1.0;
+      stepLight += sunMistLight * vis * phaseSun * sunWeight;
     }
 
     float sigmaT = rho;
@@ -1149,7 +1162,9 @@ void main() {
   bool skipDielectric = false;
   int diffuseBounces = 0;
 
-  for (int bounce = 0; bounce < 7; bounce++) {
+  // Uniform-derived bound stops Windows ANGLE/D3D11 FXC from unrolling the bounce loop 7x!
+  int bounceLimit = min(uMaxBounces + 2, 6) + min(uFrame, 0);
+  for (int bounce = 0; bounce < bounceLimit; bounce++) {
     if (diffuseBounces > uMaxBounces) break;
 
     HitInfo hit = intersectScene(ro, rd, true, skipDielectric);
@@ -1190,6 +1205,9 @@ void main() {
     float dielectricIor = 1.48;
     int matType;
 
+    bool isShadowCatcherBounce = false;
+    float shadowCatcherFade = 1.0;
+
     if (hit.isPedestal) {
       if (hit.isPedestalGlow) {
         albedo = vec3(0.32, 0.68, 1.0);
@@ -1213,53 +1231,46 @@ void main() {
       float floorFade = 1.0 - smoothstep(fadeStart, fadeEnd, floorDist);
 
       if (uFloorMode == 2) {
-        // Shadow-catcher studio floor: evaluate direct soft sun + GI occlusion cleanly
         if (bounce == 0) {
-          vec3 shadowOrigin = hit.pos + N * 0.005;
-          vec3 sunSampleDir = sampleCone(uSunDir, uSunSoftness, rng);
-          float ndl = max(0.0, dot(N, sunSampleDir));
-          vec3 sunTrans = ndl > 0.001 ? traceShadowTransmittance(shadowOrigin, sunSampleDir, 600.0, false) : vec3(0.0);
-          float shadowOcc = 1.0 - (sunTrans.r * 0.33 + sunTrans.g * 0.34 + sunTrans.b * 0.33);
-          float shadowAlpha = shadowOcc * 0.52 * floorFade;
-          if (uTransparentBg > 0.5) {
-            radiance = vec3(0.0);
-            outAlpha = shadowAlpha;
-          } else {
-            vec3 bg = evalPrimaryBackground(globalCenterUv, primaryRd);
-            radiance = bg * (1.0 - shadowAlpha);
-            outAlpha = 1.0;
-          }
+          isShadowCatcherBounce = true;
+          shadowCatcherFade = floorFade;
+          albedo = vec3(0.0);
+          roughness = 1.0;
+          metalness = 0.0;
+          emissive = 0.0;
+          opacity = 1.0;
+          matType = 0;
         } else {
           radiance += throughput * evalStudioSky(rd) * 0.5;
+          break;
         }
-        break;
-      }
-
-      // Matte or Glossy Cyclorama Floor with deterministic smooth radial horizon feathering (zero static dithering!)
-      if (bounce == 0 && floorFade <= 0.001) {
-        if (uTransparentBg < 0.5) {
-          radiance += throughput * evalPrimaryBackground(globalCenterUv, primaryRd);
-          outAlpha = 1.0;
-        } else {
-          outAlpha = 0.0;
+      } else {
+        // Matte or Glossy Cyclorama Floor with deterministic smooth radial horizon feathering (zero static dithering!)
+        if (bounce == 0 && floorFade <= 0.001) {
+          if (uTransparentBg < 0.5) {
+            radiance += throughput * evalPrimaryBackground(globalCenterUv, primaryRd);
+            outAlpha = 1.0;
+          } else {
+            outAlpha = 0.0;
+          }
+          primaryHitAny = false;
+          primaryHitWasFloor = false;
+          primaryGuideDepth = 0.0;
+          primaryNormal = vec3(0.0);
+          break;
         }
-        primaryHitAny = false;
-        primaryHitWasFloor = false;
-        primaryGuideDepth = 0.0;
-        primaryNormal = vec3(0.0);
-        break;
-      }
 
-      albedo = uFloorColor;
-      roughness = (uFloorMode == 1) ? clamp(uFloorRoughness, 0.05, 0.75) : 0.88;
-      metalness = (uFloorMode == 1) ? 0.35 : 0.0;
-      emissive = 0.0;
-      opacity = 1.0;
-      matType = 0;
+        albedo = uFloorColor;
+        roughness = (uFloorMode == 1) ? clamp(uFloorRoughness, 0.05, 0.75) : 0.88;
+        metalness = (uFloorMode == 1) ? 0.35 : 0.0;
+        emissive = 0.0;
+        opacity = 1.0;
+        matType = 0;
 
-      if (bounce == 0) {
-        primaryFloorFade = floorFade;
-        primaryMatId = 0.0;
+        if (bounce == 0) {
+          primaryFloorFade = floorFade;
+          primaryMatId = 0.0;
+        }
       }
     } else {
       fetchMaterial(hit.colorIdx, albedo, roughness, metalness, emissive, opacity, matType);
@@ -1302,28 +1313,58 @@ void main() {
 
     vec3 hitOrigin = hit.pos + N * 0.004;
 
-    // Dielectric Glass & Water Refraction / Reflection / Procedural Water Waves
-    if (matType == 1 || matType == 2) {
-      vec3 surfN = N;
-      if (matType == 2 && uWaterWaves > 0.5 && uWaterWaveStrength > 0.01) {
-        surfN = evalWaterWaveNormal(hit.pos, N, rd, uWaterWaveStrength, uAnimTime);
-      }
+    // Unified Sun Shadow-Ray setup (collapses 3 separate FXC-inlined shadow loops into ONE!)
+    bool isDielectric = !isShadowCatcherBounce && (matType == 1 || matType == 2);
+    vec3 surfN = N;
+    if (isDielectric && matType == 2 && uWaterWaves > 0.5 && uWaterWaveStrength > 0.01) {
+      surfN = evalWaterWaveNormal(hit.pos, N, rd, uWaterWaveStrength, uAnimTime);
+    }
 
+    vec3 sunSampleDir = sampleCone(uSunDir, uSunSoftness, rng);
+    float ndl = dot(N, sunSampleDir);
+    float specGlint = 0.0;
+    bool needSunShadow = false;
+
+    if (isShadowCatcherBounce) {
+      needSunShadow = ndl > 0.001;
+    } else if (isDielectric) {
+      vec3 H = safeNormalize(sunSampleDir - rd, surfN);
+      float ndh = max(0.0, dot(surfN, H));
+      specGlint = (matType == 2)
+        ? (pow(ndh, mix(280.0, 48.0, roughness)) * 2.35 + pow(ndh, 36.0) * 0.42)
+        : (pow(ndh, mix(140.0, 24.0, roughness)) * 1.4);
+      needSunShadow = specGlint > 0.002;
+    } else {
+      needSunShadow = ndl > 0.001;
+    }
+
+    vec3 sunTrans = needSunShadow
+      ? traceShadowTransmittance(hitOrigin, sunSampleDir, isShadowCatcherBounce ? 600.0 : 400.0, false)
+      : vec3(0.0);
+
+    if (isShadowCatcherBounce) {
+      float shadowOcc = 1.0 - (sunTrans.r * 0.33 + sunTrans.g * 0.34 + sunTrans.b * 0.33);
+      float shadowAlpha = shadowOcc * 0.52 * shadowCatcherFade;
+      if (uTransparentBg > 0.5) {
+        radiance = vec3(0.0);
+        outAlpha = shadowAlpha;
+      } else {
+        vec3 bg = evalPrimaryBackground(globalCenterUv, primaryRd);
+        radiance = bg * (1.0 - shadowAlpha);
+        outAlpha = 1.0;
+      }
+      break;
+    }
+
+    // Dielectric Glass & Water Refraction / Reflection / Procedural Water Waves
+    if (isDielectric) {
       float ior = (matType == 2) ? 1.33 : dielectricIor;
       float f0 = pow((1.0 - ior) / (1.0 + ior), 2.0);
       float cosI = clamp(dot(-rd, surfN), 0.0, 1.0);
       float fresnel = schlickFresnel(cosI, f0);
 
-      // Direct sun/moon specular glints & sparkling water highlights
-      vec3 sunSampleDir = sampleCone(uSunDir, uSunSoftness, rng);
-      vec3 H = safeNormalize(sunSampleDir - rd, surfN);
-      float ndh = max(0.0, dot(surfN, H));
-      float specGlint = (matType == 2)
-        ? (pow(ndh, mix(280.0, 48.0, roughness)) * 2.35 + pow(ndh, 36.0) * 0.42)
-        : (pow(ndh, mix(140.0, 24.0, roughness)) * 1.4);
       if (specGlint > 0.002) {
-        vec3 trans = traceShadowTransmittance(hitOrigin, sunSampleDir, 400.0, false);
-        radiance += throughput * uSunColor * uSunIntensity * specGlint * trans;
+        radiance += throughput * uSunColor * uSunIntensity * specGlint * sunTrans;
       }
 
       float waterScatterProb = (matType == 2) ? clamp((opacity - 0.44) * 1.55, 0.14, 0.78) : 0.0;
@@ -1363,60 +1404,47 @@ void main() {
       }
     }
 
-    // Direct Soft Area Sun Light (Next Event Estimation — super clean soft MagicaVoxel shadows!)
-    vec3 sunSampleDir = sampleCone(uSunDir, uSunSoftness, rng);
-    float ndl = dot(N, sunSampleDir);
-    if (ndl > 0.001) {
-      vec3 sunTrans = traceShadowTransmittance(hitOrigin, sunSampleDir, 400.0, false);
-      if (max(sunTrans.r, max(sunTrans.g, sunTrans.b)) > 0.001) {
-        vec3 diffuseContrib = albedo * (1.0 - metalness) * (ndl / PI);
-        // Blinn-Phong / GGX approximation for crisp sun specular
-        vec3 H = safeNormalize(sunSampleDir - rd, N);
-        float ndh = max(0.0, dot(N, H));
-        float shininess = mix(180.0, 6.0, roughness * roughness);
-        vec3 f0Color = mix(vec3(0.04), albedo, metalness);
-        vec3 specContrib = f0Color * pow(ndh, shininess) * ((shininess + 8.0) / (8.0 * PI)) * ndl;
-        vec3 sunContrib = throughput * (diffuseContrib + specContrib) * uSunColor * (uSunIntensity * 1.45) * sunTrans;
-        if (bounce > 0) {
-          sunContrib = min(sunContrib, vec3(4.5));
-        }
-        radiance += sunContrib;
+    // Direct Soft Area Sun Light (Next Event Estimation — reuses unified sunTrans!)
+    if (ndl > 0.001 && max(sunTrans.r, max(sunTrans.g, sunTrans.b)) > 0.001) {
+      vec3 diffuseContrib = albedo * (1.0 - metalness) * (ndl / PI);
+      // Blinn-Phong / GGX approximation for crisp sun specular
+      vec3 H = safeNormalize(sunSampleDir - rd, N);
+      float ndh = max(0.0, dot(N, H));
+      float shininess = mix(180.0, 6.0, roughness * roughness);
+      vec3 f0Color = mix(vec3(0.04), albedo, metalness);
+      vec3 specContrib = f0Color * pow(ndh, shininess) * ((shininess + 8.0) / (8.0 * PI)) * ndl;
+      vec3 sunContrib = throughput * (diffuseContrib + specContrib) * uSunColor * (uSunIntensity * 1.45) * sunTrans;
+      if (bounce > 0) {
+        sunContrib = min(sunContrib, vec3(4.5));
       }
+      radiance += sunContrib;
     }
 
-    // Direct Emissive Voxel Cluster NEE (2-sample stratified to cut floor glow variance & fireflies!)
+    // Direct Emissive Voxel Cluster NEE (1 unbiased stochastic sample per bounce — fast & FXC-friendly)
     if (uEmissiveCount > 0 && uEmissiveMultiplier > 0.01) {
-      int numSamples = min(uEmissiveCount, 2);
-      int basePick = uEmissiveCount <= 2 ? 0 : int(floor(rand(rng) * float(uEmissiveCount)));
-      int halfStride = max(1, uEmissiveCount / 2);
-      float lightWeight = float(uEmissiveCount) / float(numSamples);
-
-      for (int ls = 0; ls < 2; ls++) {
-        if (ls >= numSamples) break;
-        int pick = (basePick + ls * halfStride) % uEmissiveCount;
-        vec3 ePos = uEmissivePos[pick];
-        vec3 eCol = uEmissiveCol[pick] * uEmissiveMultiplier;
-        // Slight jitter inside emitter cluster for soft glow shadows
-        ePos += (vec3(rand(rng), rand(rng), rand(rng)) - 0.5) * 1.1;
-        vec3 toLight = ePos - hitOrigin;
-        float distSq = dot(toLight, toLight);
-        float dist = sqrt(max(distSq, 0.25));
-        vec3 lDir = toLight / dist;
-        float eNdl = dot(N, lDir);
-        if (eNdl > 0.001 && dist > 0.6) {
-          vec3 eTrans = traceShadowTransmittance(hitOrigin, lDir, max(0.1, dist - 0.9), true);
-          if (max(eTrans.r, max(eTrans.g, eTrans.b)) > 0.001) {
-            float sceneScale = max(1.0, uPedestalRadius / 38.0);
-            float scaledDist = dist / sceneScale;
-            float atten = 1.0 / (1.0 + scaledDist * scaledDist * 0.055);
-            vec3 neeContrib = throughput * albedo * (1.0 - metalness * 0.5) * eCol * eNdl * atten * lightWeight * 0.75 * eTrans;
-            if (bounce > 0) {
-              neeContrib = min(neeContrib, vec3(2.8));
-            } else {
-              neeContrib = min(neeContrib, vec3(7.5));
-            }
-            radiance += neeContrib;
+      int pick = int(floor(rand(rng) * float(uEmissiveCount))) % uEmissiveCount;
+      float lightWeight = float(uEmissiveCount);
+      vec3 ePos = uEmissivePos[pick];
+      vec3 eCol = uEmissiveCol[pick] * uEmissiveMultiplier;
+      ePos += (vec3(rand(rng), rand(rng), rand(rng)) - 0.5) * 1.1;
+      vec3 toLight = ePos - hitOrigin;
+      float distSq = dot(toLight, toLight);
+      float dist = sqrt(max(distSq, 0.25));
+      vec3 lDir = toLight / dist;
+      float eNdl = dot(N, lDir);
+      if (eNdl > 0.001 && dist > 0.6) {
+        vec3 eTrans = traceShadowTransmittance(hitOrigin, lDir, max(0.1, dist - 0.9), true);
+        if (max(eTrans.r, max(eTrans.g, eTrans.b)) > 0.001) {
+          float sceneScale = max(1.0, uPedestalRadius / 38.0);
+          float scaledDist = dist / sceneScale;
+          float atten = 1.0 / (1.0 + scaledDist * scaledDist * 0.055);
+          vec3 neeContrib = throughput * albedo * (1.0 - metalness * 0.5) * eCol * eNdl * atten * lightWeight * 0.75 * eTrans;
+          if (bounce > 0) {
+            neeContrib = min(neeContrib, vec3(2.8));
+          } else {
+            neeContrib = min(neeContrib, vec3(7.5));
           }
+          radiance += neeContrib;
         }
       }
     }
@@ -1887,6 +1915,17 @@ export class VoxelPathTracer {
   public frameCounter = 0;
   public targetSamples = 128;
 
+  // Non-blocking background shader compilation (KHR_parallel_shader_compile) & WebGL2 GPU fence pacing
+  private compileState: 'idle' | 'compiling' | 'ready' | 'failed' = 'idle';
+  private compilePromise: Promise<boolean> | null = null;
+  private gpuFence: WebGLSync | null = null;
+  private gpuFenceSetAt = 0;
+  private lastDenoisedSample = -1;
+  private lastDenoisedW = 0;
+  private lastDenoisedH = 0;
+  private disposed = false;
+  private readonly glCtx: WebGL2RenderingContext | null;
+
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpMat2 = new THREE.Matrix4();
   private readonly tmpInvMat = new THREE.Matrix4();
@@ -1897,6 +1936,7 @@ export class VoxelPathTracer {
 
   constructor(renderer: THREE.WebGLRenderer) {
     const gl = renderer.getContext() as WebGL2RenderingContext;
+    this.glCtx = renderer.capabilities.isWebGL2 ? gl : null;
     const hasColorFloat =
       renderer.capabilities.isWebGL2 &&
       Boolean(gl.getExtension('EXT_color_buffer_float'));
@@ -2124,9 +2164,88 @@ export class VoxelPathTracer {
     this.displayScene.add(new THREE.Mesh(this.quadGeo, this.displayMat));
   }
 
+  /**
+   * Starts non-blocking background WebGL2 shader compilation via Three.js compileAsync
+   * (uses KHR_parallel_shader_compile so Windows ANGLE/D3D11 never freezes the Chrome tab).
+   * Returns true once all Path Tracer shaders are compiled and ready to draw.
+   */
+  public ensureCompiledAsync(renderer: THREE.WebGLRenderer): boolean {
+    if (this.compileState === 'ready') return true;
+    if (this.compileState === 'failed') return false;
+    if (this.compileState === 'idle') {
+      this.compileState = 'compiling';
+      const runCompile = async (): Promise<boolean> => {
+        try {
+          if (typeof renderer.compileAsync === 'function') {
+            await renderer.compileAsync(this.ptScene, this.orthoCam);
+            if (this.disposed) return false;
+            await renderer.compileAsync(this.denoiseScene, this.orthoCam);
+            if (this.disposed) return false;
+            await renderer.compileAsync(this.displayScene, this.orthoCam);
+          } else {
+            renderer.compile(this.ptScene, this.orthoCam);
+            renderer.compile(this.denoiseScene, this.orthoCam);
+            renderer.compile(this.displayScene, this.orthoCam);
+          }
+          if (this.disposed) return false;
+          this.compileState = 'ready';
+          return true;
+        } catch {
+          this.compileState = 'failed';
+          return false;
+        }
+      };
+      this.compilePromise = runCompile();
+    }
+    return false;
+  }
+
+  public isCompiling(): boolean {
+    return this.compileState === 'compiling';
+  }
+
+  public async waitUntilReady(renderer: THREE.WebGLRenderer): Promise<boolean> {
+    if (this.ensureCompiledAsync(renderer)) return true;
+    if (this.compilePromise) return this.compilePromise;
+    return this.compileState === 'ready';
+  }
+
+  /**
+   * Non-blocking WebGL2 fence check: prevents flooding mid-range GPUs (e.g. GTX 1650)
+   * with back-to-back raytrace passes before the previous GPU frame finishes.
+   */
+  public isGpuBusy(renderer: THREE.WebGLRenderer): boolean {
+    if (!this.gpuFence) return false;
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.getSyncParameter !== 'function') {
+      this.gpuFence = null;
+      return false;
+    }
+    const status = gl.getSyncParameter(this.gpuFence, gl.SYNC_STATUS);
+    if (status === gl.SIGNALED || performance.now() - this.gpuFenceSetAt > 1500) {
+      gl.deleteSync(this.gpuFence);
+      this.gpuFence = null;
+      return false;
+    }
+    return true;
+  }
+
+  public markGpuFence(renderer: THREE.WebGLRenderer): void {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') return;
+    if (this.gpuFence) {
+      gl.deleteSync(this.gpuFence);
+      this.gpuFence = null;
+    }
+    this.gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    this.gpuFenceSetAt = performance.now();
+    gl.flush();
+  }
+
   public resetAccumulation(renderer?: THREE.WebGLRenderer): void {
     this.sampleCount = 0;
     this.pingPong = 0;
+    this.lastDenoisedSample = -1;
     this.ptMat.uniforms.uSampleCount.value = 0;
     this.displayMat.uniforms.uSampleCount.value = 0;
     if (renderer) {
@@ -2770,24 +2889,35 @@ export class VoxelPathTracer {
     renderer.getClearColor(prevClearColor);
     const prevClearAlpha = renderer.getClearAlpha();
 
-    // Geometry-Guided Multi-Scale À-Trous Wavelet Denoiser (Normal + Signed Depth + Color edge-stopping)
-    renderer.autoClear = false;
-    this.denoiseMat.uniforms.uSampleCount.value = this.sampleCount;
-    this.denoiseMat.uniforms.uGuideTex.value = guideTex;
+    // Geometry-Guided Multi-Scale À-Trous Wavelet Denoiser (cached when already denoised for this sample!)
+    const needsDenoise =
+      this.lastDenoisedSample !== this.sampleCount ||
+      this.lastDenoisedW !== this.rtWidth ||
+      this.lastDenoisedH !== this.rtHeight;
 
-    // Pass 0 -> denoiseRTs[0] (Firefly suppression + stride 1)
-    this.denoiseMat.uniforms.uSourceTex.value = colorTex;
-    this.denoiseMat.uniforms.uStepSize.value = 1.0;
-    this.denoiseMat.uniforms.uFireflyPass.value = 1;
-    renderer.setRenderTarget(this.denoiseRTs[0]);
-    renderer.render(this.denoiseScene, this.orthoCam);
+    if (needsDenoise) {
+      renderer.autoClear = false;
+      this.denoiseMat.uniforms.uSampleCount.value = this.sampleCount;
+      this.denoiseMat.uniforms.uGuideTex.value = guideTex;
 
-    // Pass 1 -> denoiseRTs[1] (stride 2; auto-bypassed on converged voxels to preserve 100% micro-detail)
-    this.denoiseMat.uniforms.uSourceTex.value = this.denoiseRTs[0].texture;
-    this.denoiseMat.uniforms.uStepSize.value = 2.0;
-    this.denoiseMat.uniforms.uFireflyPass.value = 0;
-    renderer.setRenderTarget(this.denoiseRTs[1]);
-    renderer.render(this.denoiseScene, this.orthoCam);
+      // Pass 0 -> denoiseRTs[0] (Firefly suppression + stride 1)
+      this.denoiseMat.uniforms.uSourceTex.value = colorTex;
+      this.denoiseMat.uniforms.uStepSize.value = 1.0;
+      this.denoiseMat.uniforms.uFireflyPass.value = 1;
+      renderer.setRenderTarget(this.denoiseRTs[0]);
+      renderer.render(this.denoiseScene, this.orthoCam);
+
+      // Pass 1 -> denoiseRTs[1] (stride 2; auto-bypassed on converged voxels to preserve 100% micro-detail)
+      this.denoiseMat.uniforms.uSourceTex.value = this.denoiseRTs[0].texture;
+      this.denoiseMat.uniforms.uStepSize.value = 2.0;
+      this.denoiseMat.uniforms.uFireflyPass.value = 0;
+      renderer.setRenderTarget(this.denoiseRTs[1]);
+      renderer.render(this.denoiseScene, this.orthoCam);
+
+      this.lastDenoisedSample = this.sampleCount;
+      this.lastDenoisedW = this.rtWidth;
+      this.lastDenoisedH = this.rtHeight;
+    }
 
     // Final Pass 2 (stride 4 floor polish + ACES Filmic Tone Mapping + sRGB) -> Canvas
     this.displayMat.uniforms.uAccumTex.value = this.denoiseRTs[1].texture;
@@ -2805,6 +2935,15 @@ export class VoxelPathTracer {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    if (this.gpuFence && this.glCtx) {
+      try {
+        this.glCtx.deleteSync(this.gpuFence);
+      } catch {
+        // ignore if context was already lost
+      }
+      this.gpuFence = null;
+    }
     this.quadGeo.dispose();
     this.ptMat.dispose();
     this.denoiseMat.dispose();

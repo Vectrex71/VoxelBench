@@ -499,10 +499,16 @@ export default function App() {
   const [isPickingFocus, setIsPickingFocus] = useState<boolean>(false);
   const [isPickingColor, setIsPickingColor] = useState<boolean>(false);
 
-  const [ptStatus, setPtStatus] = useState<{ samples: number; targetSamples: number; converged: boolean }>({
+  const [ptStatus, setPtStatus] = useState<{
+    samples: number;
+    targetSamples: number;
+    converged: boolean;
+    compiling?: boolean;
+  }>({
     samples: 0,
     targetSamples: 128,
     converged: false,
+    compiling: false,
   });
   const [ptResetNonce, setPtResetNonce] = useState<number>(0);
 
@@ -3993,6 +3999,11 @@ export default function App() {
     setIsPlaying(false);
     setIsCameraPlaying(false);
     setIsCameraPreview(false);
+    // Start Showcase in instant 60 FPS Realtime PBR for smooth Auto-Orbit on all GPUs;
+    // users can switch to GI Trace with 1 click in the Showcase top bar.
+    setRenderSettings((prev) =>
+      prev.renderEngine === 'pbr' ? prev : { ...prev, renderEngine: 'pbr' }
+    );
     setPersona('render');
     setShowcaseHudHidden(false);
     setIsShowcaseMode(true);
@@ -4747,6 +4758,7 @@ export default function App() {
               onTogglePlay={() => setIsPlaying((p) => !p)}
               isPickingFocus={isPickingFocus}
               onTogglePickFocus={setIsPickingFocus}
+              ptStatus={ptStatus}
             />
           )}
 

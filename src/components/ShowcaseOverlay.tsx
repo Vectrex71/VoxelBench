@@ -72,6 +72,7 @@ interface ShowcaseOverlayProps {
   // Interactive Focus Target X picking
   isPickingFocus?: boolean;
   onTogglePickFocus?: (picking: boolean) => void;
+  ptStatus?: { samples: number; targetSamples: number; converged: boolean; compiling?: boolean };
 }
 
 type ShowcaseTab = 'views' | 'camera' | 'animate' | 'lighting' | 'stage';
@@ -102,6 +103,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
   onTogglePlay,
   isPickingFocus = false,
   onTogglePickFocus,
+  ptStatus,
 }) => {
   const [activeTab, setActiveTab] = useState<ShowcaseTab>('views');
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -244,7 +246,11 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
               title="GPU 3-Bounce Global Illumination Path Tracer"
             >
               <Sparkles className="w-3 h-3 text-[#4da3ff]" />
-              <span>GI Trace</span>
+              <span>
+                {isPathTracer && ptStatus?.compiling
+                  ? 'Compiling GI…'
+                  : 'GI Trace'}
+              </span>
             </button>
             <button
               type="button"

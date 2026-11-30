@@ -338,7 +338,7 @@ interface ToolPropertiesPanelProps {
   onUpdateClipSettings: (clipId: string, updates: { duration?: number }) => void;
   renderSettings: RenderSettings;
   onUpdateRenderSettings: (updates: Partial<RenderSettings>) => void;
-  ptStatus?: { samples: number; targetSamples: number; converged: boolean };
+  ptStatus?: { samples: number; targetSamples: number; converged: boolean; compiling?: boolean };
   onResetPathTracer?: () => void;
   onCaptureSnapshot: (transparent?: boolean, options?: SnapshotCaptureOptions) => void;
   onCancelSnapshot?: () => void;
@@ -3451,7 +3451,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </span>
                       {renderEngine === 'pathtracer' && (
                         <span className="font-mono text-[10px] text-[#4da3ff]">
-                          {ptSamples}/{ptTarget} spp
+                          {ptStatus?.compiling ? 'Compiling GI…' : `${ptSamples}/${ptTarget} spp`}
                         </span>
                       )}
                     </div>
