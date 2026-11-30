@@ -1237,7 +1237,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       { id: 'brush' as EditTool, label: 'Voxel', key: 'B', icon: <Paintbrush className="w-3.5 h-3.5" /> },
                       { id: 'terrain' as EditTool, label: 'Terrain', key: 'T', icon: <Mountain className="w-3.5 h-3.5" /> },
                       { id: 'box' as EditTool, label: 'Box', key: 'R', icon: <Box className="w-3.5 h-3.5" /> },
-                      { id: 'sphere' as EditTool, label: 'Sphere', key: 'S', icon: <Circle className="w-3.5 h-3.5" /> },
+                      { id: 'sphere' as EditTool, label: 'Sphere', key: 'U', icon: <Circle className="w-3.5 h-3.5" /> },
                       { id: 'line' as EditTool, label: 'Line', key: 'L', icon: <Slash className="w-3.5 h-3.5" /> },
                       { id: 'extrude' as EditTool, label: 'Face', key: 'X', icon: <Maximize2 className="w-3.5 h-3.5" /> },
                     ].map(tool => (
@@ -6439,13 +6439,15 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
             <div className="flex justify-between"><span>Erase Voxel</span><span className="font-mono text-zinc-200">Right Click</span></div>
             <div className="flex justify-between"><span>Box / Wand / Color</span><span className="font-mono text-zinc-200">V / G / C</span></div>
             <div className="flex justify-between"><span>Copy / Cut / Paste</span><span className="font-mono text-zinc-200">Ctrl+C / X / V</span></div>
-            <div className="flex justify-between"><span>Move / Rotate Gizmo</span><span className="font-mono text-zinc-200">W / E (Q)</span></div>
+            <div className="flex justify-between"><span>Move / Rotate Gizmo</span><span className="font-mono text-zinc-200">J / K (N)</span></div>
           </div>
 
           <div className="pt-2 border-t border-[#232730] space-y-1 text-zinc-400">
             <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
               Camera &amp; Studio
             </div>
+            <div className="flex justify-between"><span>Move Camera</span><span className="font-mono text-zinc-200">W A S D</span></div>
+            <div className="flex justify-between"><span>Camera Up / Down (Fast)</span><span className="font-mono text-zinc-200">E / Q (+ Shift)</span></div>
             <div className="flex justify-between"><span>Orbit Camera</span><span className="font-mono text-zinc-200">Right Drag</span></div>
             <div className="flex justify-between"><span>Pan Camera</span><span className="font-mono text-zinc-200">Middle / Shift+R</span></div>
             <div className="flex justify-between"><span>Persp / Ortho</span><span className="font-mono text-zinc-200">O</span></div>

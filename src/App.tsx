@@ -80,7 +80,7 @@ import { FooterDock } from './components/FooterDock';
 import { VoxelViewport } from './components/VoxelViewport';
 import { Modals } from './components/Modals';
 import { StudioManualModal } from './components/StudioManualModal';
-import { HoverBotTour, TourTargetId } from './components/HoverBotTour';
+import { HoverBotTour, TourMode, TourStepAction, TourTargetId } from './components/HoverBotTour';
 import { ShowcaseOverlay } from './components/ShowcaseOverlay';
 import { LandingPage, StudioLaunchOptions } from './components/LandingPage';
 import { MobileGate, isPhoneOnlyDevice } from './components/MobileGate';
@@ -626,10 +626,20 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<'new' | 'presets' | 'export' | 'import' | 'library' | 'support' | null>(null);
   const [showManual, setShowManual] = useState<boolean>(false);
   const [showBotTour, setShowBotTour] = useState<boolean>(false);
+  const [botTourMode, setBotTourMode] = useState<TourMode>('gui-tour');
   const [modalImportMode, setModalImportMode] = useState<'replace' | 'append'>('replace');
 
-  const handlePrepareTourStep = useCallback((targetId: TourTargetId) => {
+  const handlePrepareTourStep = useCallback((targetId: TourTargetId, action?: TourStepAction) => {
     setIsPlayMode(false);
+    if (action?.persona) {
+      setPersona(action.persona);
+    }
+    if (action?.editTool) {
+      setEditTool(action.editTool);
+    }
+    if (action?.expandTimeline) {
+      setIsDockCollapsed(false);
+    }
     if (targetId === 'outliner') {
       setIsLeftPanelCollapsed(false);
     } else if (
@@ -638,9 +648,11 @@ export default function App() {
       targetId === 'bottom-help'
     ) {
       setIsRightPanelCollapsed(false);
-      if (targetId === 'inspector-tools') {
+      if (targetId === 'inspector-tools' && !action?.persona) {
         setPersona('edit');
       }
+    } else if (targetId === 'footer-timeline') {
+      setIsDockCollapsed(false);
     }
   }, []);
   const [activeDiskFile, setActiveDiskFile] = useState<{ name: string; handle: FileSaveHandle } | null>(null);
@@ -3927,7 +3939,7 @@ export default function App() {
             setEditTool('box');
           }
         }
-        if (k === 's') setEditTool('sphere');
+        if (k === 'u') setEditTool('sphere');
         if (k === 'l') setEditTool('line');
         if (k === 'x') setEditTool('extrude');
         if (k === 'v') { setEditTool('select'); setSelectionMode('box'); }
@@ -4205,6 +4217,96 @@ export default function App() {
       }
     }, 90);
   }, [clearHistoryStacks]);
+
+  const handlePrepareBalloonCanvas = useCallback(() => {
+    const makeSwatch = (
+      hex: string,
+      opts?: Partial<Pick<PaletteColor, 'materialType' | 'roughness' | 'metalness' | 'emissive' | 'opacity' | 'ior'>>
+    ): PaletteColor => {
+      const clean = hex.replace('#', '');
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      return {
+        r,
+        g,
+        b,
+        a: 255,
+        hex,
+        materialType: opts?.materialType ?? 'diffuse',
+        roughness: opts?.roughness ?? 0.78,
+        metalness: opts?.metalness ?? 0,
+        emissive: opts?.emissive ?? 0,
+        opacity: opts?.opacity ?? 1,
+        ior: opts?.ior ?? 1.5,
+      };
+    };
+
+    const nextPalette = palette.map((c) => ({ ...c }));
+    const curated: Array<[number, PaletteColor]> = [
+      [1, makeSwatch('#9a6539', { materialType: 'diffuse', roughness: 0.86 })], // Wicker Oak
+      [2, makeSwatch('#5c3a21', { materialType: 'diffuse', roughness: 0.88 })], // Dark Wicker Trim
+      [3, makeSwatch('#d1b07b', { materialType: 'diffuse', roughness: 0.84 })], // Rope Tan
+      [4, makeSwatch('#dc2626', { materialType: 'diffuse', roughness: 0.65 })], // Balloon Crimson
+      [5, makeSwatch('#f5ebd6', { materialType: 'diffuse', roughness: 0.72 })], // Warm Cream
+      [6, makeSwatch('#2563eb', { materialType: 'diffuse', roughness: 0.65 })], // Cobalt Blue
+      [7, makeSwatch('#eab308', { materialType: 'metal', metalness: 0.76, roughness: 0.24 })], // Sun Gold Metal
+      [8, makeSwatch('#ff8c1a', { materialType: 'emissive', emissive: 4.2, roughness: 0.3 })], // Glowing Burner Flame
+      [9, makeSwatch('#38bdf8', { materialType: 'glass', opacity: 0.55, ior: 1.5, roughness: 0.08 })], // Sky Glass
+    ];
+    for (const [idx, swatch] of curated) {
+      if (idx < nextPalette.length) nextPalette[idx] = swatch;
+    }
+
+    const size: [number, number, number] = [32, 44, 32];
+    const basketNode: SceneNode = {
+      id: 'balloon-basket',
+      name: 'Wicker Basket',
+      parentId: null,
+      children: [],
+      size,
+      voxels: new Uint8Array(size[0] * size[1] * size[2]),
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      pivot: [16, 0, 16],
+      visible: true,
+      locked: false,
+      keyframes: [],
+      voxelVersion: 1,
+    };
+    const envelopeNode: SceneNode = {
+      id: 'balloon-envelope',
+      name: 'Balloon Envelope',
+      parentId: null,
+      children: [],
+      size,
+      voxels: new Uint8Array(size[0] * size[1] * size[2]),
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      pivot: [16, 18, 16],
+      visible: true,
+      locked: false,
+      keyframes: [],
+      voxelVersion: 1,
+    };
+
+    const floatClip: AnimationClip = {
+      id: 'clip-balloon-float',
+      name: 'Float Loop',
+      duration: 3.0,
+      tracks: {},
+    };
+
+    handleLoadProject([basketNode, envelopeNode], nextPalette, 'Hot-Air Balloon Workshop', [floatClip], floatClip.id);
+    setHotbarSlots([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    setActiveHotbarIndex(0);
+    setActiveColorIndex(1);
+    setPersona('edit');
+    setEditTool('box');
+    setIsLeftPanelCollapsed(false);
+    setIsRightPanelCollapsed(false);
+    showSaveToast('Blank Hot-Air Balloon workspace ready!');
+  }, [palette, handleLoadProject, showSaveToast]);
 
   // WORLD-1: Large-World & City Builder Handlers
   const pushWorldUndoSnapshot = useCallback(
@@ -4668,6 +4770,7 @@ export default function App() {
             particleGizmoMode={particleGizmoMode}
             onChangeParticleGizmoMode={setParticleGizmoMode}
             onUpdateParticleEmitter={handleUpdateParticleEmitter}
+            disableKeyboardNav={Boolean(showLanding || activeModal !== null || showManual)}
           />
 
           {!isShowcaseMode && (
@@ -5102,18 +5205,28 @@ export default function App() {
         onClose={() => setShowManual(false)}
         onStartTour={() => {
           setShowManual(false);
+          setBotTourMode('gui-tour');
+          setShowBotTour(true);
+        }}
+        onStartBalloonTutorial={() => {
+          setShowManual(false);
+          setActiveModal(null);
+          setBotTourMode('balloon-tutorial');
           setShowBotTour(true);
         }}
       />
 
       <HoverBotTour
         isOpen={showBotTour && !showLanding && !isShowcaseMode}
+        mode={botTourMode}
+        onChangeMode={setBotTourMode}
         onClose={() => setShowBotTour(false)}
         onOpenManual={() => {
           setShowBotTour(false);
           setShowManual(true);
         }}
         onPrepareStep={handlePrepareTourStep}
+        onPrepareBalloonCanvas={handlePrepareBalloonCanvas}
       />
 
       {saveToast && (

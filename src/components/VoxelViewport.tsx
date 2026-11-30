@@ -750,6 +750,8 @@ interface VoxelViewportProps {
   onTogglePickFocus?: (active: boolean) => void;
   isPickingColor?: boolean;
   onTogglePickColor?: (active: boolean) => void;
+  // Disable editor WASD/hotkey camera movement while modals or overlays are open
+  disableKeyboardNav?: boolean;
 }
 
 const DEFAULT_PAINT_SETTINGS: PaintBrushSettings = {
@@ -841,6 +843,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   onTogglePickFocus,
   isPickingColor = false,
   onTogglePickColor,
+  disableKeyboardNav = false,
 }) => {
   const outerStageRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1277,6 +1280,25 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const handlePointerUpRef = useRef<((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => void) | null>(null);
   const handlePointerLeaveRef = useRef<(() => void) | null>(null);
 
+  // Editor WASD + Q/E camera navigation refs (pre-allocated for zero per-frame GC)
+  const disableKeyboardNavRef = useRef(disableKeyboardNav);
+  disableKeyboardNavRef.current = disableKeyboardNav;
+  const lastPointerPosRef = useRef<{ x: number; y: number; inside: boolean }>({ x: 0, y: 0, inside: false });
+  const lastWasdHoverRefreshRef = useRef<number>(0);
+  const wasdVelocityRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const wasdForwardRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const wasdRightRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const wasdMoveDirRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const wasdDeltaRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const wasdWorldUpRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 1, 0));
+
+  useEffect(() => {
+    if (disableKeyboardNav) {
+      keysPressedRef.current = {};
+      wasdVelocityRef.current.set(0, 0, 0);
+    }
+  }, [disableKeyboardNav]);
+
   const personaRef = useRef(persona);
   personaRef.current = persona;
 
@@ -1647,10 +1669,23 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     });
 
     // Native pointer event listeners on canvas
-    const onCanvasPointerMove = (e: PointerEvent) => handlePointerMoveRef.current?.(e);
-    const onCanvasPointerDown = (e: PointerEvent) => handlePointerDownRef.current?.(e);
+    const onCanvasPointerMove = (e: PointerEvent) => {
+      lastPointerPosRef.current.x = e.clientX;
+      lastPointerPosRef.current.y = e.clientY;
+      lastPointerPosRef.current.inside = true;
+      handlePointerMoveRef.current?.(e);
+    };
+    const onCanvasPointerDown = (e: PointerEvent) => {
+      lastPointerPosRef.current.x = e.clientX;
+      lastPointerPosRef.current.y = e.clientY;
+      lastPointerPosRef.current.inside = true;
+      handlePointerDownRef.current?.(e);
+    };
     const onCanvasPointerUp = (e: PointerEvent) => handlePointerUpRef.current?.(e);
-    const onCanvasPointerLeave = () => handlePointerLeaveRef.current?.();
+    const onCanvasPointerLeave = () => {
+      lastPointerPosRef.current.inside = false;
+      handlePointerLeaveRef.current?.();
+    };
 
     const onCanvasMouseDown = (e: MouseEvent) => {
       if (e.button === 1) e.preventDefault();
@@ -4751,55 +4786,176 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           ctrl.enableDamping = false;
           ctrl.update();
           ctrl.enableDamping = prevDamp;
-        } else if (flyToAnimRef.current.active && perspCameraRef.current && orbitControlsRef.current) {
-          // PRES-1: Smooth Showcase Camera Bookmark fly-to interpolation
-          const fCam = perspCameraRef.current;
-          const ctrl = orbitControlsRef.current;
-          const lambda = 7.5;
-          fCam.position.x = THREE.MathUtils.damp(fCam.position.x, flyToAnimRef.current.targetPos.x, lambda, delta);
-          fCam.position.y = THREE.MathUtils.damp(fCam.position.y, flyToAnimRef.current.targetPos.y, lambda, delta);
-          fCam.position.z = THREE.MathUtils.damp(fCam.position.z, flyToAnimRef.current.targetPos.z, lambda, delta);
-          ctrl.target.x = THREE.MathUtils.damp(ctrl.target.x, flyToAnimRef.current.targetLook.x, lambda, delta);
-          ctrl.target.y = THREE.MathUtils.damp(ctrl.target.y, flyToAnimRef.current.targetLook.y, lambda, delta);
-          ctrl.target.z = THREE.MathUtils.damp(ctrl.target.z, flyToAnimRef.current.targetLook.z, lambda, delta);
-          if (flyToAnimRef.current.targetFov !== null) {
-            fCam.fov = THREE.MathUtils.damp(fCam.fov, flyToAnimRef.current.targetFov, lambda, delta);
-            fCam.updateProjectionMatrix();
-          }
-          if (
-            fCam.position.distanceTo(flyToAnimRef.current.targetPos) < 0.08 &&
-            ctrl.target.distanceTo(flyToAnimRef.current.targetLook) < 0.08
-          ) {
-            fCam.position.copy(flyToAnimRef.current.targetPos);
-            ctrl.target.copy(flyToAnimRef.current.targetLook);
-            if (flyToAnimRef.current.targetFov !== null) {
-              fCam.fov = flyToAnimRef.current.targetFov;
-              fCam.updateProjectionMatrix();
-            }
-            flyToAnimRef.current.active = false;
-          }
-          if (orbitControlsRef.current) {
-            orbitControlsRef.current.update();
-          }
         } else {
-          if (
-            isShowcaseModeRef.current &&
-            showcaseAutoOrbitRef.current &&
-            !ptOrbitDraggingRef.current &&
-            cameraRef.current &&
-            orbitControlsRef.current
-          ) {
-            // PRES-1: Smooth Showcase Turntable Auto-Orbit around target
-            const camNow = cameraRef.current;
-            const ctrl = orbitControlsRef.current;
-            const angle = delta * 0.42 * Math.max(0.05, showcaseOrbitSpeedRef.current);
-            const off = camNow.position.clone().sub(ctrl.target);
-            off.applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-            camNow.position.copy(ctrl.target).add(off);
+          // Editor WASD + Q/E smooth camera navigation (works across Edit, Paint, Animate, Render & Showcase)
+          const keys = keysPressedRef.current;
+          const navAllowed = !disableKeyboardNavRef.current;
+          const moveForward = navAllowed ? (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) : 0;
+          const moveRight = navAllowed ? (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) : 0;
+          const moveUp = navAllowed ? (keys['KeyE'] ? 1 : 0) - (keys['KeyQ'] ? 1 : 0) : 0;
+          const hasWasdInput = moveForward !== 0 || moveRight !== 0 || moveUp !== 0;
+
+          if (hasWasdInput) {
+            if (viewSnapAnimRef.current.active) viewSnapAnimRef.current.active = false;
+            if (flyToAnimRef.current.active) flyToAnimRef.current.active = false;
+            if (isShowcaseModeRef.current && showcaseAutoOrbitRef.current) {
+              onShowcaseUserInteractRef.current?.();
+            }
           }
 
-          if (orbitControlsRef.current) {
+          if (flyToAnimRef.current.active && perspCameraRef.current && orbitControlsRef.current) {
+            // PRES-1: Smooth Showcase Camera Bookmark fly-to interpolation
+            const fCam = perspCameraRef.current;
+            const ctrl = orbitControlsRef.current;
+            const lambda = 7.5;
+            fCam.position.x = THREE.MathUtils.damp(fCam.position.x, flyToAnimRef.current.targetPos.x, lambda, delta);
+            fCam.position.y = THREE.MathUtils.damp(fCam.position.y, flyToAnimRef.current.targetPos.y, lambda, delta);
+            fCam.position.z = THREE.MathUtils.damp(fCam.position.z, flyToAnimRef.current.targetPos.z, lambda, delta);
+            ctrl.target.x = THREE.MathUtils.damp(ctrl.target.x, flyToAnimRef.current.targetLook.x, lambda, delta);
+            ctrl.target.y = THREE.MathUtils.damp(ctrl.target.y, flyToAnimRef.current.targetLook.y, lambda, delta);
+            ctrl.target.z = THREE.MathUtils.damp(ctrl.target.z, flyToAnimRef.current.targetLook.z, lambda, delta);
+            if (flyToAnimRef.current.targetFov !== null) {
+              fCam.fov = THREE.MathUtils.damp(fCam.fov, flyToAnimRef.current.targetFov, lambda, delta);
+              fCam.updateProjectionMatrix();
+            }
+            if (
+              fCam.position.distanceTo(flyToAnimRef.current.targetPos) < 0.08 &&
+              ctrl.target.distanceTo(flyToAnimRef.current.targetLook) < 0.08
+            ) {
+              fCam.position.copy(flyToAnimRef.current.targetPos);
+              ctrl.target.copy(flyToAnimRef.current.targetLook);
+              if (flyToAnimRef.current.targetFov !== null) {
+                fCam.fov = flyToAnimRef.current.targetFov;
+                fCam.updateProjectionMatrix();
+              }
+              flyToAnimRef.current.active = false;
+            }
             orbitControlsRef.current.update();
+          } else {
+            let movedByWasd = false;
+            const isShiftHeld = Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
+            if (cameraRef.current && orbitControlsRef.current) {
+              const camNow = cameraRef.current;
+              const ctrl = orbitControlsRef.current;
+              const vel = wasdVelocityRef.current;
+              const isOrthoCam = Boolean((camNow as THREE.OrthographicCamera).isOrthographicCamera);
+
+              if (isOrthoCam && moveForward !== 0) {
+                // In Orthographic projection, moving along the parallel view ray causes no foreshortening,
+                // so W / S smoothly zooms in / out ("forward / backward") along the viewing axis.
+                const oCam = camNow as THREE.OrthographicCamera;
+                const zoomRate = isShiftHeld ? 2.1 : 1.05;
+                oCam.zoom = THREE.MathUtils.clamp(
+                  oCam.zoom * Math.exp(moveForward * zoomRate * delta),
+                  0.12,
+                  32
+                );
+                oCam.updateProjectionMatrix();
+                movedByWasd = true;
+                ptWheelUntilRef.current = performance.now() + 180;
+              }
+
+              const hasTranslateInput = (!isOrthoCam && moveForward !== 0) || moveRight !== 0 || moveUp !== 0;
+
+              if (hasTranslateInput) {
+                // Full 3D camera forward ray so W / S flies straight forward / backward into the view
+                const fwd = wasdForwardRef.current;
+                camNow.getWorldDirection(fwd).normalize();
+
+                // Camera-relative screen right axis (works cleanly at every pitch angle)
+                const right = wasdRightRef.current;
+                right.set(1, 0, 0).applyQuaternion(camNow.quaternion).normalize();
+
+                const dir = wasdMoveDirRef.current;
+                dir.set(0, 0, 0);
+                if (!isOrthoCam && moveForward !== 0) dir.addScaledVector(fwd, moveForward);
+                if (moveRight !== 0) dir.addScaledVector(right, moveRight);
+                if (moveUp !== 0) dir.y += moveUp;
+                if (dir.lengthSq() > 1e-6) dir.normalize();
+
+                let baseSpeed = 24;
+                if (isOrthoCam) {
+                  const oCam = camNow as THREE.OrthographicCamera;
+                  const orthoSpan = (oCam.top - oCam.bottom) / Math.max(0.05, oCam.zoom);
+                  baseSpeed = Math.max(8, orthoSpan * 0.72);
+                } else {
+                  const dist = Math.max(4, camNow.position.distanceTo(ctrl.target));
+                  baseSpeed = Math.max(8, dist * 0.9);
+                }
+                const targetSpeed = baseSpeed * (isShiftHeld ? 2.4 : 1.0);
+                const accelLambda = 16;
+                vel.x = THREE.MathUtils.damp(vel.x, dir.x * targetSpeed, accelLambda, delta);
+                vel.y = THREE.MathUtils.damp(vel.y, dir.y * targetSpeed, accelLambda, delta);
+                vel.z = THREE.MathUtils.damp(vel.z, dir.z * targetSpeed, accelLambda, delta);
+              } else if (vel.lengthSq() > 1e-5) {
+                const stopLambda = 18;
+                vel.x = THREE.MathUtils.damp(vel.x, 0, stopLambda, delta);
+                vel.y = THREE.MathUtils.damp(vel.y, 0, stopLambda, delta);
+                vel.z = THREE.MathUtils.damp(vel.z, 0, stopLambda, delta);
+                if (vel.lengthSq() < 0.0004) {
+                  vel.set(0, 0, 0);
+                }
+              }
+
+              if (vel.lengthSq() > 1e-5) {
+                const step = wasdDeltaRef.current;
+                step.copy(vel).multiplyScalar(delta);
+                camNow.position.add(step);
+                ctrl.target.add(step);
+                movedByWasd = true;
+                ptWheelUntilRef.current = performance.now() + 180;
+              }
+            }
+
+            if (
+              !movedByWasd &&
+              isShowcaseModeRef.current &&
+              showcaseAutoOrbitRef.current &&
+              !ptOrbitDraggingRef.current &&
+              cameraRef.current &&
+              orbitControlsRef.current
+            ) {
+              // PRES-1: Smooth Showcase Turntable Auto-Orbit around target
+              const camNow = cameraRef.current;
+              const ctrl = orbitControlsRef.current;
+              const angle = delta * 0.42 * Math.max(0.05, showcaseOrbitSpeedRef.current);
+              const off = camNow.position.clone().sub(ctrl.target);
+              off.applyAxisAngle(wasdWorldUpRef.current, angle);
+              camNow.position.copy(ctrl.target).add(off);
+            }
+
+            if (orbitControlsRef.current) {
+              orbitControlsRef.current.update();
+            }
+
+            // Keep 3D voxel hover cursor synchronized beneath stationary mouse while gliding with WASD
+            if (
+              movedByWasd &&
+              cameraRef.current &&
+              lastPointerPosRef.current.inside &&
+              !isDrawingRef.current &&
+              !shapeDragRef.current &&
+              !isGizmoDraggingRef.current &&
+              !ptOrbitDraggingRef.current &&
+              !isShowcaseModeRef.current &&
+              personaRef.current !== 'render'
+            ) {
+              const nowMs = performance.now();
+              if (nowMs - lastWasdHoverRefreshRef.current >= 28) {
+                lastWasdHoverRefreshRef.current = nowMs;
+                cameraRef.current.updateMatrixWorld();
+                const lp = lastPointerPosRef.current;
+                handlePointerMoveRef.current?.({
+                  clientX: lp.x,
+                  clientY: lp.y,
+                  buttons: 0,
+                  shiftKey: isShiftHeld,
+                  altKey: false,
+                  ctrlKey: false,
+                  metaKey: false,
+                } as unknown as PointerEvent);
+              }
+            }
           }
         }
       }
@@ -6654,37 +6810,45 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
   useEffect(() => {
     const handleGizmoKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (isPlayModeRef.current) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+      if (isPlayModeRef.current || disableKeyboardNavRef.current) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const key = e.key.toLowerCase();
       if (selectedEmitterIdRef.current) {
-        if (key === 'w') {
+        if (key === 'escape') {
+          onSelectEmitterRef.current?.(null);
+          return;
+        }
+        if (key === 'j') {
           onChangeParticleGizmoModeRef.current?.('translate');
           return;
-        } else if (key === 'e') {
+        } else if (key === 'k') {
           onChangeParticleGizmoModeRef.current?.('rotate');
           return;
-        } else if (key === 'r') {
+        } else if (key === 'n') {
           onChangeParticleGizmoModeRef.current?.('scale');
-          return;
-        } else if (key === 'escape') {
-          onSelectEmitterRef.current?.(null);
           return;
         }
       }
 
-      if (key === 'w') {
+      if (key === 'j') {
         setGizmoMode('translate');
         setShowGizmo(true);
-      } else if (key === 'e') {
+      } else if (key === 'k') {
         setGizmoMode('rotate');
         setShowGizmo(true);
       } else if (key === 'p') {
         setGizmoMode('pivot');
         setShowGizmo(true);
-      } else if (key === 'q') {
+      } else if (key === 'n') {
         setShowGizmo(prev => !prev);
       }
     };
@@ -9424,7 +9588,17 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+      if (disableKeyboardNavRef.current) return;
+      // Ignore Ctrl/Cmd/Alt shortcuts so Ctrl+S, Ctrl+A, Ctrl+D, Alt+W/E/Q never move the camera or stick
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       keysPressedRef.current[e.code] = true;
       keysPressedRef.current[e.key] = true;
       keysPressedRef.current[e.key.toLowerCase()] = true;
@@ -10364,7 +10538,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         ? 'bg-amber-950/80 text-amber-200'
                         : 'text-zinc-400 hover:text-zinc-100'
                     }`}
-                    title="Move Particle Emitter (W)"
+                    title="Move Particle Emitter (J)"
                   >
                     <Move className="w-3 h-3" />
                     <span>Move</span>
@@ -10379,7 +10553,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         ? 'bg-amber-950/80 text-amber-200'
                         : 'text-zinc-400 hover:text-zinc-100'
                     }`}
-                    title="Rotate Particle Emitter (E)"
+                    title="Rotate Particle Emitter (K)"
                   >
                     <RotateCw className="w-3 h-3" />
                     <span>Rotate</span>
@@ -10394,7 +10568,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         ? 'bg-amber-950/80 text-amber-200'
                         : 'text-zinc-400 hover:text-zinc-100'
                     }`}
-                    title="Scale Particle Emitter (R)"
+                    title="Scale Particle Emitter (N)"
                   >
                     <Maximize2 className="w-3 h-3" />
                     <span>Scale</span>
@@ -10437,7 +10611,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                             ? 'bg-amber-950/80 text-amber-200'
                             : 'text-zinc-400 hover:text-zinc-100'
                         }`}
-                        title="Move Particle Emitter (W)"
+                        title="Move Particle Emitter (J)"
                       >
                         <Move className="w-3 h-3" />
                         <span>Move</span>
@@ -10452,7 +10626,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                             ? 'bg-amber-950/80 text-amber-200'
                             : 'text-zinc-400 hover:text-zinc-100'
                         }`}
-                        title="Rotate Particle Emitter (E)"
+                        title="Rotate Particle Emitter (K)"
                       >
                         <RotateCw className="w-3 h-3" />
                         <span>Rotate</span>
@@ -10467,7 +10641,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                             ? 'bg-amber-950/80 text-amber-200'
                             : 'text-zinc-400 hover:text-zinc-100'
                         }`}
-                        title="Scale Particle Emitter (R)"
+                        title="Scale Particle Emitter (N)"
                       >
                         <Maximize2 className="w-3 h-3" />
                         <span>Scale</span>
@@ -10499,7 +10673,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         ? 'bg-[#253244] text-[#4da3ff]'
                         : 'text-zinc-400 hover:text-zinc-100'
                     }`}
-                    title="Move Rig Gizmo (W)"
+                    title="Move Rig Gizmo (J)"
                   >
                     <Move className="w-3 h-3" />
                     <span>Move</span>
@@ -10515,7 +10689,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         ? 'bg-[#253244] text-[#4da3ff]'
                         : 'text-zinc-400 hover:text-zinc-100'
                     }`}
-                    title="Rotate Rig Gizmo (E)"
+                    title="Rotate Rig Gizmo (K)"
                   >
                     <RotateCw className="w-3 h-3" />
                     <span>Rotate</span>
@@ -10556,7 +10730,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                     className={`px-1.5 py-0.5 transition ${
                       showGizmo ? 'text-zinc-400 hover:text-zinc-100' : 'text-zinc-600 hover:text-zinc-300'
                     }`}
-                    title={showGizmo ? 'Hide Gizmo (Q)' : 'Show Gizmo (Q)'}
+                    title={showGizmo ? 'Hide Gizmo (N)' : 'Show Gizmo (N)'}
                   >
                     {showGizmo ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                   </button>

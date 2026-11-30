@@ -245,6 +245,7 @@ export const FooterDock: React.FC<FooterDockProps> = memo(({
 
   return (
     <div
+      data-tour="footer-timeline"
       className="absolute bottom-2.5 left-1/2 z-20 pointer-events-none max-w-[94vw] transition-transform duration-[480ms] ease-[cubic-bezier(0.34,1.35,0.64,1)] will-change-transform"
       style={{ transform: `translate3d(calc(-50% + ${centerOffsetPx}px), 0, 0)` }}
     >
