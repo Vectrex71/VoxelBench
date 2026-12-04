@@ -48,6 +48,11 @@ export async function saveAutosaveProject(json: string): Promise<void> {
         tx.objectStore(STORE_NAME).put({ json, savedAt: Date.now() }, AUTOSAVE_KEY);
         tx.oncomplete = () => {
           db.close();
+          try {
+            localStorage.removeItem(LEGACY_LS_KEY);
+          } catch {
+            // ignore
+          }
           resolve();
         };
         tx.onerror = () => {

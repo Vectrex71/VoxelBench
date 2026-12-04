@@ -341,6 +341,8 @@ export interface HistoryState {
     nodes: HistoryFullSceneNode[];
     activeNodeId: string;
     palette?: PaletteColor[];
+    clips?: AnimationClip[];
+    activeClipId?: string;
   };
   description: string;
 }

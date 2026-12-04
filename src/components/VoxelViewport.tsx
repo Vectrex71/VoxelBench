@@ -396,10 +396,10 @@ function populateScaleRulerGroup(
 ) {
   disposeRulerGroup(group);
 
-  const minX = Math.floor(bounds.minX);
-  const maxX = Math.ceil(bounds.maxX);
-  const minZ = Math.floor(bounds.minZ);
-  const maxZ = Math.ceil(bounds.maxZ);
+  const minX = Math.floor(bounds.minX + 1e-4);
+  const maxX = Math.ceil(bounds.maxX - 1e-4);
+  const minZ = Math.floor(bounds.minZ + 1e-4);
+  const maxZ = Math.ceil(bounds.maxZ - 1e-4);
   const modelW = bounds.hasContent ? Math.max(1, maxX - minX) : 0;
   const modelH = bounds.hasContent ? Math.max(1, Math.round(bounds.maxY)) : 0;
   const modelD = bounds.hasContent ? Math.max(1, maxZ - minZ) : 0;
@@ -665,6 +665,7 @@ interface VoxelViewportProps {
     pivot?: [number, number, number]
   ) => void;
   onFitPartBounds?: (nodeId?: string) => void;
+  onAutoPivotToOrigin?: (nodeId?: string, mode?: 'center' | 'bottom' | 'top' | 'origin') => void;
   clips?: AnimationClip[];
   turntableConfig?: TurntableExportConfig;
   onionSkinEnabled?: boolean;
@@ -806,6 +807,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   onSelectNode,
   onUpdateNodeTransform,
   onFitPartBounds,
+  onAutoPivotToOrigin,
   clips = [],
   turntableConfig,
   onionSkinEnabled = false,
@@ -860,6 +862,28 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const [isDraggingImageDrop, setIsDraggingImageDrop] = useState(false);
   const [viewportPxSize, setViewportPxSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [isDraggingFocusX, setIsDraggingFocusX] = useState(false);
+  const [webglContextLost, setWebglContextLost] = useState(false);
+  const [showHintBar, setShowHintBar] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('voxelbench_viewport_hints_v1');
+      if (saved === '0') return false;
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  const adaptiveDprScaleRef = useRef<number>(1.0);
+  const emaFrameMsRef = useRef<number>(16.6);
+  const slowFrameStreakRef = useRef<number>(0);
+  const fastFrameStreakRef = useRef<number>(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('voxelbench_viewport_hints_v1', showHintBar ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [showHintBar]);
 
   // Track exact container pixel dimensions for pixel-accurate Focus / Tilt-Shift SVG guide alignment
   useEffect(() => {
@@ -1587,6 +1611,25 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     rendererRef.current = renderer;
     containerRef.current.appendChild(renderer.domElement);
     canvasRef.current = renderer.domElement;
+
+    const handleWebGLContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglContextLost(true);
+    };
+    const handleWebGLContextRestored = () => {
+      setWebglContextLost(false);
+      adaptiveDprScaleRef.current = 1.0;
+      renderer.setSize(
+        Math.max(1, containerRef.current?.clientWidth || width),
+        Math.max(1, containerRef.current?.clientHeight || height),
+        false
+      );
+      if (sceneRef.current && cameraRef.current) {
+        renderer.render(sceneRef.current, cameraRef.current);
+      }
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleWebGLContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', handleWebGLContextRestored, false);
 
     // Studio RoomEnvironment IBL for Metal, Glass & Water reflections
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -4376,7 +4419,10 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       const h = containerRef.current.clientHeight;
       if (w <= 0 || h <= 0) return;
 
-      const targetDpr = isSoftwareGlRef.current ? 1 : Math.min(window.devicePixelRatio, 1.5);
+      const baseDpr = isSoftwareGlRef.current ? 1 : Math.min(window.devicePixelRatio, 1.5);
+      const targetDpr = isSoftwareGlRef.current
+        ? 1
+        : Math.max(0.75, Math.min(baseDpr, parseFloat((baseDpr * adaptiveDprScaleRef.current).toFixed(2))));
       const nextAspect = w / h;
 
       const camAspectMismatch =
@@ -4430,10 +4476,36 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
       if (isCameraExportingRef.current) return;
-      syncRendererAndCamera();
       const now = performance.now();
-      const delta = Math.min(Math.max((now - lastFrameTime) / 1000, 0), 0.1);
+      const rawFrameMs = Math.min(250, Math.max(1, now - lastFrameTime));
+      const delta = Math.min(Math.max(rawFrameMs / 1000, 0), 0.1);
       lastFrameTime = now;
+
+      // Adaptive GPU DPR protection: gently scale down DPR on sustained <26 FPS (e.g. older GPUs), restore when smooth
+      const isPtActive =
+        (personaRef.current === 'render' || isShowcaseModeRef.current) &&
+        (renderSettingsRef.current.renderEngine || 'pathtracer') === 'pathtracer';
+      if (!isSoftwareGlRef.current && !document.hidden && !isPtActive) {
+        const ema = emaFrameMsRef.current * 0.9 + rawFrameMs * 0.1;
+        emaFrameMsRef.current = ema;
+        if (ema > 38) {
+          slowFrameStreakRef.current += 1;
+          fastFrameStreakRef.current = 0;
+          if (slowFrameStreakRef.current >= 28 && adaptiveDprScaleRef.current > 0.72) {
+            adaptiveDprScaleRef.current = Math.max(0.72, parseFloat((adaptiveDprScaleRef.current - 0.14).toFixed(2)));
+            slowFrameStreakRef.current = 0;
+          }
+        } else if (ema < 20) {
+          fastFrameStreakRef.current += 1;
+          slowFrameStreakRef.current = 0;
+          if (fastFrameStreakRef.current >= 75 && adaptiveDprScaleRef.current < 1.0) {
+            adaptiveDprScaleRef.current = Math.min(1.0, parseFloat((adaptiveDprScaleRef.current + 0.14).toFixed(2)));
+            fastFrameStreakRef.current = 0;
+          }
+        }
+      }
+
+      syncRendererAndCamera();
       fluidTimeRef.current += delta;
       const showParticleHelper = Boolean(
         selectedEmitterIdRef.current &&
@@ -5270,6 +5342,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       canvas.removeEventListener('mousedown', onCanvasMouseDown);
       canvas.removeEventListener('auxclick', onCanvasAuxClick);
       canvas.removeEventListener('wheel', onCanvasWheelPt);
+      canvas.removeEventListener('webglcontextlost', handleWebGLContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', handleWebGLContextRestored, false);
 
       nodeRenderStatesRef.current.forEach(state => {
         state.chunks.forEach(entry => {
@@ -10710,6 +10784,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                     <Crosshair className="w-3 h-3" />
                     <span>Pivot</span>
                   </button>
+                  {onAutoPivotToOrigin && currentActiveNode && (
+                    <button
+                      onClick={() => onAutoPivotToOrigin(currentActiveNode.id, 'center')}
+                      className="flex items-center space-x-1 px-1.5 py-0.5 text-[10px] font-medium border-r border-[#2a2e36] text-amber-300/90 hover:text-amber-200 hover:bg-[#2a2417] transition"
+                      title="Auto Pivot → Exact 3D Center of Part (keeps voxels, children & animations stationary)"
+                    >
+                      <span>Auto</span>
+                    </button>
+                  )}
                   {persona === 'animate' && (
                     <button
                       onClick={() => {
@@ -10919,6 +11002,131 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 </span>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blender-Style Live Contextual Controls Bar (Bottom-Center of Visible Canvas) */}
+      {!isPlayMode && !isShowcaseMode && !isCameraPreview && !webglContextLost && (() => {
+        const hints: Array<{ key: string; label: string }> =
+          persona === 'edit'
+            ? editTool === 'box'
+              ? [
+                  { key: 'LMB Drag', label: 'Base → Pull Height' },
+                  { key: 'Shift', label: '1-Drag Cube' },
+                  { key: 'WASD/QE', label: 'Fly' },
+                  { key: 'J/K/P', label: 'Gizmo' },
+                ]
+              : editTool === 'sphere'
+                ? [
+                    { key: 'LMB Drag', label: 'Radius Sphere' },
+                    { key: 'Alt+LMB', label: 'Carve' },
+                    { key: 'WASD/QE', label: 'Fly' },
+                    { key: 'F', label: 'Frame' },
+                  ]
+                : editTool === 'select'
+                  ? [
+                      { key: 'LMB', label: 'Select' },
+                      { key: 'Shift/Alt', label: 'Add / Sub' },
+                      { key: 'Arrows', label: 'Nudge' },
+                      { key: 'Esc', label: 'Clear' },
+                    ]
+                  : editTool === 'stamp'
+                    ? [
+                        { key: 'LMB', label: 'Place Stamp' },
+                        { key: 'R', label: 'Rotate 90°' },
+                        { key: 'WASD/QE', label: 'Fly' },
+                        { key: 'RMB', label: 'Orbit' },
+                      ]
+                    : [
+                        { key: 'LMB', label: 'Place' },
+                        { key: 'Shift+LMB', label: 'Erase' },
+                        { key: 'RMB', label: 'Orbit' },
+                        { key: 'WASD/QE', label: 'Fly' },
+                        { key: 'J/K/P', label: 'Gizmo' },
+                      ]
+            : persona === 'paint'
+              ? [
+                  { key: 'LMB', label: paintTool === 'bucket' ? 'Flood Fill' : paintTool === 'eyedropper' ? 'Pick Color' : 'Paint' },
+                  { key: 'Alt+LMB', label: 'Pick Color' },
+                  { key: 'RMB', label: 'Orbit' },
+                  { key: 'WASD/QE', label: 'Fly' },
+                ]
+              : persona === 'animate'
+                ? [
+                    { key: 'J/K/P', label: 'Move / Rot / Pivot' },
+                    { key: 'Space', label: 'Play / Pause' },
+                    { key: 'RMB', label: 'Orbit' },
+                    { key: 'WASD/QE', label: 'Fly' },
+                  ]
+                : [
+                    { key: 'RMB', label: 'Orbit' },
+                    { key: 'MMB', label: 'Pan' },
+                    { key: 'WASD/QE', label: 'Fly (Shift Fast)' },
+                    { key: 'O', label: 'Persp/Ortho' },
+                    { key: 'F', label: 'Frame' },
+                  ];
+
+        return (
+          <div
+            className="hidden md:flex absolute bottom-2.5 left-0 right-0 z-10 pointer-events-none justify-center transition-[padding] duration-[480ms] ease-[cubic-bezier(0.34,1.35,0.64,1)]"
+            style={{
+              paddingLeft: `${leftInsetPx + 140}px`,
+              paddingRight: `${rightInsetPx + 24}px`,
+            }}
+          >
+            {showHintBar ? (
+              <div className="pointer-events-auto flex items-center space-x-2.5 bg-[#121418]/80 backdrop-blur-sm border border-[#2a2e36]/80 px-2.5 py-0.5 text-[10px] font-mono text-zinc-400 select-none">
+                {hints.map((h, idx) => (
+                  <React.Fragment key={h.key}>
+                    {idx > 0 && <span className="text-zinc-700">·</span>}
+                    <span className="whitespace-nowrap">
+                      <span className="text-zinc-200 font-semibold">{h.key}</span>{' '}
+                      <span className="text-zinc-500">{h.label}</span>
+                    </span>
+                  </React.Fragment>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setShowHintBar(false)}
+                  className="ml-1 text-zinc-600 hover:text-zinc-200 transition px-0.5"
+                  title="Hide controls hint bar"
+                  aria-label="Hide controls hint bar"
+                >
+                  ×
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowHintBar(true)}
+                className="pointer-events-auto bg-[#121418]/75 hover:bg-[#1b1f27] border border-[#2a2e36]/80 px-1.5 py-0.5 text-[9px] font-mono text-zinc-500 hover:text-zinc-200 transition"
+                title="Show controls hint bar"
+              >
+                ? Keys
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* WebGL Context-Loss Recovery Overlay (protects weaker GPUs from silent black screen) */}
+      {webglContextLost && (
+        <div className="absolute inset-0 z-40 bg-[#0d0f13]/92 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-[#181b20] border border-amber-500/50 p-5 space-y-3 text-center">
+            <div className="text-xs font-mono uppercase tracking-wider text-amber-300 font-semibold">
+              WebGL GPU Context Paused
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              The browser temporarily paused the 3D GPU context due to high graphics load. Your scene data is safe — recovery will run automatically, or you can reload the viewport now.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-3 py-1.5 bg-[#253244] hover:bg-[#2d4059] border border-[#4da3ff] text-xs font-medium text-white transition"
+            >
+              Reload Studio (Autosave Intact)
+            </button>
           </div>
         </div>
       )}

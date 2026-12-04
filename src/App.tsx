@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
 import {
   AnimationClip,
   ArrayCloneConfig,
@@ -78,12 +78,21 @@ import { SceneTreePanel } from './components/SceneTreePanel';
 import { ToolPropertiesPanel } from './components/ToolPropertiesPanel';
 import { FooterDock } from './components/FooterDock';
 import { VoxelViewport } from './components/VoxelViewport';
-import { Modals } from './components/Modals';
-import { StudioManualModal } from './components/StudioManualModal';
-import { HoverBotTour, TourMode, TourStepAction, TourTargetId } from './components/HoverBotTour';
-import { ShowcaseOverlay } from './components/ShowcaseOverlay';
+import type { TourMode, TourStepAction, TourTargetId } from './components/HoverBotTour';
 import { LandingPage, StudioLaunchOptions } from './components/LandingPage';
 import { MobileGate, isPhoneOnlyDevice } from './components/MobileGate';
+
+// Code-split heavy modals & overlays so initial studio load stays fast
+const Modals = React.lazy(() => import('./components/Modals').then(m => ({ default: m.Modals })));
+const StudioManualModal = React.lazy(() =>
+  import('./components/StudioManualModal').then(m => ({ default: m.StudioManualModal }))
+);
+const HoverBotTour = React.lazy(() =>
+  import('./components/HoverBotTour').then(m => ({ default: m.HoverBotTour }))
+);
+const ShowcaseOverlay = React.lazy(() =>
+  import('./components/ShowcaseOverlay').then(m => ({ default: m.ShowcaseOverlay }))
+);
 import { sounds } from './utils/audio';
 import { sendWakeBeacon } from './utils/telemetry';
 import { createDefaultCameraBookmarks } from './utils/studioPresets';
@@ -122,22 +131,20 @@ import {
   sampleKeyframesAtTime,
 } from './utils/easing';
 import {
-  booleanNodesOperation,
   captureVoxelStamp,
+  computeAutoPivot,
+  type AutoPivotMode,
   copySelectionToClipboard,
   deleteSelectedVoxels,
   fillSelectedVoxels,
   flipVolume,
-  hollowVolume,
   invertSelection,
   nudgeSelectedVoxels,
   pasteClipboardIntoNode,
-  rotateVolume90,
-  scaleVolume2x,
-  scaleVolumeHalf,
   selectAllVoxels,
   trimNodeToOccupiedBounds,
 } from './utils/volumeOperations';
+import { runBooleanOpAsync, runVolumeOpAsync } from './utils/volumeWorkerClient';
 
 export default function App() {
   const initialData = useRef(() => {
@@ -718,8 +725,22 @@ export default function App() {
     setRedoStack([]);
   }, []);
 
+  const hasUnsavedChangesRef = useRef<boolean>(false);
+
+  // Guard against accidental tab close when scene has unsaved edits since last explicit Save/Export
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!hasUnsavedChangesRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
   const pushUndoEntry = useCallback(
     (entry: HistoryState, coalesceWindowMs = 0) => {
+      hasUnsavedChangesRef.current = true;
       const now = entry.timestamp ?? Date.now();
       commitUndoStack((prev) => {
         if (entry.coalesceKey && coalesceWindowMs > 0 && prev.length > 0) {
@@ -779,6 +800,19 @@ export default function App() {
       }),
       activeNodeId: targetActiveId,
       palette: targetPalette ? targetPalette.map((c) => ({ ...c })) : undefined,
+      clips: clipsRef.current.map((clip) => ({
+        ...clip,
+        tracks: Object.fromEntries(
+          Object.entries(clip.tracks).map(([nId, kfs]) => [
+            nId,
+            kfs.map((k) => ({
+              ...k,
+              position: [...k.position] as [number, number, number],
+              rotation: [...k.rotation] as [number, number, number],
+            })),
+          ])
+        ),
+      })),
     }),
     []
   );
@@ -832,6 +866,23 @@ export default function App() {
         const nextPal = last.fullScene.palette.map((c) => ({ ...c }));
         paletteRef.current = nextPal;
         setPalette(nextPal);
+      }
+      if (last.fullScene.clips) {
+        const nextClips = last.fullScene.clips.map((clip) => ({
+          ...clip,
+          tracks: Object.fromEntries(
+            Object.entries(clip.tracks).map(([nId, kfs]) => [
+              nId,
+              kfs.map((k) => ({
+                ...k,
+                position: [...k.position] as [number, number, number],
+                rotation: [...k.rotation] as [number, number, number],
+              })),
+            ])
+          ),
+        }));
+        clipsRef.current = nextClips;
+        setClips(nextClips);
       }
       setSelection(null);
       setPtResetNonce(n => n + 1);
@@ -1016,6 +1067,23 @@ export default function App() {
         paletteRef.current = nextPal;
         setPalette(nextPal);
       }
+      if (next.fullScene.clips) {
+        const nextClips = next.fullScene.clips.map((clip) => ({
+          ...clip,
+          tracks: Object.fromEntries(
+            Object.entries(clip.tracks).map(([nId, kfs]) => [
+              nId,
+              kfs.map((k) => ({
+                ...k,
+                position: [...k.position] as [number, number, number],
+                rotation: [...k.rotation] as [number, number, number],
+              })),
+            ])
+          ),
+        }));
+        clipsRef.current = nextClips;
+        setClips(nextClips);
+      }
       setSelection(null);
       setPtResetNonce(n => n + 1);
       commitRedoStack(prev => prev.slice(0, -1));
@@ -1178,6 +1246,7 @@ export default function App() {
     newPivot?: [number, number, number],
     options?: { dirtyChunks?: string[]; delta?: VoxelDelta; strokeId?: string }
   ) => {
+    hasUnsavedChangesRef.current = true;
     if (options?.delta && !newSize && !newPivot) {
       // Fast delta path: O(changed voxels) memory & sub-ms incremental chunk rebuild.
       // When strokeId matches the latest Undo entry, merge deltas so an entire drag brushstroke = 1 Undo step!
@@ -1737,6 +1806,117 @@ export default function App() {
     showVolumeFeedback(`Fit Bounds: ${trimResults.size} part${trimResults.size === 1 ? '' : 's'} trimmed`);
   }, [nodes, selection, showVolumeFeedback]);
 
+  // Automatic Pivot Point -> exact 3D Center (default), Bottom, Top, or World (0,0,0)
+  // Keeps voxels, direct children, and animation keyframes completely stationary
+  const handleAutoPivotToOrigin = useCallback((targetId?: string, mode: AutoPivotMode = 'center') => {
+    const id = targetId || activeNodeId;
+    const targetNode = nodes.find(n => n.id === id);
+    if (!targetNode) return;
+
+    const modeLabel =
+      mode === 'center'
+        ? 'Center'
+        : mode === 'bottom'
+          ? 'Bottom Center'
+          : mode === 'top'
+            ? 'Top Center'
+            : 'World (0, 0, 0)';
+
+    const res = computeAutoPivot(targetNode, nodes, mode);
+    if (!res.changed) {
+      sounds.playTick();
+      showSaveToast(`Pivot already at ${modeLabel} — ${targetNode.name}`);
+      return;
+    }
+
+    pushUndoEntry({
+      description: `Auto Pivot ${modeLabel} (${targetNode.name})`,
+      fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+    });
+
+    const [dx, dy, dz] = res.pivotDeltaLocal;
+    const hasChildShift =
+      Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4;
+    const childShift: [number, number, number] = [-dx, -dy, -dz];
+
+    const hasPosDelta =
+      Math.abs(res.posDeltaParent[0]) > 1e-4 ||
+      Math.abs(res.posDeltaParent[1]) > 1e-4 ||
+      Math.abs(res.posDeltaParent[2]) > 1e-4;
+
+    const directChildIds = new Set<string>(
+      nodes.filter(n => n.parentId === targetNode.id).map(n => n.id)
+    );
+
+    const clean = (v: number): number => {
+      const r = parseFloat(v.toFixed(2));
+      return Object.is(r, -0) ? 0 : r;
+    };
+
+    const shiftKfs = (kfs: SceneNode['keyframes'], delta: [number, number, number]) =>
+      kfs.map(kf => ({
+        ...kf,
+        position: [
+          clean(kf.position[0] + delta[0]),
+          clean(kf.position[1] + delta[1]),
+          clean(kf.position[2] + delta[2]),
+        ] as [number, number, number],
+      }));
+
+    setNodes(prev =>
+      prev.map(n => {
+        if (n.id === targetNode.id) {
+          return {
+            ...n,
+            position: res.position,
+            pivot: res.pivot,
+            keyframes:
+              hasPosDelta && n.keyframes.length > 0
+                ? shiftKfs(n.keyframes, res.posDeltaParent)
+                : n.keyframes,
+          };
+        }
+        if (hasChildShift && directChildIds.has(n.id)) {
+          return {
+            ...n,
+            position: [
+              clean(n.position[0] + childShift[0]),
+              clean(n.position[1] + childShift[1]),
+              clean(n.position[2] + childShift[2]),
+            ] as [number, number, number],
+            keyframes:
+              n.keyframes.length > 0
+                ? shiftKfs(n.keyframes, childShift)
+                : n.keyframes,
+          };
+        }
+        return n;
+      })
+    );
+
+    if (hasPosDelta || (hasChildShift && directChildIds.size > 0)) {
+      setClips(prev =>
+        prev.map(clip => {
+          let touched = false;
+          const nextTracks = { ...clip.tracks };
+          for (const [nId, kfs] of Object.entries(clip.tracks)) {
+            if (nId === targetNode.id && hasPosDelta) {
+              nextTracks[nId] = shiftKfs(kfs, res.posDeltaParent);
+              touched = true;
+            } else if (hasChildShift && directChildIds.has(nId)) {
+              nextTracks[nId] = shiftKfs(kfs, childShift);
+              touched = true;
+            }
+          }
+          return touched ? { ...clip, tracks: nextTracks } : clip;
+        })
+      );
+    }
+
+    sounds.playClick();
+    showSaveToast(`Auto Pivot → ${modeLabel} (${targetNode.name})`);
+  }, [nodes, activeNodeId, pushUndoEntry, createFullSceneSnapshot, showSaveToast]);
+
   const handleVolumeOperation = useCallback((op: VolumeOpType) => {
     const targetNode = nodes.find(n => n.id === activeNodeId);
     if (!targetNode || targetNode.isController || targetNode.voxels.length === 0) return;
@@ -1751,72 +1931,49 @@ export default function App() {
         ? selection.indices
         : undefined;
 
-    let res;
-    let label = 'Volume Operation';
-    switch (op) {
-      case 'rotateX':
-        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'x', activeSel);
-        label = 'Rotate 90° X';
-        break;
-      case 'rotateY':
-        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'y', activeSel);
-        label = 'Rotate 90° Y';
-        break;
-      case 'rotateZ':
-        res = rotateVolume90(targetNode.voxels, targetNode.size, targetNode.pivot, 'z', activeSel);
-        label = 'Rotate 90° Z';
-        break;
-      case 'flipX':
-        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'x', activeSel);
-        label = 'Flip X';
-        break;
-      case 'flipY':
-        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'y', activeSel);
-        label = 'Flip Y';
-        break;
-      case 'flipZ':
-        res = flipVolume(targetNode.voxels, targetNode.size, targetNode.pivot, 'z', activeSel);
-        label = 'Flip Z';
-        break;
-      case 'hollow':
-        res = hollowVolume(targetNode.voxels, targetNode.size, targetNode.pivot, activeSel);
-        label = 'Hollow Volume';
-        break;
-      case 'scale2x':
-        res = scaleVolume2x(targetNode.voxels, targetNode.size, targetNode.pivot);
-        label = 'Scale 2×';
-        break;
-      case 'scaleHalf':
-        res = scaleVolumeHalf(targetNode.voxels, targetNode.size, targetNode.pivot);
-        label = 'Scale ½×';
-        break;
-    }
+    const labelMap: Record<Exclude<VolumeOpType, 'crop'>, string> = {
+      rotateX: 'Rotate 90° X',
+      rotateY: 'Rotate 90° Y',
+      rotateZ: 'Rotate 90° Z',
+      flipX: 'Flip X',
+      flipY: 'Flip Y',
+      flipZ: 'Flip Z',
+      hollow: 'Hollow Volume',
+      scale2x: 'Scale 2×',
+      scaleHalf: 'Scale ½×',
+    };
+    const label = labelMap[op];
+    const targetId = targetNode.id;
+    const origSize = [...targetNode.size] as [number, number, number];
+    const origPivot = [...targetNode.pivot] as [number, number, number];
 
-    if (res.changed) {
-      const dimsChanged =
-        res.size[0] !== targetNode.size[0] ||
-        res.size[1] !== targetNode.size[1] ||
-        res.size[2] !== targetNode.size[2] ||
-        res.pivot[0] !== targetNode.pivot[0] ||
-        res.pivot[1] !== targetNode.pivot[1] ||
-        res.pivot[2] !== targetNode.pivot[2];
-      handleModifyNodeVoxels(
-        targetNode.id,
-        res.voxels,
-        label,
-        dimsChanged ? res.size : undefined,
-        dimsChanged ? res.pivot : undefined
-      );
-      if (res.nextSelection !== undefined) {
-        setSelection(res.nextSelection.length > 0 ? { nodeId: targetNode.id, indices: res.nextSelection } : null);
-      } else if (dimsChanged) {
-        setSelection(null);
+    void runVolumeOpAsync(op, targetNode.voxels, origSize, origPivot, activeSel).then((res) => {
+      if (res.changed) {
+        const dimsChanged =
+          res.size[0] !== origSize[0] ||
+          res.size[1] !== origSize[1] ||
+          res.size[2] !== origSize[2] ||
+          res.pivot[0] !== origPivot[0] ||
+          res.pivot[1] !== origPivot[1] ||
+          res.pivot[2] !== origPivot[2];
+        handleModifyNodeVoxels(
+          targetId,
+          res.voxels,
+          label,
+          dimsChanged ? res.size : undefined,
+          dimsChanged ? res.pivot : undefined
+        );
+        if (res.nextSelection !== undefined) {
+          setSelection(res.nextSelection.length > 0 ? { nodeId: targetId, indices: res.nextSelection } : null);
+        } else if (dimsChanged) {
+          setSelection(null);
+        }
+        sounds.playClick();
+      } else {
+        sounds.playTick();
       }
-      sounds.playClick();
-    } else {
-      sounds.playTick();
-    }
-    if (res.info) showVolumeFeedback(res.info);
+      if (res.info) showVolumeFeedback(res.info);
+    });
   }, [nodes, activeNodeId, selection, handleModifyNodeVoxels, handleFitPartBounds, showVolumeFeedback]);
 
   // AV-5: Auto-Biome / Slope-Painting on active terrain node
@@ -1844,7 +2001,7 @@ export default function App() {
     }
   }, [nodes, activeNodeId, palette, handleModifyNodeVoxels, showVolumeFeedback]);
 
-  // MV-4: 2-Node CSG Boolean Operations (Union / Subtract / Intersect)
+  // MV-4: 2-Node CSG Boolean Operations (Union / Subtract / Intersect) — Web Worker offloaded for large grids
   const handleBooleanOperation = useCallback(
     (partnerNodeId: string, op: NodeBooleanOp) => {
       const targetNode = nodes.find(n => n.id === activeNodeId);
@@ -1852,29 +2009,35 @@ export default function App() {
       if (!targetNode || !toolNode || targetNode.isController || toolNode.isController) return;
       if (targetNode.id === toolNode.id) return;
 
-      const res = booleanNodesOperation(targetNode, toolNode, nodes, op);
-      if (res.changed) {
-        const dimsChanged =
-          res.size[0] !== targetNode.size[0] ||
-          res.size[1] !== targetNode.size[1] ||
-          res.size[2] !== targetNode.size[2] ||
-          res.pivot[0] !== targetNode.pivot[0] ||
-          res.pivot[1] !== targetNode.pivot[1] ||
-          res.pivot[2] !== targetNode.pivot[2];
-        const opLabel = op === 'union' ? 'Boolean Union' : op === 'subtract' ? 'Boolean Subtract' : 'Boolean Intersect';
-        handleModifyNodeVoxels(
-          targetNode.id,
-          res.voxels,
-          `${opLabel} (${toolNode.name})`,
-          dimsChanged ? res.size : undefined,
-          dimsChanged ? res.pivot : undefined
-        );
-        if (dimsChanged) setSelection(null);
-        sounds.playClick();
-      } else {
-        sounds.playTick();
-      }
-      if (res.info) showVolumeFeedback(res.info);
+      const targetId = targetNode.id;
+      const toolName = toolNode.name;
+      const origSize = [...targetNode.size] as [number, number, number];
+      const origPivot = [...targetNode.pivot] as [number, number, number];
+
+      void runBooleanOpAsync(targetNode, toolNode, nodes, op).then((res) => {
+        if (res.changed) {
+          const dimsChanged =
+            res.size[0] !== origSize[0] ||
+            res.size[1] !== origSize[1] ||
+            res.size[2] !== origSize[2] ||
+            res.pivot[0] !== origPivot[0] ||
+            res.pivot[1] !== origPivot[1] ||
+            res.pivot[2] !== origPivot[2];
+          const opLabel = op === 'union' ? 'Boolean Union' : op === 'subtract' ? 'Boolean Subtract' : 'Boolean Intersect';
+          handleModifyNodeVoxels(
+            targetId,
+            res.voxels,
+            `${opLabel} (${toolName})`,
+            dimsChanged ? res.size : undefined,
+            dimsChanged ? res.pivot : undefined
+          );
+          if (dimsChanged) setSelection(null);
+          sounds.playClick();
+        } else {
+          sounds.playTick();
+        }
+        if (res.info) showVolumeFeedback(res.info);
+      });
     },
     [nodes, activeNodeId, handleModifyNodeVoxels, showVolumeFeedback]
   );
@@ -3755,10 +3918,12 @@ export default function App() {
       pickerId: 'voxelbench-projects',
     });
     if (res.status === 'saved') {
+      hasUnsavedChangesRef.current = false;
       setActiveDiskFile({ name: res.fileName, handle: res.handle });
       showSaveToast(res.overwritten ? `Overwritten "${res.fileName}"` : `Saved "${res.fileName}"`);
       sounds.playClick();
     } else if (res.status === 'downloaded') {
+      hasUnsavedChangesRef.current = false;
       showSaveToast(`Saved "${res.fileName}"`);
       sounds.playClick();
     }
@@ -4120,6 +4285,7 @@ export default function App() {
     newStudioExtras?: VoxbenchStudioExtras
   ) => {
     userLoadedProjectRef.current = true;
+    hasUnsavedChangesRef.current = false;
     setActiveDiskFile(null);
     setActiveLibraryProjectId(null);
     const resolvedClips =
@@ -4298,6 +4464,9 @@ export default function App() {
     };
 
     handleLoadProject([basketNode, envelopeNode], nextPalette, 'Hot-Air Balloon Workshop', [floatClip], floatClip.id);
+    setRenderSettings(prev =>
+      prev.cameraProjection === 'perspective' ? prev : { ...prev, cameraProjection: 'perspective' }
+    );
     setHotbarSlots([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     setActiveHotbarIndex(0);
     setActiveColorIndex(1);
@@ -4305,7 +4474,10 @@ export default function App() {
     setEditTool('box');
     setIsLeftPanelCollapsed(false);
     setIsRightPanelCollapsed(false);
-    showSaveToast('Blank Hot-Air Balloon workspace ready!');
+    window.setTimeout(() => {
+      cameraHelperApiRef.current?.jumpToPose([26, 20, 28], [0, 6, 0], 44);
+    }, 120);
+    showSaveToast('Blank Hot-Air Balloon workspace ready (Perspective view)!');
   }, [palette, handleLoadProject, showSaveToast]);
 
   // WORLD-1: Large-World & City Builder Handlers
@@ -4709,6 +4881,7 @@ export default function App() {
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onModifyNodeVoxels={handleModifyNodeVoxels}
             onFitPartBounds={handleFitPartBounds}
+            onAutoPivotToOrigin={handleAutoPivotToOrigin}
             onSelectColor={(idx: number) => {
               setActiveColorIndex(idx);
               setHotbarSlots(prev => {
@@ -4832,37 +5005,39 @@ export default function App() {
           )}
 
           {isShowcaseMode && (
-            <ShowcaseOverlay
-              projectName={activeNode?.name || 'VoxelBench Studio'}
-              renderSettings={renderSettings}
-              onUpdateRenderSettings={handleUpdateRenderSettings}
-              bookmarks={cameraBookmarks}
-              activeBookmarkId={activeBookmarkId}
-              onSelectBookmark={handleSelectBookmark}
-              onSaveBookmark={handleSaveBookmark}
-              onDeleteBookmark={handleDeleteBookmark}
-              onResetBookmarks={handleResetBookmarks}
-              autoOrbit={showcaseAutoOrbit}
-              onToggleAutoOrbit={() => setShowcaseAutoOrbit((o) => !o)}
-              orbitSpeed={showcaseOrbitSpeed}
-              onChangeOrbitSpeed={setShowcaseOrbitSpeed}
-              hudHidden={showcaseHudHidden}
-              onToggleHudHidden={() => setShowcaseHudHidden((h) => !h)}
-              onCaptureShot={handleCaptureSnapshot}
-              isCapturingShot={Boolean(snapshotProgress?.active)}
-              onExit={handleExitShowcase}
-              clips={clips}
-              activeClipId={activeClipId}
-              onSelectClip={(clipId) => {
-                handleSelectClip(clipId);
-                setIsPlaying(true);
-              }}
-              isPlaying={isPlaying}
-              onTogglePlay={() => setIsPlaying((p) => !p)}
-              isPickingFocus={isPickingFocus}
-              onTogglePickFocus={setIsPickingFocus}
-              ptStatus={ptStatus}
-            />
+            <Suspense fallback={null}>
+              <ShowcaseOverlay
+                projectName={activeNode?.name || 'VoxelBench Studio'}
+                renderSettings={renderSettings}
+                onUpdateRenderSettings={handleUpdateRenderSettings}
+                bookmarks={cameraBookmarks}
+                activeBookmarkId={activeBookmarkId}
+                onSelectBookmark={handleSelectBookmark}
+                onSaveBookmark={handleSaveBookmark}
+                onDeleteBookmark={handleDeleteBookmark}
+                onResetBookmarks={handleResetBookmarks}
+                autoOrbit={showcaseAutoOrbit}
+                onToggleAutoOrbit={() => setShowcaseAutoOrbit((o) => !o)}
+                orbitSpeed={showcaseOrbitSpeed}
+                onChangeOrbitSpeed={setShowcaseOrbitSpeed}
+                hudHidden={showcaseHudHidden}
+                onToggleHudHidden={() => setShowcaseHudHidden((h) => !h)}
+                onCaptureShot={handleCaptureSnapshot}
+                isCapturingShot={Boolean(snapshotProgress?.active)}
+                onExit={handleExitShowcase}
+                clips={clips}
+                activeClipId={activeClipId}
+                onSelectClip={(clipId) => {
+                  handleSelectClip(clipId);
+                  setIsPlaying(true);
+                }}
+                isPlaying={isPlaying}
+                onTogglePlay={() => setIsPlaying((p) => !p)}
+                isPickingFocus={isPickingFocus}
+                onTogglePickFocus={setIsPickingFocus}
+                ptStatus={ptStatus}
+              />
+            </Suspense>
           )}
 
           {snapshotProgress && (
@@ -4970,6 +5145,7 @@ export default function App() {
             onUpdateNodeTransform={handleUpdateNodeTransform}
             onFitPartBounds={handleFitPartBounds}
             onFitAllPartsBounds={handleFitAllPartsBounds}
+            onAutoPivotToOrigin={handleAutoPivotToOrigin}
             unitScale={renderSettings.unitScale || 'voxedit32'}
             isCollapsed={isLeftPanelCollapsed}
             onToggleCollapsed={setIsLeftPanelCollapsed}
@@ -5062,6 +5238,7 @@ export default function App() {
             onAddRootNode={handleAddRootNode}
             onRenameNode={handleRenameNode}
             onUpdateNodeTransform={handleUpdateNodeTransform}
+            onAutoPivotToOrigin={handleAutoPivotToOrigin}
             onInsertKeyframe={handleInsertKeyframe}
             onDeleteKeyframe={handleDeleteKeyframe}
             onMoveKeyframe={handleMoveKeyframe}
@@ -5169,65 +5346,86 @@ export default function App() {
         )}
       </div>
 
-      <Modals
-        activeModal={activeModal}
-        onClose={() => setActiveModal(null)}
-        nodes={animatedNodes}
-        activeNodeId={activeNodeId}
-        palette={palette}
-        clips={clips}
-        activeClipId={activeClipId}
-        cameraPath={cameraPath}
-        cameraBookmarks={cameraBookmarks}
-        director={director}
-        renderSettings={renderSettings}
-        turntableConfig={turntableConfig}
-        blueprints={blueprints}
-        particleEmitters={particleEmitters}
-        unitScale={renderSettings.unitScale || 'voxedit32'}
-        projectName={activeNode?.name || 'Untitled Project'}
-        onLoadProject={handleLoadProject}
-        defaultImportMode={modalImportMode}
-        onAppendToScene={handleAppendToScene}
-        onCaptureThumbnail={handleCaptureThumbnail}
-        onExportSpriteSheet={handleExportSpriteSheet}
-        workspaceModules={workspaceModules}
-        activeDiskFileName={activeDiskFile?.name || null}
-        activeDiskFileHandle={activeDiskFile?.handle || null}
-        onSetActiveDiskFile={setActiveDiskFile}
-        activeLibraryProjectId={activeLibraryProjectId}
-        onSetActiveLibraryProjectId={setActiveLibraryProjectId}
-        onNotifySaved={showSaveToast}
-      />
+      <Suspense fallback={null}>
+        {activeModal && (
+          <Modals
+            activeModal={activeModal}
+            onClose={() => setActiveModal(null)}
+            nodes={animatedNodes}
+            activeNodeId={activeNodeId}
+            palette={palette}
+            clips={clips}
+            activeClipId={activeClipId}
+            cameraPath={cameraPath}
+            cameraBookmarks={cameraBookmarks}
+            director={director}
+            renderSettings={renderSettings}
+            turntableConfig={turntableConfig}
+            blueprints={blueprints}
+            particleEmitters={particleEmitters}
+            unitScale={renderSettings.unitScale || 'voxedit32'}
+            projectName={activeNode?.name || 'Untitled Project'}
+            onLoadProject={handleLoadProject}
+            defaultImportMode={modalImportMode}
+            onAppendToScene={handleAppendToScene}
+            onCaptureThumbnail={handleCaptureThumbnail}
+            onExportSpriteSheet={handleExportSpriteSheet}
+            workspaceModules={workspaceModules}
+            activeDiskFileName={activeDiskFile?.name || null}
+            activeDiskFileHandle={activeDiskFile?.handle || null}
+            onSetActiveDiskFile={setActiveDiskFile}
+            activeLibraryProjectId={activeLibraryProjectId}
+            onSetActiveLibraryProjectId={setActiveLibraryProjectId}
+            onNotifySaved={(msg) => {
+              hasUnsavedChangesRef.current = false;
+              showSaveToast(msg);
+            }}
+          />
+        )}
 
-      <StudioManualModal
-        isOpen={showManual}
-        onClose={() => setShowManual(false)}
-        onStartTour={() => {
-          setShowManual(false);
-          setBotTourMode('gui-tour');
-          setShowBotTour(true);
-        }}
-        onStartBalloonTutorial={() => {
-          setShowManual(false);
-          setActiveModal(null);
-          setBotTourMode('balloon-tutorial');
-          setShowBotTour(true);
-        }}
-      />
+        {showManual && (
+          <StudioManualModal
+            isOpen={showManual}
+            onClose={() => setShowManual(false)}
+            onStartTour={() => {
+              setShowManual(false);
+              setBotTourMode('gui-tour');
+              setShowBotTour(true);
+            }}
+            onStartBalloonTutorial={() => {
+              setShowManual(false);
+              setActiveModal(null);
+              setRenderSettings(prev =>
+                prev.cameraProjection === 'perspective' ? prev : { ...prev, cameraProjection: 'perspective' }
+              );
+              setBotTourMode('balloon-tutorial');
+              setShowBotTour(true);
+            }}
+          />
+        )}
 
-      <HoverBotTour
-        isOpen={showBotTour && !showLanding && !isShowcaseMode}
-        mode={botTourMode}
-        onChangeMode={setBotTourMode}
-        onClose={() => setShowBotTour(false)}
-        onOpenManual={() => {
-          setShowBotTour(false);
-          setShowManual(true);
-        }}
-        onPrepareStep={handlePrepareTourStep}
-        onPrepareBalloonCanvas={handlePrepareBalloonCanvas}
-      />
+        {showBotTour && !showLanding && !isShowcaseMode && (
+          <HoverBotTour
+            isOpen={true}
+            mode={botTourMode}
+            onChangeMode={(nextMode) => {
+              if (nextMode === 'balloon-tutorial') {
+                setRenderSettings(prev =>
+                  prev.cameraProjection === 'perspective' ? prev : { ...prev, cameraProjection: 'perspective' }
+                );
+              }
+              setBotTourMode(nextMode);
+            }}
+            onClose={() => setShowBotTour(false)}
+            onOpenManual={() => {
+              setShowBotTour(false);
+              setShowManual(true);
+            }}
+            onPrepareStep={handlePrepareTourStep}
+            onPrepareBalloonCanvas={handlePrepareBalloonCanvas}
+          />
+        )}
+      </Suspense>
 
       {saveToast && (
         <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[90] px-3 py-1.5 bg-[#14161a]/95 border border-[#4da3ff]/70 text-xs text-zinc-100 shadow-lg flex items-center space-x-2 pointer-events-none select-none">

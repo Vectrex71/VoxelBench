@@ -49,6 +49,7 @@ import {
 } from '../utils/units';
 import { computePivotWithCompensation } from '../utils/volumeOperations';
 import { PARTICLE_PRESETS } from '../utils/voxelParticles';
+import { ScrubNumberInput } from './ScrubNumberInput';
 
 interface SceneTreePanelProps {
   persona?: WorkspacePersona;
@@ -73,6 +74,7 @@ interface SceneTreePanelProps {
   ) => void;
   onFitPartBounds?: (nodeId?: string) => void;
   onFitAllPartsBounds?: () => void;
+  onAutoPivotToOrigin?: (nodeId?: string, mode?: 'center' | 'bottom' | 'top' | 'origin') => void;
   unitScale?: UnitScalePreset;
   isCollapsed?: boolean;
   onToggleCollapsed?: (collapsed: boolean) => void;
@@ -103,6 +105,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   onUpdateNodeTransform,
   onFitPartBounds,
   onFitAllPartsBounds,
+  onAutoPivotToOrigin,
   unitScale = 'voxedit32',
   isCollapsed: controlledCollapsed,
   onToggleCollapsed,
@@ -127,7 +130,23 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   const [editingName, setEditingName] = useState('');
   const [rotStep, setRotStep] = useState<number>(15);
   const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(() => new Set());
-  const [showTransformDetails, setShowTransformDetails] = useState(false);
+  const [showTransformDetails, setShowTransformDetails] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('voxelbench_outliner_transform_v1');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('voxelbench_outliner_transform_v1', showTransformDetails ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [showTransformDetails]);
   const [openActionMenu, setOpenActionMenu] = useState<{
     nodeId: string;
     top: number;
@@ -986,6 +1005,11 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
               <span className="text-[11px] text-zinc-200 group-hover:text-white font-medium truncate">
                 {activeNode.name}
               </span>
+              {!showTransformDetails && (
+                <span className="text-[8px] uppercase tracking-wider font-mono text-zinc-500 group-hover:text-amber-300 border border-[#2a2e36] bg-[#121418] px-1 py-0 shrink-0 transition">
+                  Pos/Pivot
+                </span>
+              )}
             </button>
 
             {onFitPartBounds && !activeNode.isController && activeOccupiedBounds && (
@@ -1180,22 +1204,25 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
                   <span>Pos</span>
                 </span>
                 <div className="flex items-center space-x-1">
-                  {['X', 'Y', 'Z'].map((axis, i) => (
-                    <div key={axis} className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]">
-                      <span className="text-[9px] font-mono text-zinc-500 mr-1">{axis}</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={activeNode.position[i]}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
-                          const pos = [...activeNode.position] as [number, number, number];
-                          pos[i] = val;
-                          onUpdateNodeTransform(activeNode.id, pos, activeNode.rotation, activeNode.pivot);
-                        }}
-                        className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
-                      />
-                    </div>
+                  {([
+                    { axis: 'X', color: 'text-red-400/80' },
+                    { axis: 'Y', color: 'text-emerald-400/80' },
+                    { axis: 'Z', color: 'text-sky-400/80' },
+                  ] as const).map(({ axis, color }, i) => (
+                    <ScrubNumberInput
+                      key={axis}
+                      label={axis}
+                      labelClassName={color}
+                      value={activeNode.position[i]}
+                      step={0.5}
+                      decimals={2}
+                      dragSensitivity={0.25}
+                      onChange={(val) => {
+                        const pos = [...activeNode.position] as [number, number, number];
+                        pos[i] = val;
+                        onUpdateNodeTransform(activeNode.id, pos, activeNode.rotation, activeNode.pivot);
+                      }}
+                    />
                   ))}
                 </div>
               </div>
@@ -1257,21 +1284,22 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
                     key={axis}
                     className="flex flex-col bg-[#121418] border border-[#2a2e36] p-1 space-y-1"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className={`text-[9px] font-mono font-semibold ${color}`}>{axis}</span>
-                      <input
-                        type="number"
-                        step={rotStep}
-                        value={activeNode.rotation[i]}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0;
-                          const rot = [...activeNode.rotation] as [number, number, number];
-                          rot[i] = val;
-                          onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
-                        }}
-                        className="w-10 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
-                      />
-                    </div>
+                    <ScrubNumberInput
+                      label={axis}
+                      labelClassName={`font-semibold ${color}`}
+                      value={activeNode.rotation[i]}
+                      step={1}
+                      decimals={1}
+                      dragSensitivity={0.6}
+                      className="border-0 bg-transparent px-0 py-0 justify-between"
+                      inputClassName="w-10"
+                      title={`Drag ${axis} to scrub rotation (Shift = fine)`}
+                      onChange={(val) => {
+                        const rot = [...activeNode.rotation] as [number, number, number];
+                        rot[i] = val;
+                        onUpdateNodeTransform(activeNode.id, activeNode.position, rot, activeNode.pivot);
+                      }}
+                    />
                     <div className="grid grid-cols-2 gap-0.5">
                       <button
                         onClick={() => {
@@ -1312,91 +1340,117 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
                     <span>Pivot</span>
                   </span>
                   <div className="flex items-center space-x-1">
-                    {(
-                      [
-                        { id: 'center', label: 'Center' },
-                        { id: 'bottom', label: 'Bottom' },
-                        { id: 'top', label: 'Top' },
-                      ] as const
-                    ).map(preset => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          const bounds = activeOccupiedBounds;
-                          const cx = bounds
-                            ? (bounds.minX + bounds.maxX + 1) * 0.5
-                            : activeNode.size[0] * 0.5;
-                          const cz = bounds
-                            ? (bounds.minZ + bounds.maxZ + 1) * 0.5
-                            : activeNode.size[2] * 0.5;
-                          const cy =
-                            preset.id === 'bottom'
-                              ? bounds
-                                ? bounds.minY
-                                : 0
-                              : preset.id === 'top'
+                    {onAutoPivotToOrigin ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onAutoPivotToOrigin(activeNode.id, 'center')}
+                          className="px-1.5 py-0 text-[9px] font-medium bg-[#221d14] hover:bg-[#332919] border border-amber-500/50 hover:border-amber-400 text-amber-300 hover:text-amber-200 transition"
+                          title="Auto Pivot → Exact 3D Center of Part (keeps voxels, children & animations stationary)"
+                        >
+                          Auto
+                        </button>
+                        {(
+                          [
+                            { id: 'bottom', label: 'Bottom', tip: 'Pivot → Bottom Center of Part' },
+                            { id: 'top', label: 'Top', tip: 'Pivot → Top Center of Part' },
+                            { id: 'origin', label: '0,0,0', tip: 'Pivot → World Origin (0, 0, 0)' },
+                          ] as const
+                        ).map(preset => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onAutoPivotToOrigin(activeNode.id, preset.id)}
+                            className="px-1.5 py-0 text-[9px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-400 hover:text-[#4da3ff] transition"
+                            title={`${preset.tip} (keeps voxels & children stationary)`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      (
+                        [
+                          { id: 'center', label: 'Center' },
+                          { id: 'bottom', label: 'Bottom' },
+                          { id: 'top', label: 'Top' },
+                        ] as const
+                      ).map(preset => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            const bounds = activeOccupiedBounds;
+                            const cx = bounds
+                              ? (bounds.minX + bounds.maxX + 1) * 0.5
+                              : activeNode.size[0] * 0.5;
+                            const cz = bounds
+                              ? (bounds.minZ + bounds.maxZ + 1) * 0.5
+                              : activeNode.size[2] * 0.5;
+                            const cy =
+                              preset.id === 'bottom'
                                 ? bounds
-                                  ? bounds.maxY + 1
-                                  : activeNode.size[1]
-                                : bounds
-                                  ? (bounds.minY + bounds.maxY + 1) * 0.5
-                                  : activeNode.size[1] * 0.5;
+                                  ? bounds.minY
+                                  : 0
+                                : preset.id === 'top'
+                                  ? bounds
+                                    ? bounds.maxY + 1
+                                    : activeNode.size[1]
+                                  : bounds
+                                    ? (bounds.minY + bounds.maxY + 1) * 0.5
+                                    : activeNode.size[1] * 0.5;
 
-                          const comp = computePivotWithCompensation(
-                            activeNode.position,
-                            activeNode.rotation,
-                            activeNode.pivot,
-                            [cx, cy, cz]
-                          );
-                          onUpdateNodeTransform(
-                            activeNode.id,
-                            comp.position,
-                            activeNode.rotation,
-                            comp.pivot
-                          );
-                          sounds.playClick();
-                        }}
-                        className="px-1.5 py-0 text-[9px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-400 hover:text-[#4da3ff] transition"
-                        title={`Set Pivot to ${preset.label} (keeps voxels stationary)`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
+                            const comp = computePivotWithCompensation(
+                              activeNode.position,
+                              activeNode.rotation,
+                              activeNode.pivot,
+                              [cx, cy, cz]
+                            );
+                            onUpdateNodeTransform(
+                              activeNode.id,
+                              comp.position,
+                              activeNode.rotation,
+                              comp.pivot
+                            );
+                            sounds.playClick();
+                          }}
+                          className="px-1.5 py-0 text-[9px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-400 hover:text-[#4da3ff] transition"
+                          title={`Set Pivot to ${preset.label} (keeps voxels stationary)`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center justify-end space-x-1">
                   {['X', 'Y', 'Z'].map((axis, i) => (
-                    <div
+                    <ScrubNumberInput
                       key={axis}
-                      className="flex items-center bg-[#121418] px-1 py-0.5 border border-[#2a2e36]"
-                    >
-                      <span className="text-[9px] font-mono text-amber-400/80 mr-1">{axis}</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={activeNode.pivot[i]}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          if (!Number.isFinite(val)) return;
-                          const nextPiv = [...activeNode.pivot] as [number, number, number];
-                          nextPiv[i] = val;
-                          const comp = computePivotWithCompensation(
-                            activeNode.position,
-                            activeNode.rotation,
-                            activeNode.pivot,
-                            nextPiv
-                          );
-                          onUpdateNodeTransform(
-                            activeNode.id,
-                            comp.position,
-                            activeNode.rotation,
-                            comp.pivot
-                          );
-                        }}
-                        className="w-9 bg-transparent text-[10px] font-mono text-zinc-200 outline-none text-right"
-                      />
-                    </div>
+                      label={axis}
+                      labelClassName="text-amber-400/80"
+                      value={activeNode.pivot[i]}
+                      step={0.5}
+                      decimals={2}
+                      dragSensitivity={0.25}
+                      title={`Drag ${axis} to scrub pivot offset (keeps voxels stationary)`}
+                      onChange={(val) => {
+                        const nextPiv = [...activeNode.pivot] as [number, number, number];
+                        nextPiv[i] = val;
+                        const comp = computePivotWithCompensation(
+                          activeNode.position,
+                          activeNode.rotation,
+                          activeNode.pivot,
+                          nextPiv
+                        );
+                        onUpdateNodeTransform(
+                          activeNode.id,
+                          comp.position,
+                          activeNode.rotation,
+                          comp.pivot
+                        );
+                      }}
+                    />
                   ))}
                 </div>
               </div>
@@ -1496,6 +1550,21 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
+
+          {onAutoPivotToOrigin && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAutoPivotToOrigin(flyoutNode.id, 'center');
+                setOpenActionMenu(null);
+              }}
+              className="p-1 text-amber-400/90 hover:text-amber-200 hover:bg-[#253244] transition"
+              title="Auto Pivot → Exact 3D Center of Part"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           {onRenameNode && (
             <button

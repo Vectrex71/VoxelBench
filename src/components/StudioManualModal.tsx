@@ -315,7 +315,7 @@ const MANUAL_CHAPTERS: ManualChapter[] = [
         body: 'Click "Start Guided Balloon Tutorial" above. VoxBot floats non-intrusively beside the active panel while your 3D viewport stays 100% interactive. On Step 1, you can click "Load Blank Balloon Canvas" to initialize a fresh 2-part scene with a curated Hot-Air Balloon PBR palette and a 3.0s Float Loop timeline.',
         callout: {
           label: 'Pro Tip',
-          text: 'You can fold VoxBot’s card into a compact floating pill anytime while sculpting, or jump straight back to any step with Back / Next.',
+          text: 'The workshop starts in natural 3D Perspective view — press O or click Persp / Ortho / Iso below the ViewCube anytime for flat orthographic or angled isometric alignment. You can also fold VoxBot’s card away while sculpting.',
         },
       },
     ],

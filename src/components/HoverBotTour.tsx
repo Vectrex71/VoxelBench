@@ -159,7 +159,10 @@ const BALLOON_TUTORIAL_STEPS: TourStep[] = [
     body: (
       <>
         Let’s build a floating <strong className="text-white">Hot-Air Balloon</strong>! Click{' '}
-        <strong className="text-[#4da3ff]">Prepare Blank Balloon Canvas</strong> below (or build here). With{' '}
+        <strong className="text-[#4da3ff]">Prepare Blank Balloon Canvas</strong> below (starts in{' '}
+        <strong className="text-white">Perspective</strong> view — press{' '}
+        <span className="font-mono text-[#4da3ff]">O</span> or use the top-right{' '}
+        <strong className="text-white">Persp / Ortho / Iso</strong> toggle &amp; ViewCube anytime for flat or angled views). With{' '}
         <strong className="text-white">Wicker Basket</strong> selected and <strong className="text-white">Box (R)</strong> active, pick Wicker Brown (slot <span className="font-mono text-[#4da3ff]">1</span>) and drag a <span className="font-mono text-zinc-100">6×5×6</span> basket on the floor — then carve out the top center!
       </>
     ),

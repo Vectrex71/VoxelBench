@@ -1382,6 +1382,284 @@ export function computePivotWithCompensation(
   };
 }
 
+export interface AutoPivotOriginResult {
+  changed: boolean;
+  position: [number, number, number];
+  pivot: [number, number, number];
+  /** Local-space shift applied to the node's pivot (direct children shift by -pivotDeltaLocal) */
+  pivotDeltaLocal: [number, number, number];
+  /** Parent-space position shift applied to the node (keyframes shift by posDeltaParent) */
+  posDeltaParent: [number, number, number];
+}
+
+/**
+ * Automatically snaps a part's 3D pivot point to World Origin (0, 0, 0) while keeping
+ * its voxel geometry (and any direct children via inverse pivotDeltaLocal) completely stationary.
+ * Handles arbitrary Euler rotations and nested parent-child hierarchies accurately.
+ */
+export function computePivotToWorldOrigin(
+  node: SceneNode,
+  allNodes: SceneNode[]
+): AutoPivotOriginResult {
+  const byId = new Map<string, SceneNode>();
+  for (const n of allNodes) byId.set(n.id, n);
+
+  const buildLocalMatrix = (n: SceneNode): THREE.Matrix4 => {
+    const euler = new THREE.Euler(
+      THREE.MathUtils.degToRad(n.rotation[0]),
+      THREE.MathUtils.degToRad(n.rotation[1]),
+      THREE.MathUtils.degToRad(n.rotation[2]),
+      'XYZ'
+    );
+    const quat = new THREE.Quaternion().setFromEuler(euler);
+    return new THREE.Matrix4().compose(
+      new THREE.Vector3(n.position[0], n.position[1], n.position[2]),
+      quat,
+      new THREE.Vector3(1, 1, 1)
+    );
+  };
+
+  // Walk ancestor chain (with cycle guard) to compute parent world matrix
+  const ancestors: SceneNode[] = [];
+  const visited = new Set<string>([node.id]);
+  let curParentId = node.parentId;
+  while (curParentId && !visited.has(curParentId)) {
+    visited.add(curParentId);
+    const parentNode = byId.get(curParentId);
+    if (!parentNode) break;
+    ancestors.push(parentNode);
+    curParentId = parentNode.parentId;
+  }
+
+  const parentWorldMat = new THREE.Matrix4();
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    parentWorldMat.multiply(buildLocalMatrix(ancestors[i]));
+  }
+
+  const nodeLocalMat = buildLocalMatrix(node);
+  const nodeWorldMat = parentWorldMat.clone().multiply(nodeLocalMat);
+
+  // World origin (0,0,0) expressed in node's local space = shift to apply to node.pivot
+  const invNodeWorld = nodeWorldMat.clone().invert();
+  const deltaLocalVec = new THREE.Vector3(0, 0, 0).applyMatrix4(invNodeWorld);
+
+  // World origin (0,0,0) expressed in parent's local space = new node.position (exact [0,0,0] for root parts)
+  const invParentWorld = parentWorldMat.clone().invert();
+  const nextPosVec = node.parentId
+    ? new THREE.Vector3(0, 0, 0).applyMatrix4(invParentWorld)
+    : new THREE.Vector3(0, 0, 0);
+
+  const clean = (v: number): number => {
+    const r = parseFloat(v.toFixed(2));
+    return Object.is(r, -0) ? 0 : r;
+  };
+
+  const nextPosition: [number, number, number] = [
+    clean(nextPosVec.x),
+    clean(nextPosVec.y),
+    clean(nextPosVec.z),
+  ];
+  const nextPivot: [number, number, number] = [
+    clean(node.pivot[0] + deltaLocalVec.x),
+    clean(node.pivot[1] + deltaLocalVec.y),
+    clean(node.pivot[2] + deltaLocalVec.z),
+  ];
+  const pivotDeltaLocal: [number, number, number] = [
+    clean(nextPivot[0] - node.pivot[0]),
+    clean(nextPivot[1] - node.pivot[1]),
+    clean(nextPivot[2] - node.pivot[2]),
+  ];
+  const posDeltaParent: [number, number, number] = [
+    clean(nextPosition[0] - node.position[0]),
+    clean(nextPosition[1] - node.position[1]),
+    clean(nextPosition[2] - node.position[2]),
+  ];
+
+  const changed =
+    Math.abs(posDeltaParent[0]) > 1e-4 ||
+    Math.abs(posDeltaParent[1]) > 1e-4 ||
+    Math.abs(posDeltaParent[2]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[0]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[1]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[2]) > 1e-4;
+
+  return {
+    changed,
+    position: nextPosition,
+    pivot: nextPivot,
+    pivotDeltaLocal,
+    posDeltaParent,
+  };
+}
+
+export type AutoPivotMode = 'center' | 'bottom' | 'top' | 'origin';
+
+/**
+ * Automatically snaps a part's 3D pivot point to:
+ * - 'center': exact 3D geometric center of occupied voxels (or children for controllers)
+ * - 'bottom': horizontal center (X/Z) + bottom Y of occupied voxels
+ * - 'top':    horizontal center (X/Z) + top Y of occupied voxels
+ * - 'origin': World Origin (0, 0, 0)
+ * Voxels, direct children, and animations stay completely stationary in world space.
+ */
+export function computeAutoPivot(
+  node: SceneNode,
+  allNodes: SceneNode[],
+  mode: AutoPivotMode = 'center'
+): AutoPivotOriginResult {
+  if (mode === 'origin') {
+    return computePivotToWorldOrigin(node, allNodes);
+  }
+
+  const clean = (v: number): number => {
+    const r = parseFloat(v.toFixed(2));
+    return Object.is(r, -0) ? 0 : r;
+  };
+
+  if (node.isController) {
+    const directChildren = allNodes.filter(n => n.parentId === node.id);
+    if (directChildren.length === 0) {
+      return computePivotToWorldOrigin(node, allNodes);
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const c of directChildren) {
+      if (c.position[0] < minX) minX = c.position[0];
+      if (c.position[0] > maxX) maxX = c.position[0];
+      if (c.position[1] < minY) minY = c.position[1];
+      if (c.position[1] > maxY) maxY = c.position[1];
+      if (c.position[2] < minZ) minZ = c.position[2];
+      if (c.position[2] > maxZ) maxZ = c.position[2];
+    }
+    const dx = clean((minX + maxX) * 0.5);
+    const dy = clean(
+      mode === 'bottom' ? minY : mode === 'top' ? maxY : (minY + maxY) * 0.5
+    );
+    const dz = clean((minZ + maxZ) * 0.5);
+
+    const deltaVec = new THREE.Vector3(dx, dy, dz);
+    const euler = new THREE.Euler(
+      THREE.MathUtils.degToRad(node.rotation[0]),
+      THREE.MathUtils.degToRad(node.rotation[1]),
+      THREE.MathUtils.degToRad(node.rotation[2]),
+      'XYZ'
+    );
+    deltaVec.applyEuler(euler);
+
+    const nextPosition: [number, number, number] = [
+      clean(node.position[0] + deltaVec.x),
+      clean(node.position[1] + deltaVec.y),
+      clean(node.position[2] + deltaVec.z),
+    ];
+    const posDeltaParent: [number, number, number] = [
+      clean(nextPosition[0] - node.position[0]),
+      clean(nextPosition[1] - node.position[1]),
+      clean(nextPosition[2] - node.position[2]),
+    ];
+    const pivotDeltaLocal: [number, number, number] = [dx, dy, dz];
+    const changed =
+      Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4;
+
+    return {
+      changed,
+      position: nextPosition,
+      pivot: [...node.pivot] as [number, number, number],
+      pivotDeltaLocal,
+      posDeltaParent,
+    };
+  }
+
+  const [W, H, D] = node.size;
+  const WH = W * H;
+  let minX = W;
+  let maxX = -1;
+  let minY = H;
+  let maxY = -1;
+  let minZ = D;
+  let maxZ = -1;
+
+  for (let z = 0; z < D; z++) {
+    const zOff = z * WH;
+    for (let y = 0; y < H; y++) {
+      const yzOff = zOff + y * W;
+      for (let x = 0; x < W; x++) {
+        if (node.voxels[yzOff + x] !== 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+    }
+  }
+
+  const hasVoxels = maxX >= 0;
+  const targetX = hasVoxels ? (minX + maxX + 1) * 0.5 : W * 0.5;
+  const targetZ = hasVoxels ? (minZ + maxZ + 1) * 0.5 : D * 0.5;
+  const targetY =
+    mode === 'bottom'
+      ? hasVoxels
+        ? minY
+        : 0
+      : mode === 'top'
+        ? hasVoxels
+          ? maxY + 1
+          : H
+        : hasVoxels
+          ? (minY + maxY + 1) * 0.5
+          : H * 0.5;
+
+  const comp = computePivotWithCompensation(
+    node.position,
+    node.rotation,
+    node.pivot,
+    [targetX, targetY, targetZ]
+  );
+
+  const nextPosition: [number, number, number] = [
+    clean(comp.position[0]),
+    clean(comp.position[1]),
+    clean(comp.position[2]),
+  ];
+  const nextPivot: [number, number, number] = [
+    clean(comp.pivot[0]),
+    clean(comp.pivot[1]),
+    clean(comp.pivot[2]),
+  ];
+  const pivotDeltaLocal: [number, number, number] = [
+    clean(nextPivot[0] - node.pivot[0]),
+    clean(nextPivot[1] - node.pivot[1]),
+    clean(nextPivot[2] - node.pivot[2]),
+  ];
+  const posDeltaParent: [number, number, number] = [
+    clean(nextPosition[0] - node.position[0]),
+    clean(nextPosition[1] - node.position[1]),
+    clean(nextPosition[2] - node.position[2]),
+  ];
+
+  const changed =
+    Math.abs(posDeltaParent[0]) > 1e-4 ||
+    Math.abs(posDeltaParent[1]) > 1e-4 ||
+    Math.abs(posDeltaParent[2]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[0]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[1]) > 1e-4 ||
+    Math.abs(pivotDeltaLocal[2]) > 1e-4;
+
+  return {
+    changed,
+    position: nextPosition,
+    pivot: nextPivot,
+    pivotDeltaLocal,
+    posDeltaParent,
+  };
+}
+
 /**
  * Picks a slightly jittered shade from the active palette (matching closest lightness-shifted RGB)
  * so Paint Color Jitter adds organic micro-variation without creating new palette entries.

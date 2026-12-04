@@ -77,6 +77,8 @@ import {
   getTimeOfDayPhaseLabel,
 } from '../utils/atmosphere';
 import { BIOME_PRESETS, DEFAULT_AUTO_BIOME_CONFIG } from '../utils/biomePainter';
+import { CollapsibleSection } from './CollapsibleSection';
+import { ScrubNumberInput } from './ScrubNumberInput';
 import {
   Paintbrush,
   Mountain,
@@ -147,11 +149,13 @@ import { sounds } from '../utils/audio';
 import { hexToRgb, resolveMaterialType } from '../utils/palette';
 import { getPanoramaDimensions, getRenderExportDimensions, GRADIENT_PRESETS } from '../utils/renderConfig';
 import {
+  computeOccupiedVoxelBounds,
   formatMetersFixed,
   formatMetricCompact,
   getUnitScaleConfig,
   UNIT_SCALE_PRESETS,
 } from '../utils/units';
+import { computePivotWithCompensation } from '../utils/volumeOperations';
 
 interface NumericFieldProps {
   value: number;
@@ -322,6 +326,7 @@ interface ToolPropertiesPanelProps {
     rot: [number, number, number],
     pivot?: [number, number, number]
   ) => void;
+  onAutoPivotToOrigin?: (nodeId?: string, mode?: 'center' | 'bottom' | 'top' | 'origin') => void;
   onInsertKeyframe: () => void;
   onDeleteKeyframe: () => void;
   onMoveKeyframe: (fromTime: number, toTime: number) => number;
@@ -469,6 +474,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   onAddRootNode,
   onRenameNode,
   onUpdateNodeTransform,
+  onAutoPivotToOrigin,
   onInsertKeyframe,
   onDeleteKeyframe,
   onMoveKeyframe,
@@ -1849,12 +1855,13 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 )}
 
                 {/* 3D Selection Tools Strip (Box / Magic Wand / Color) */}
-                <div className="pt-2 border-t border-[#2a2e36] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                      3D Selection
-                    </span>
-                    {selectionCount > 0 ? (
+                <CollapsibleSection
+                  id="edit_selection"
+                  title="3D Selection"
+                  defaultOpen={true}
+                  className="pt-2 border-t border-[#2a2e36]"
+                  rightContent={
+                    selectionCount > 0 ? (
                       <div className="flex items-center space-x-1.5">
                         <span className="text-[10px] font-mono text-sky-400 font-semibold">
                           {selectionCount.toLocaleString()} vx
@@ -1870,8 +1877,10 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       </div>
                     ) : (
                       <span className="text-[9px] font-mono text-zinc-600">Shift+Add · Alt-Sub</span>
-                    )}
-                  </div>
+                    )
+                  }
+                >
+                  <div className="space-y-2">
 
                   <div className="grid grid-cols-3 gap-1">
                     {([
@@ -2014,18 +2023,22 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       )}
                     </div>
                   )}
-                </div>
+                  </div>
+                </CollapsibleSection>
 
                 {/* Volume Tools (MagicaVoxel-style 1-Click Node / Selection Transforms) */}
-                <div className="pt-2 border-t border-[#2a2e36] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                      Volume Tools
-                    </span>
+                <CollapsibleSection
+                  id="edit_volume_tools"
+                  title="Volume Tools"
+                  defaultOpen={true}
+                  className="pt-2 border-t border-[#2a2e36]"
+                  rightContent={
                     <span className={`text-[9px] font-mono ${selectionCount > 0 ? 'text-sky-400' : 'text-zinc-500'}`}>
                       {selectionCount > 0 ? 'SELECTION' : 'ACTIVE NODE'}
                     </span>
-                  </div>
+                  }
+                >
+                  <div className="space-y-2">
 
                   {/* Rotate 90° & Flip rows */}
                   <div className="space-y-1">
@@ -2180,17 +2193,18 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                       {volumeFeedback}
                     </div>
                   )}
-                </div>
+                  </div>
+                </CollapsibleSection>
 
                 {/* MV-5: 3D Pattern / Stamp Brush */}
                 {onCaptureStamp && (
-                  <div className="pt-2 border-t border-[#2a2e36] space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                        <Stamp className="w-3 h-3 text-zinc-500" />
-                        <span>3D Pattern Stamp</span>
-                      </span>
-                      {editTool === 'stamp' && (
+                  <CollapsibleSection
+                    id="edit_pattern_stamp"
+                    title="3D Pattern Stamp"
+                    defaultOpen={false}
+                    className="pt-2 border-t border-[#2a2e36]"
+                    rightContent={
+                      editTool === 'stamp' ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -2202,8 +2216,12 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         >
                           Rot {(stampRotation % 4) * 90}° (R)
                         </button>
-                      )}
-                    </div>
+                      ) : stamps.length > 0 ? (
+                        <span className="font-mono text-[9px] text-zinc-500">{stamps.length}</span>
+                      ) : undefined
+                    }
+                  >
+                    <div className="space-y-2">
 
                     <div className="grid grid-cols-2 gap-1">
                       <button
@@ -2277,7 +2295,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                         })}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </CollapsibleSection>
                 )}
 
                 {/* MV-6: 2D Slice / Layer Editing */}
@@ -2292,18 +2311,20 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           : 0;
                   const clampedLayer = Math.max(0, Math.min(maxAxisIdx, sliceSettings.layer));
                   return (
-                    <div className="pt-2 border-t border-[#2a2e36] space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
-                          <Layers className="w-3 h-3 text-cyan-400" />
-                          <span>2D Slice / Layer</span>
-                        </span>
-                        {sliceSettings.axis !== 'off' && (
+                    <CollapsibleSection
+                      id="edit_slice_layer"
+                      title="2D Slice / Layer"
+                      defaultOpen={false}
+                      className="pt-2 border-t border-[#2a2e36]"
+                      rightContent={
+                        sliceSettings.axis !== 'off' ? (
                           <span className="font-mono text-[10px] text-cyan-300 font-semibold">
                             {sliceSettings.axis.toUpperCase()} ≤ {clampedLayer}
                           </span>
-                        )}
-                      </div>
+                        ) : undefined
+                      }
+                    >
+                      <div className="space-y-2">
 
                       <div className="grid grid-cols-4 gap-1">
                         {(['off', 'x', 'y', 'z'] as SliceAxis[]).map(ax => {
@@ -2364,7 +2385,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           />
                         </div>
                       )}
-                    </div>
+                      </div>
+                    </CollapsibleSection>
                   );
                 })()}
 
@@ -3216,29 +3238,32 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                               { axis: 'X', color: 'text-red-400' },
                               { axis: 'Y', color: 'text-emerald-400' },
                               { axis: 'Z', color: 'text-sky-400' },
-                            ] as const).map(({ axis, color }, i) => (
-                              <div key={axis} className="space-y-0.5">
-                                <span className={`text-[9px] font-mono font-semibold ${color} block`}>{axis}</span>
-                                <NumericField
+                            ] as const).map(({ axis, color }, i) => {
+                              const vpm = getUnitScaleConfig(renderSettings.unitScale).voxelsPerMeter;
+                              return (
+                                <ScrubNumberInput
+                                  key={axis}
+                                  label={axis}
+                                  labelClassName={`font-semibold ${color}`}
                                   value={activeNode.position[i]}
                                   step={0.5}
                                   decimals={2}
-                                  liveCommit={true}
-                                  className="w-full"
-                                  title={(() => {
-                                    const vpm = getUnitScaleConfig(renderSettings.unitScale).voxelsPerMeter;
-                                    return vpm
-                                      ? `Position ${axis} in voxels (${formatMetersFixed(activeNode.position[i], vpm)})`
-                                      : `Position ${axis} in voxels`;
-                                  })()}
-                                  onCommit={(nextVal) => {
+                                  dragSensitivity={0.25}
+                                  className="justify-between py-1"
+                                  inputClassName="w-full min-w-0"
+                                  title={
+                                    vpm
+                                      ? `Drag ${axis} to scrub (${formatMetersFixed(activeNode.position[i], vpm)})`
+                                      : `Drag ${axis} to scrub position (Shift = fine)`
+                                  }
+                                  onChange={(nextVal) => {
                                     const newPos = [...activeNode.position] as [number, number, number];
                                     newPos[i] = nextVal;
                                     onUpdateNodeTransform(activeNode.id, newPos, activeNode.rotation);
                                   }}
                                 />
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                           {(() => {
                             const vpm = getUnitScaleConfig(renderSettings.unitScale).voxelsPerMeter;
@@ -3249,6 +3274,100 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                               </div>
                             );
                           })()}
+                        </div>
+
+                        {/* Auto Pivot Point Presets (0,0,0 Origin, Center, Bottom, Top) */}
+                        <div className="pt-2.5 border-t border-[#2a2e36] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold flex items-center space-x-1">
+                              <Crosshair className="w-3 h-3 text-amber-400" />
+                              <span>Pivot Point</span>
+                            </span>
+                            <span className="font-mono text-[9px] text-zinc-500">
+                              {activeNode.pivot[0]}, {activeNode.pivot[1]}, {activeNode.pivot[2]}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1">
+                            {onAutoPivotToOrigin ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onAutoPivotToOrigin(activeNode.id, 'center')}
+                                  className="py-1 text-[10px] font-medium bg-[#221d14] hover:bg-[#332919] border border-amber-500/50 hover:border-amber-400 text-amber-300 hover:text-amber-200 transition"
+                                  title="Auto Pivot → Exact 3D Center of Part (keeps voxels, children & animations stationary)"
+                                >
+                                  Auto
+                                </button>
+                                {(
+                                  [
+                                    { id: 'bottom', label: 'Bottom', tip: 'Pivot → Bottom Center of Part' },
+                                    { id: 'top', label: 'Top', tip: 'Pivot → Top Center of Part' },
+                                    { id: 'origin', label: '0,0,0', tip: 'Pivot → World Origin (0, 0, 0)' },
+                                  ] as const
+                                ).map(preset => (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={() => onAutoPivotToOrigin(activeNode.id, preset.id)}
+                                    className="py-1 text-[10px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-300 hover:text-[#4da3ff] transition"
+                                    title={`${preset.tip} (keeps voxels, children & animations stationary)`}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                ))}
+                              </>
+                            ) : (
+                              !activeNode.isController &&
+                              ([
+                                { id: 'center', label: 'Center' },
+                                { id: 'bottom', label: 'Bottom' },
+                                { id: 'top', label: 'Top' },
+                              ] as const).map(preset => (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const bounds = computeOccupiedVoxelBounds(activeNode.voxels, activeNode.size);
+                                    const cx = bounds
+                                      ? (bounds.minX + bounds.maxX + 1) * 0.5
+                                      : activeNode.size[0] * 0.5;
+                                    const cz = bounds
+                                      ? (bounds.minZ + bounds.maxZ + 1) * 0.5
+                                      : activeNode.size[2] * 0.5;
+                                    const cy =
+                                      preset.id === 'bottom'
+                                        ? bounds
+                                          ? bounds.minY
+                                          : 0
+                                        : preset.id === 'top'
+                                          ? bounds
+                                            ? bounds.maxY + 1
+                                            : activeNode.size[1]
+                                          : bounds
+                                            ? (bounds.minY + bounds.maxY + 1) * 0.5
+                                            : activeNode.size[1] * 0.5;
+                                    const comp = computePivotWithCompensation(
+                                      activeNode.position,
+                                      activeNode.rotation,
+                                      activeNode.pivot,
+                                      [cx, cy, cz]
+                                    );
+                                    onUpdateNodeTransform(
+                                      activeNode.id,
+                                      comp.position,
+                                      activeNode.rotation,
+                                      comp.pivot
+                                    );
+                                    sounds.playClick();
+                                  }}
+                                  className="py-1 text-[10px] bg-[#121418] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-zinc-300 hover:text-[#4da3ff] transition"
+                                  title={`Set Pivot to ${preset.label} (keeps voxels stationary)`}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))
+                            )}
+                          </div>
                         </div>
 
                         {/* Keyframes & Repositioning */}
