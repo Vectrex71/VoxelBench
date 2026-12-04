@@ -273,6 +273,8 @@ interface ToolPropertiesPanelProps {
   persona: WorkspacePersona;
   editTool: EditTool;
   onSelectEditTool: (t: EditTool) => void;
+  brushAction?: 'add' | 'erase';
+  onChangeBrushAction?: (action: 'add' | 'erase') => void;
   selectionMode: SelectionMode;
   onSelectSelectionMode: (mode: SelectionMode) => void;
   selectionCount: number;
@@ -428,6 +430,8 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
   persona,
   editTool,
   onSelectEditTool,
+  brushAction = 'add',
+  onChangeBrushAction,
   selectionMode,
   onSelectSelectionMode,
   selectionCount,
@@ -1266,6 +1270,49 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                     ))}
                   </div>
                 </div>
+
+                {/* Single-Voxel Brush Action: Add vs Erase (highlights exact target voxel in red) */}
+                {editTool === 'brush' && onChangeBrushAction && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#2a2e36]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                        Voxel Action
+                      </span>
+                      <span className={`text-[9px] font-mono ${brushAction === 'erase' ? 'text-red-400' : 'text-[#4da3ff]'}`}>
+                        {brushAction === 'erase' ? 'ERASE TARGET (RED)' : 'ADD + RED TARGET'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                      {([
+                        { id: 'add', label: 'Add (LMB)' },
+                        { id: 'erase', label: 'Erase (LMB)' },
+                      ] as const).map(a => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeBrushAction(a.id);
+                            sounds.playClick();
+                          }}
+                          className={`py-1 border-r last:border-r-0 border-[#2a2e36] transition-colors ${
+                            brushAction === a.id
+                              ? a.id === 'erase'
+                                ? 'bg-[#3b1f24] text-[#f87171] font-semibold'
+                                : 'bg-[#253244] text-white font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] leading-snug text-zinc-400 bg-[#121418] border border-[#242830] px-2 py-1">
+                      {brushAction === 'erase'
+                        ? 'Click deletes the glowing red voxel directly under your cursor (Hold Alt to place).'
+                        : 'LMB places at the blue ghost · RMB or Alt+LMB deletes the red-outlined voxel.'}
+                    </p>
+                  </div>
+                )}
 
                 {/* Box / Rectangle Tool Controls (MagicaVoxel-style Drag or Fixed Stamp) */}
                 {editTool === 'box' && (

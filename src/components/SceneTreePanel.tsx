@@ -39,6 +39,7 @@ import {
   Check,
   Pencil,
   Flame,
+  X,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import {
@@ -59,8 +60,8 @@ interface SceneTreePanelProps {
   onToggleIsolateNode?: (id: string) => void;
   onSelectNode: (id: string) => void;
   onRenameNode?: (id: string, name: string) => void;
-  onAddChildNode: (parentId: string) => void;
-  onAddRootNode: () => void;
+  onAddChildNode: (parentId: string, options?: { name?: string; size?: [number, number, number] }) => void;
+  onAddRootNode: (options?: { name?: string; size?: [number, number, number]; placeOnActive?: boolean }) => void;
   onAddControllerNode?: () => void;
   onDuplicateLinkedNode?: (id: string) => void;
   onSetNodeParent?: (nodeId: string, parentId: string | null) => void;
@@ -72,6 +73,7 @@ interface SceneTreePanelProps {
     rot: [number, number, number],
     pivot?: [number, number, number]
   ) => void;
+  onResizeNode?: (nodeId: string, size: [number, number, number]) => void;
   onFitPartBounds?: (nodeId?: string) => void;
   onFitAllPartsBounds?: () => void;
   onAutoPivotToOrigin?: (nodeId?: string, mode?: 'center' | 'bottom' | 'top' | 'origin') => void;
@@ -103,6 +105,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   onDeleteNode,
   onToggleNodeVisibility,
   onUpdateNodeTransform,
+  onResizeNode,
   onFitPartBounds,
   onFitAllPartsBounds,
   onAutoPivotToOrigin,
@@ -155,11 +158,84 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const flyoutRef = useRef<HTMLDivElement | null>(null);
 
+  const [newPartPopover, setNewPartPopover] = useState<{ mode: 'root' | 'child'; parentId?: string } | null>(null);
+  const [newPartName, setNewPartName] = useState('New Object');
+  const [newPartSize, setNewPartSize] = useState<[string, string, string]>(['32', '32', '32']);
+  const [newPartPlaceOnActive, setNewPartPlaceOnActive] = useState(true);
+  const [gridDraft, setGridDraft] = useState<[string, string, string]>(['32', '32', '32']);
+
   const activeNode = nodes.find(n => n.id === activeNodeId) || nodes[0];
   const activeOccupiedBounds = useMemo(() => {
     if (!activeNode || activeNode.isController || activeNode.voxels.length === 0) return null;
     return computeOccupiedVoxelBounds(activeNode.voxels, activeNode.size);
   }, [activeNode?.id, activeNode?.voxels, activeNode?.voxelVersion, activeNode?.size, activeNode?.isController]);
+
+  useEffect(() => {
+    if (activeNode && !activeNode.isController) {
+      setGridDraft([
+        String(activeNode.size[0]),
+        String(activeNode.size[1]),
+        String(activeNode.size[2]),
+      ]);
+    }
+  }, [activeNode?.id, activeNode?.size[0], activeNode?.size[1], activeNode?.size[2], activeNode?.isController]);
+
+  const openNewPartCreator = (mode: 'root' | 'child', parentId?: string) => {
+    if (mode === 'child' && parentId) {
+      const parent = nodes.find(n => n.id === parentId);
+      setNewPartName(parent ? `${parent.name} Child` : 'Child Part');
+      setNewPartSize(['16', '16', '16']);
+      setNewPartPopover({ mode: 'child', parentId });
+    } else {
+      setNewPartName('New Object');
+      setNewPartPlaceOnActive(Boolean(activeOccupiedBounds));
+      setNewPartPopover(prev => (prev?.mode === 'root' ? null : { mode: 'root' }));
+    }
+    sounds.playClick();
+  };
+
+  const commitNewPartCreator = () => {
+    if (!newPartPopover) return;
+    const parseAxis = (raw: string, fallback: number) => {
+      const n = parseInt(raw, 10);
+      return Math.max(4, Math.min(256, Number.isFinite(n) ? n : fallback));
+    };
+    const w = parseAxis(newPartSize[0], newPartPopover.mode === 'child' ? 16 : 32);
+    const h = parseAxis(newPartSize[1], newPartPopover.mode === 'child' ? 16 : 32);
+    const d = parseAxis(newPartSize[2], newPartPopover.mode === 'child' ? 16 : 32);
+    setNewPartSize([String(w), String(h), String(d)]);
+
+    if (newPartPopover.mode === 'child' && newPartPopover.parentId) {
+      const pid = newPartPopover.parentId;
+      setCollapsedGroupIds(prev => {
+        if (!prev.has(pid)) return prev;
+        const next = new Set(prev);
+        next.delete(pid);
+        return next;
+      });
+      onAddChildNode(pid, { name: newPartName.trim() || undefined, size: [w, h, d] });
+    } else {
+      onAddRootNode({
+        name: newPartName.trim() || 'New Object',
+        size: [w, h, d],
+        placeOnActive: Boolean(newPartPlaceOnActive && activeNode && !activeNode.isController),
+      });
+    }
+    setNewPartPopover(null);
+  };
+
+  const commitGridResize = () => {
+    if (!activeNode || activeNode.isController || !onResizeNode) return;
+    const parseAxis = (raw: string, fallback: number) => {
+      const n = parseInt(raw, 10);
+      return Math.max(4, Math.min(256, Number.isFinite(n) ? n : fallback));
+    };
+    const w = parseAxis(gridDraft[0], activeNode.size[0]);
+    const h = parseAxis(gridDraft[1], activeNode.size[1]);
+    const d = parseAxis(gridDraft[2], activeNode.size[2]);
+    setGridDraft([String(w), String(h), String(d)]);
+    onResizeNode(activeNode.id, [w, h, d]);
+  };
 
   const activeHasEmptyPadding = Boolean(
     activeNode &&
@@ -597,12 +673,13 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
             )}
 
             <button
-              onClick={() => {
-                onAddRootNode();
-                sounds.playClick();
-              }}
-              className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] hover:border-[#3c424e] text-[10px] text-zinc-300 transition"
-              title="Add Voxel Object"
+              onClick={() => openNewPartCreator('root')}
+              className={`flex items-center space-x-1 px-1.5 py-0.5 border text-[10px] transition ${
+                newPartPopover?.mode === 'root'
+                  ? 'bg-[#253244] border-[#4da3ff] text-white'
+                  : 'bg-[#1f2229] hover:bg-[#282c35] border-[#2a2e36] hover:border-[#3c424e] text-zinc-300'
+              }`}
+              title="Add Voxel Part with Custom Size (W × H × D)"
             >
               <Plus className="w-3 h-3 text-[#4da3ff]" />
               <span>Part</span>
@@ -617,6 +694,152 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
             </button>
           </div>
         </div>
+
+      {/* Custom New Part / Child Creator Popover */}
+      {newPartPopover && (() => {
+        const parseDim = (s: string, fb: number) => {
+          const n = parseInt(s, 10);
+          return Math.max(4, Math.min(256, Number.isFinite(n) ? n : fb));
+        };
+        const previewW = parseDim(newPartSize[0], 32);
+        const previewH = parseDim(newPartSize[1], 32);
+        const previewD = parseDim(newPartSize[2], 32);
+        const scaleCfg = getUnitScaleConfig(unitScale);
+        const vpm = scaleCfg.voxelsPerMeter;
+        const parentNode = newPartPopover.parentId
+          ? nodes.find(n => n.id === newPartPopover.parentId)
+          : null;
+        return (
+          <div
+            className="mx-2 mt-2 p-2.5 bg-[#121418] border border-[#4da3ff]/70 space-y-2 shrink-0"
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') setNewPartPopover(null);
+              if (e.key === 'Enter') commitNewPartCreator();
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#4da3ff] truncate">
+                {newPartPopover.mode === 'child'
+                  ? `New Child · ${parentNode?.name || 'Parent'}`
+                  : 'New Part'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setNewPartPopover(null)}
+                className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
+                title="Close"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+
+            <input
+              autoFocus
+              type="text"
+              value={newPartName}
+              onChange={(e) => setNewPartName(e.target.value)}
+              placeholder="Part Name (e.g. Bed)"
+              className="w-full bg-[#181a1f] border border-[#2a2e36] focus:border-[#4da3ff] text-zinc-100 text-[11px] px-2 py-1 outline-none"
+            />
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[9px] text-zinc-400">
+                <span className="uppercase tracking-wider">Grid Size (4–256)</span>
+                <span className="font-mono text-zinc-500">
+                  {vpm ? formatMetricDimensions([previewW, previewH, previewD], vpm) : `${previewW}×${previewH}×${previewD}`}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {([
+                  { label: 'W', idx: 0, color: 'text-red-400/90' },
+                  { label: 'H', idx: 1, color: 'text-emerald-400/90' },
+                  { label: 'D', idx: 2, color: 'text-sky-400/90' },
+                ] as const).map(({ label, idx, color }) => (
+                  <label
+                    key={label}
+                    className="flex items-center bg-[#181a1f] border border-[#2a2e36] focus-within:border-[#4da3ff] px-1.5 py-0.5"
+                  >
+                    <span className={`text-[9px] font-mono font-semibold mr-1 ${color}`}>{label}</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={256}
+                      value={newPartSize[idx]}
+                      onChange={(e) => {
+                        const next: [string, string, string] = [...newPartSize] as [string, string, string];
+                        next[idx] = e.target.value;
+                        setNewPartSize(next);
+                      }}
+                      className="w-full bg-transparent text-[11px] font-mono text-zinc-100 outline-none text-right [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-5 gap-1 pt-0.5">
+                {([
+                  { label: '16³', sz: ['16', '16', '16'] },
+                  { label: '32³', sz: ['32', '32', '32'] },
+                  { label: '48×24', sz: ['48', '24', '64'] },
+                  { label: '64³', sz: ['64', '64', '64'] },
+                  { label: '128³', sz: ['128', '128', '128'] },
+                ] as const).map((preset) => {
+                  const isMatch =
+                    newPartSize[0] === preset.sz[0] &&
+                    newPartSize[1] === preset.sz[1] &&
+                    newPartSize[2] === preset.sz[2];
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setNewPartSize([preset.sz[0], preset.sz[1], preset.sz[2]])}
+                      className={`py-0.5 text-[9px] font-mono border transition ${
+                        isMatch
+                          ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
+                          : 'bg-[#181a1f] hover:bg-[#1f2229] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title={`Set grid to ${preset.sz[0]}×${preset.sz[1]}×${preset.sz[2]}`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {newPartPopover.mode === 'root' && activeNode && !activeNode.isController && (
+              <label className="flex items-center space-x-1.5 text-[10px] text-zinc-300 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={newPartPlaceOnActive}
+                  onChange={(e) => setNewPartPlaceOnActive(e.target.checked)}
+                  className="accent-[#4da3ff] cursor-pointer"
+                />
+                <span className="truncate" title={`Spawn flush on top of "${activeNode.name}" instead of World Origin (0,0,0)`}>
+                  Place on top of <span className="text-[#4da3ff]">{activeNode.name}</span>
+                </span>
+              </label>
+            )}
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={commitNewPartCreator}
+                className="flex-1 py-1 bg-[#253244] hover:bg-[#2f4159] border border-[#4da3ff] text-[#7cc0ff] hover:text-white text-[10px] font-semibold transition"
+              >
+                Create ({previewW}×{previewH}×{previewD})
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewPartPopover(null)}
+                className="px-2 py-1 bg-[#181a1f] hover:bg-[#22252c] border border-[#2a2e36] text-[10px] text-zinc-400 hover:text-zinc-200 transition"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Root Drop Target (only visible while dragging a Node or FX Emitter) */}
       {(draggedNodeId || draggedEmitterId) && (
@@ -1033,18 +1256,9 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
             )}
 
             <button
-              onClick={() => {
-                setCollapsedGroupIds(prev => {
-                  if (!prev.has(activeNode.id)) return prev;
-                  const next = new Set(prev);
-                  next.delete(activeNode.id);
-                  return next;
-                });
-                onAddChildNode(activeNode.id);
-                sounds.playClick();
-              }}
+              onClick={() => openNewPartCreator('child', activeNode.id)}
               className="px-1.5 py-0.5 bg-[#1f2229] hover:bg-[#282c35] border border-[#2a2e36] text-[10px] text-zinc-300 hover:text-white shrink-0"
-              title="Add Child Part"
+              title="Add Child Part with Custom Size"
             >
               + Child
             </button>
@@ -1137,19 +1351,81 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
                     )}
                   </div>
                 )}
-                <div className="flex items-center justify-between font-mono">
-                  <span className="text-zinc-500">Grid</span>
-                  {vpm ? (
-                    <span className="text-zinc-300">
-                      {formatMetricDimensions(activeNode.size, vpm)}
-                      <span className="text-zinc-500 ml-1">
-                        ({activeNode.size[0]}×{activeNode.size[1]}×{activeNode.size[2]})
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between font-mono">
+                    <span className="text-zinc-500">Grid</span>
+                    {vpm ? (
+                      <span className="text-zinc-400 text-[9px]">
+                        {formatMetricDimensions(activeNode.size, vpm)}
                       </span>
-                    </span>
-                  ) : (
-                    <span className="text-zinc-300">
+                    ) : (
+                      <span className="text-zinc-500 text-[9px]">4–256 vx</span>
+                    )}
+                  </div>
+                  {onResizeNode ? (() => {
+                    const draftDirty =
+                      parseInt(gridDraft[0], 10) !== activeNode.size[0] ||
+                      parseInt(gridDraft[1], 10) !== activeNode.size[1] ||
+                      parseInt(gridDraft[2], 10) !== activeNode.size[2];
+                    return (
+                      <div
+                        className="flex items-center gap-1"
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Enter') commitGridResize();
+                          if (e.key === 'Escape') {
+                            setGridDraft([
+                              String(activeNode.size[0]),
+                              String(activeNode.size[1]),
+                              String(activeNode.size[2]),
+                            ]);
+                          }
+                        }}
+                      >
+                        {([
+                          { label: 'W', idx: 0, color: 'text-red-400/80' },
+                          { label: 'H', idx: 1, color: 'text-emerald-400/80' },
+                          { label: 'D', idx: 2, color: 'text-sky-400/80' },
+                        ] as const).map(({ label, idx, color }) => (
+                          <label
+                            key={label}
+                            className="flex-1 min-w-0 flex items-center bg-[#181a1f] border border-[#2a2e36] focus-within:border-[#4da3ff] px-1 py-0.5"
+                            title={`Resize Part ${label === 'W' ? 'Width (X)' : label === 'H' ? 'Height (Y)' : 'Depth (Z)'} (4–256 vx)`}
+                          >
+                            <span className={`text-[9px] font-mono mr-0.5 ${color}`}>{label}</span>
+                            <input
+                              type="number"
+                              min={4}
+                              max={256}
+                              value={gridDraft[idx]}
+                              onChange={(e) => {
+                                const next: [string, string, string] = [...gridDraft] as [string, string, string];
+                                next[idx] = e.target.value;
+                                setGridDraft(next);
+                              }}
+                              className="w-full min-w-0 bg-transparent text-[10px] font-mono text-zinc-100 outline-none text-right [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                          </label>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={commitGridResize}
+                          disabled={!draftDirty}
+                          className={`px-1.5 py-0.5 border text-[9px] font-medium shrink-0 transition ${
+                            draftDirty
+                              ? 'bg-[#253244] hover:bg-[#2f4159] border-[#4da3ff] text-[#7cc0ff] hover:text-white cursor-pointer'
+                              : 'bg-[#181a1f] border-[#2a2e36] text-zinc-600 cursor-default'
+                          }`}
+                          title="Apply new W × H × D grid bounds (Enter)"
+                        >
+                          Set
+                        </button>
+                      </div>
+                    );
+                  })() : (
+                    <div className="flex items-center justify-end font-mono text-zinc-300">
                       {activeNode.size[0]}×{activeNode.size[1]}×{activeNode.size[2]} vx
-                    </span>
+                    </div>
                   )}
                 </div>
                 {onFitPartBounds && activeOccupiedBounds && (
@@ -1535,18 +1811,11 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setCollapsedGroupIds(prev => {
-                if (!prev.has(flyoutNode.id)) return prev;
-                const next = new Set(prev);
-                next.delete(flyoutNode.id);
-                return next;
-              });
-              onAddChildNode(flyoutNode.id);
               setOpenActionMenu(null);
-              sounds.playClick();
+              openNewPartCreator('child', flyoutNode.id);
             }}
             className="p-1 text-zinc-400 hover:text-[#4da3ff] hover:bg-[#253244] transition"
-            title="Add Child Part"
+            title="Add Child Part with Custom Size"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>

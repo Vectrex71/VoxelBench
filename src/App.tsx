@@ -141,9 +141,11 @@ import {
   invertSelection,
   nudgeSelectedVoxels,
   pasteClipboardIntoNode,
+  resizeNodeVolume,
   selectAllVoxels,
   trimNodeToOccupiedBounds,
 } from './utils/volumeOperations';
+import { computeOccupiedVoxelBounds } from './utils/units';
 import { runBooleanOpAsync, runVolumeOpAsync } from './utils/volumeWorkerClient';
 
 export default function App() {
@@ -289,6 +291,7 @@ export default function App() {
   const [splashPhase, setSplashPhase] = useState<'loading' | 'visible' | 'fading' | 'done'>('done');
   const splashTimersRef = useRef<number[]>([]);
   const [editTool, setEditTool] = useState<EditTool>('brush');
+  const [brushAction, setBrushAction] = useState<'add' | 'erase'>('add');
   const [selectionMode, setSelectionMode] = useState<SelectionMode>('box');
   const [selection, setSelection] = useState<VoxelSelection | null>(null);
   const [clipboard, setClipboard] = useState<VoxelClipboard | null>(null);
@@ -1556,6 +1559,138 @@ export default function App() {
     }
   }, [nodes, activeNodeId, selection, handleModifyNodeVoxels]);
 
+  // Custom Grid Resize: expand or shrink a part's voxel canvas (4–256 per axis) non-destructively
+  const handleResizeNode = useCallback(
+    (targetId: string, targetSize: [number, number, number]) => {
+      const targetNode = nodes.find(n => n.id === targetId);
+      if (!targetNode || targetNode.isController) return;
+
+      const primaryRes = resizeNodeVolume(targetNode, targetSize);
+      if (!primaryRes.changed) {
+        sounds.playTick();
+        showVolumeFeedback(primaryRes.info);
+        return;
+      }
+
+      const linkedId = targetNode.linkedGroupId;
+      const resizeResults = new Map<string, ReturnType<typeof resizeNodeVolume>>();
+      resizeResults.set(targetNode.id, primaryRes);
+
+      if (linkedId) {
+        for (const n of nodes) {
+          if (n.id !== targetNode.id && n.linkedGroupId === linkedId && !n.isController) {
+            const sibRes = resizeNodeVolume(n, targetSize);
+            if (sibRes.changed) resizeResults.set(n.id, sibRes);
+          }
+        }
+      }
+
+      const posDeltaByNode = new Map<string, [number, number, number]>();
+      resizeResults.forEach((r, nId) => {
+        if (
+          Math.abs(r.posDeltaParent[0]) > 1e-4 ||
+          Math.abs(r.posDeltaParent[1]) > 1e-4 ||
+          Math.abs(r.posDeltaParent[2]) > 1e-4
+        ) {
+          posDeltaByNode.set(nId, r.posDeltaParent);
+        }
+      });
+
+      const childShiftByNode = new Map<string, [number, number, number]>();
+      for (const n of nodes) {
+        if (!n.parentId) continue;
+        const parentRes = resizeResults.get(n.parentId);
+        if (!parentRes) continue;
+        const [dx, dy, dz] = parentRes.pivotDeltaLocal;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4) {
+          childShiftByNode.set(n.id, [-dx, -dy, -dz]);
+        }
+      }
+
+      const affectedNodes = nodes.filter(n => resizeResults.has(n.id) || childShiftByNode.has(n.id));
+      pushUndoEntry({
+        description: `Resize Grid (${targetNode.name} → ${primaryRes.size[0]}×${primaryRes.size[1]}×${primaryRes.size[2]})`,
+        nodes: createRleSnapshot(affectedNodes),
+      });
+
+      const shiftKfs = (kfs: SceneNode['keyframes'], delta: [number, number, number]) =>
+        kfs.map(kf => ({
+          ...kf,
+          position: [
+            parseFloat((kf.position[0] + delta[0]).toFixed(2)),
+            parseFloat((kf.position[1] + delta[1]).toFixed(2)),
+            parseFloat((kf.position[2] + delta[2]).toFixed(2)),
+          ] as [number, number, number],
+        }));
+
+      setNodes(prev =>
+        prev.map(n => {
+          const res = resizeResults.get(n.id);
+          const childShift = childShiftByNode.get(n.id);
+          if (!res && !childShift) return n;
+
+          let nextPos: [number, number, number] = res ? res.position : n.position;
+          let nextKfs = n.keyframes;
+
+          const selfDelta = posDeltaByNode.get(n.id);
+          if (selfDelta && nextKfs.length > 0) {
+            nextKfs = shiftKfs(nextKfs, selfDelta);
+          }
+          if (childShift) {
+            nextPos = [
+              parseFloat((nextPos[0] + childShift[0]).toFixed(2)),
+              parseFloat((nextPos[1] + childShift[1]).toFixed(2)),
+              parseFloat((nextPos[2] + childShift[2]).toFixed(2)),
+            ];
+            if (nextKfs.length > 0) {
+              nextKfs = shiftKfs(nextKfs, childShift);
+            }
+          }
+
+          return {
+            ...n,
+            voxels: res ? (n.id === targetNode.id ? res.voxels : new Uint8Array(res.voxels)) : n.voxels,
+            size: res ? res.size : n.size,
+            pivot: res ? res.pivot : n.pivot,
+            position: nextPos,
+            keyframes: nextKfs,
+            voxelVersion: res ? (n.voxelVersion ?? 0) + 1 : n.voxelVersion,
+            dirtyChunks: res ? undefined : n.dirtyChunks,
+          };
+        })
+      );
+
+      if (posDeltaByNode.size > 0 || childShiftByNode.size > 0) {
+        setClips(prev =>
+          prev.map(clip => {
+            let touched = false;
+            const nextTracks = { ...clip.tracks };
+            for (const [nId, kfs] of Object.entries(clip.tracks)) {
+              const d1 = posDeltaByNode.get(nId);
+              const d2 = childShiftByNode.get(nId);
+              if (!d1 && !d2) continue;
+              const sumDelta: [number, number, number] = [
+                (d1?.[0] ?? 0) + (d2?.[0] ?? 0),
+                (d1?.[1] ?? 0) + (d2?.[1] ?? 0),
+                (d1?.[2] ?? 0) + (d2?.[2] ?? 0),
+              ];
+              nextTracks[nId] = shiftKfs(kfs, sumDelta);
+              touched = true;
+            }
+            return touched ? { ...clip, tracks: nextTracks } : clip;
+          })
+        );
+      }
+
+      if (selection && resizeResults.has(selection.nodeId)) {
+        setSelection(null);
+      }
+      sounds.playClick();
+      showVolumeFeedback(primaryRes.info);
+    },
+    [nodes, selection, pushUndoEntry, createRleSnapshot, showVolumeFeedback]
+  );
+
   // Auto-Trim / Fit Bounds: shrinks a part's grid tightly to occupied voxels while locking world position & clamping out-of-bounds pivots
   const handleFitPartBounds = useCallback((targetId?: string) => {
     const id = targetId || activeNodeId;
@@ -2284,63 +2419,125 @@ export default function App() {
     sounds.playClick();
   }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
 
-  const handleAddChildNode = useCallback((parentId: string) => {
-    const parent = nodes.find(n => n.id === parentId);
-    if (!parent) return;
+  const handleAddChildNode = useCallback(
+    (parentId: string, options?: { name?: string; size?: [number, number, number] }) => {
+      const parent = nodes.find(n => n.id === parentId);
+      if (!parent) return;
 
-    const newId = `node-part-${Date.now().toString(36)}`;
-    const newNode: SceneNode = {
-      id: newId,
-      name: `${parent.name} Child`,
-      parentId,
-      children: [],
-      size: [16, 16, 16],
-      voxels: new Uint8Array(16 * 16 * 16),
-      position: [0, 8, 0],
-      rotation: [0, 0, 0],
-      pivot: [8, 0, 8],
-      visible: true,
-      locked: false,
-      keyframes: [],
-    };
+      const clampAxis = (v: number, fallback: number) =>
+        Math.max(4, Math.min(256, Math.round(Number.isFinite(v) ? v : fallback)));
+      const w = clampAxis(options?.size?.[0] ?? 16, 16);
+      const h = clampAxis(options?.size?.[1] ?? 16, 16);
+      const d = clampAxis(options?.size?.[2] ?? 16, 16);
+      const partName = options?.name?.trim() || `${parent.name} Child`;
 
-    pushUndoEntry({
-      description: `Add Child Part (${parent.name})`,
-      fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
-    });
-    setNodes(prev => [
-      ...prev.map(n => (n.id === parentId ? { ...n, children: [...n.children, newId] } : n)),
-      newNode,
-    ]);
-    setActiveNodeId(newId);
-    sounds.playClick();
-  }, [nodes, pushUndoEntry, createFullSceneSnapshot]);
+      const newId = `node-part-${Date.now().toString(36)}`;
+      const newNode: SceneNode = {
+        id: newId,
+        name: partName,
+        parentId,
+        children: [],
+        size: [w, h, d],
+        voxels: new Uint8Array(w * h * d),
+        position: [0, 8, 0],
+        rotation: [0, 0, 0],
+        pivot: [Math.round(w / 2), 0, Math.round(d / 2)],
+        visible: true,
+        locked: false,
+        keyframes: [],
+      };
 
-  const handleAddRootNode = useCallback(() => {
-    const newId = `node-root-${Date.now().toString(36)}`;
-    const newNode: SceneNode = {
-      id: newId,
-      name: 'New Object',
-      parentId: null,
-      children: [],
-      size: [32, 32, 32],
-      voxels: new Uint8Array(32 * 32 * 32),
-      position: [0, 0, 0],
-      rotation: [0, 0, 0],
-      pivot: [16, 0, 16],
-      visible: true,
-      locked: false,
-      keyframes: [],
-    };
+      pushUndoEntry({
+        description: `Add Child Part (${partName})`,
+        fullScene: createFullSceneSnapshot(nodes, activeNodeIdRef.current),
+      });
+      setNodes(prev => [
+        ...prev.map(n => (n.id === parentId ? { ...n, children: [...n.children, newId] } : n)),
+        newNode,
+      ]);
+      setActiveNodeId(newId);
+      showVolumeFeedback(`Added "${partName}" (${w}×${h}×${d})`);
+      sounds.playClick();
+    },
+    [nodes, pushUndoEntry, createFullSceneSnapshot, showVolumeFeedback]
+  );
 
-    pushUndoEntry({
-      description: 'Add Object',
-      fullScene: createFullSceneSnapshot(nodesRef.current, activeNodeIdRef.current),
-    });
-    setNodes(prev => [...prev, newNode]);
-    setActiveNodeId(newId);
-    sounds.playClick();
-  }, [pushUndoEntry, createFullSceneSnapshot]);
+  const handleAddRootNode = useCallback(
+    (options?: { name?: string; size?: [number, number, number]; placeOnActive?: boolean }) => {
+      const clampAxis = (v: number, fallback: number) =>
+        Math.max(4, Math.min(256, Math.round(Number.isFinite(v) ? v : fallback)));
+      const w = clampAxis(options?.size?.[0] ?? 32, 32);
+      const h = clampAxis(options?.size?.[1] ?? 32, 32);
+      const d = clampAxis(options?.size?.[2] ?? 32, 32);
+      const partName = options?.name?.trim() || 'New Object';
+
+      let spawnPos: [number, number, number] = [0, 0, 0];
+      if (options?.placeOnActive) {
+        const curNodes = nodesRef.current;
+        const refNode = curNodes.find(n => n.id === activeNodeIdRef.current);
+        if (refNode && !refNode.isController) {
+          // Walk parent positions to get world anchor of active node
+          let worldX = refNode.position[0];
+          let worldY = refNode.position[1];
+          let worldZ = refNode.position[2];
+          let pid = refNode.parentId;
+          const seen = new Set<string>([refNode.id]);
+          while (pid && !seen.has(pid)) {
+            seen.add(pid);
+            const p = curNodes.find(n => n.id === pid);
+            if (!p) break;
+            worldX += p.position[0];
+            worldY += p.position[1];
+            worldZ += p.position[2];
+            pid = p.parentId;
+          }
+          const occ = computeOccupiedVoxelBounds(refNode.voxels, refNode.size);
+          if (occ) {
+            const centerLocalX = (occ.minX + occ.maxX + 1) * 0.5 - refNode.pivot[0];
+            const topLocalY = occ.maxY + 1 - refNode.pivot[1];
+            const centerLocalZ = (occ.minZ + occ.maxZ + 1) * 0.5 - refNode.pivot[2];
+            spawnPos = [
+              Math.round(worldX + centerLocalX),
+              Math.round(worldY + topLocalY),
+              Math.round(worldZ + centerLocalZ),
+            ];
+          } else {
+            spawnPos = [
+              Math.round(worldX + refNode.size[0] * 0.5 - refNode.pivot[0]),
+              Math.round(worldY + refNode.size[1] - refNode.pivot[1]),
+              Math.round(worldZ + refNode.size[2] * 0.5 - refNode.pivot[2]),
+            ];
+          }
+        }
+      }
+
+      const newId = `node-root-${Date.now().toString(36)}`;
+      const newNode: SceneNode = {
+        id: newId,
+        name: partName,
+        parentId: null,
+        children: [],
+        size: [w, h, d],
+        voxels: new Uint8Array(w * h * d),
+        position: spawnPos,
+        rotation: [0, 0, 0],
+        pivot: [Math.round(w / 2), 0, Math.round(d / 2)],
+        visible: true,
+        locked: false,
+        keyframes: [],
+      };
+
+      pushUndoEntry({
+        description: `Add Part (${partName} ${w}×${h}×${d})`,
+        fullScene: createFullSceneSnapshot(nodesRef.current, activeNodeIdRef.current),
+      });
+      setNodes(prev => [...prev, newNode]);
+      setActiveNodeId(newId);
+      showVolumeFeedback(`Added "${partName}" (${w}×${h}×${d})`);
+      sounds.playClick();
+    },
+    [pushUndoEntry, createFullSceneSnapshot, showVolumeFeedback]
+  );
 
   // VE-4: Duplicate Linked Instance (Prefabs — voxel edits sync live across linked group)
   const handleDuplicateLinkedNode = useCallback(
@@ -4847,6 +5044,7 @@ export default function App() {
             palette={palette}
             persona={persona}
             editTool={editTool}
+            brushAction={brushAction}
             selectionMode={selectionMode}
             selection={selection}
             onChangeSelection={setSelection}
@@ -5143,6 +5341,7 @@ export default function App() {
             onDeleteNode={handleDeleteNode}
             onToggleNodeVisibility={handleToggleNodeVisibility}
             onUpdateNodeTransform={handleUpdateNodeTransform}
+            onResizeNode={handleResizeNode}
             onFitPartBounds={handleFitPartBounds}
             onFitAllPartsBounds={handleFitAllPartsBounds}
             onAutoPivotToOrigin={handleAutoPivotToOrigin}
@@ -5163,6 +5362,8 @@ export default function App() {
           <ToolPropertiesPanel
             persona={persona}
             editTool={editTool}
+            brushAction={brushAction}
+            onChangeBrushAction={setBrushAction}
             onSelectEditTool={setEditTool}
             selectionMode={selectionMode}
             onSelectSelectionMode={(mode) => {

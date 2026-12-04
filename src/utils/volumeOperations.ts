@@ -1904,4 +1904,192 @@ export function booleanNodesOperation(
   };
 }
 
+/**
+ * Resize a Part's voxel grid to custom [W, H, D] dimensions (4–256 per axis).
+ * - Empty parts cleanly recenter their pivot to [round(W/2), 0, round(D/2)] while keeping world position.
+ * - Occupied parts preserve existing voxels bottom-aligned (Y=0) & horizontally centered (X/Z),
+ *   shifting pivot to lock world coordinates and clamping offsets so voxels are preserved whenever they fit.
+ */
+export function resizeNodeVolume(
+  node: SceneNode,
+  targetSize: [number, number, number]
+): SmartTrimResult {
+  const [W, H, D] = node.size;
+  const clampAxis = (v: number, fallback: number) =>
+    Math.max(4, Math.min(256, Math.round(Number.isFinite(v) ? v : fallback)));
+
+  const newW = clampAxis(targetSize[0], W);
+  const newH = clampAxis(targetSize[1], H);
+  const newD = clampAxis(targetSize[2], D);
+
+  if (newW === W && newH === H && newD === D) {
+    return {
+      changed: false,
+      voxels: node.voxels,
+      size: node.size,
+      pivot: node.pivot,
+      position: node.position,
+      pivotDeltaLocal: [0, 0, 0],
+      posDeltaParent: [0, 0, 0],
+      trimMin: [0, 0, 0],
+      info: `Already ${W}×${H}×${D}`,
+    };
+  }
+
+  let minX = W, minY = H, minZ = D;
+  let maxX = -1, maxY = -1, maxZ = -1;
+  const scanWH = W * H;
+  for (let z = 0; z < D; z++) {
+    const zOff = z * scanWH;
+    for (let y = 0; y < H; y++) {
+      const yzOff = zOff + y * W;
+      for (let x = 0; x < W; x++) {
+        if (node.voxels[yzOff + x] > 0) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (z < minZ) minZ = z;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+    }
+  }
+  const occupied =
+    maxX >= 0
+      ? {
+          minX,
+          minY,
+          minZ,
+          maxX,
+          maxY,
+          maxZ,
+          width: maxX - minX + 1,
+          height: maxY - minY + 1,
+          depth: maxZ - minZ + 1,
+        }
+      : null;
+
+  const newVoxels = new Uint8Array(newW * newH * newD);
+
+  if (!occupied) {
+    const nextPivot: [number, number, number] = [
+      Math.round(newW / 2),
+      0,
+      Math.round(newD / 2),
+    ];
+    return {
+      changed: true,
+      voxels: newVoxels,
+      size: [newW, newH, newD],
+      pivot: nextPivot,
+      position: node.position,
+      pivotDeltaLocal: [0, 0, 0],
+      posDeltaParent: [0, 0, 0],
+      trimMin: [0, 0, 0],
+      info: `Resized ${W}×${H}×${D} → ${newW}×${newH}×${newD}`,
+    };
+  }
+
+  // Default anchor: center X & Z, bottom-align Y so objects resting on floors stay grounded
+  let offsetX = Math.floor((newW - W) / 2);
+  let offsetY = 0;
+  let offsetZ = Math.floor((newD - D) / 2);
+
+  // If occupied voxels fit inside the new axis size, clamp offset so zero voxels are clipped
+  if (occupied.width <= newW) {
+    offsetX = Math.max(-occupied.minX, Math.min(newW - 1 - occupied.maxX, offsetX));
+  }
+  if (occupied.height <= newH) {
+    offsetY = Math.max(-occupied.minY, Math.min(newH - 1 - occupied.maxY, offsetY));
+  }
+  if (occupied.depth <= newD) {
+    offsetZ = Math.max(-occupied.minZ, Math.min(newD - 1 - occupied.maxZ, offsetZ));
+  }
+
+  const oldWH = W * H;
+  const newWH = newW * newH;
+  let clippedCount = 0;
+
+  for (let z = occupied.minZ; z <= occupied.maxZ; z++) {
+    const nz = z + offsetZ;
+    const zOld = z * oldWH;
+    const zNew = nz * newWH;
+    for (let y = occupied.minY; y <= occupied.maxY; y++) {
+      const ny = y + offsetY;
+      const yzOld = zOld + y * W;
+      const yzNew = zNew + ny * newW;
+      for (let x = occupied.minX; x <= occupied.maxX; x++) {
+        const col = node.voxels[yzOld + x];
+        if (col === 0) continue;
+        const nx = x + offsetX;
+        if (nx >= 0 && nx < newW && ny >= 0 && ny < newH && nz >= 0 && nz < newD) {
+          newVoxels[yzNew + nx] = col;
+        } else {
+          clippedCount++;
+        }
+      }
+    }
+  }
+
+  const shiftedPivot: [number, number, number] = [
+    parseFloat((node.pivot[0] + offsetX).toFixed(2)),
+    parseFloat((node.pivot[1] + offsetY).toFixed(2)),
+    parseFloat((node.pivot[2] + offsetZ).toFixed(2)),
+  ];
+
+  const clampedPivot: [number, number, number] = [
+    parseFloat(Math.max(0, Math.min(newW, shiftedPivot[0])).toFixed(2)),
+    parseFloat(Math.max(0, Math.min(newH, shiftedPivot[1])).toFixed(2)),
+    parseFloat(Math.max(0, Math.min(newD, shiftedPivot[2])).toFixed(2)),
+  ];
+
+  const pivotWasOutside =
+    Math.abs(clampedPivot[0] - shiftedPivot[0]) > 1e-4 ||
+    Math.abs(clampedPivot[1] - shiftedPivot[1]) > 1e-4 ||
+    Math.abs(clampedPivot[2] - shiftedPivot[2]) > 1e-4;
+
+  let finalPosition: [number, number, number] = node.position;
+  let finalPivot: [number, number, number] = shiftedPivot;
+  let pivotDeltaLocal: [number, number, number] = [0, 0, 0];
+  let posDeltaParent: [number, number, number] = [0, 0, 0];
+
+  if (pivotWasOutside) {
+    const comp = computePivotWithCompensation(
+      node.position,
+      node.rotation,
+      shiftedPivot,
+      clampedPivot
+    );
+    finalPosition = comp.position;
+    finalPivot = comp.pivot;
+    pivotDeltaLocal = [
+      parseFloat((finalPivot[0] - shiftedPivot[0]).toFixed(2)),
+      parseFloat((finalPivot[1] - shiftedPivot[1]).toFixed(2)),
+      parseFloat((finalPivot[2] - shiftedPivot[2]).toFixed(2)),
+    ];
+    posDeltaParent = [
+      parseFloat((finalPosition[0] - node.position[0]).toFixed(2)),
+      parseFloat((finalPosition[1] - node.position[1]).toFixed(2)),
+      parseFloat((finalPosition[2] - node.position[2]).toFixed(2)),
+    ];
+  }
+
+  return {
+    changed: true,
+    voxels: newVoxels,
+    size: [newW, newH, newD],
+    pivot: finalPivot,
+    position: finalPosition,
+    pivotDeltaLocal,
+    posDeltaParent,
+    trimMin: [-offsetX, -offsetY, -offsetZ],
+    info:
+      clippedCount > 0
+        ? `Resized ${W}×${H}×${D} → ${newW}×${newH}×${newD} (${clippedCount} vx clipped)`
+        : `Resized ${W}×${H}×${D} → ${newW}×${newH}×${newD}`,
+  };
+}
+
+
 

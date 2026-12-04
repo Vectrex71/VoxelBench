@@ -622,6 +622,7 @@ interface VoxelViewportProps {
   palette: PaletteColor[];
   persona: WorkspacePersona;
   editTool: EditTool;
+  brushAction?: 'add' | 'erase';
   selectionMode?: SelectionMode;
   selection?: VoxelSelection | null;
   onChangeSelection?: (sel: VoxelSelection | null) => void;
@@ -777,6 +778,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   palette,
   persona,
   editTool,
+  brushAction = 'add',
   selectionMode = 'box',
   selection = null,
   onChangeSelection,
@@ -1191,6 +1193,10 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const cursorGroupRef = useRef<THREE.Group | null>(null);
   const cursorPreviewMeshRef = useRef<THREE.Mesh | null>(null);
   const cursorWireMeshRef = useRef<THREE.LineSegments | null>(null);
+  const eraseTargetGroupRef = useRef<THREE.Group | null>(null);
+  const eraseTargetMeshRef = useRef<THREE.Mesh | null>(null);
+  const eraseTargetWireRef = useRef<THREE.LineSegments | null>(null);
+  const lastHoverPointerRef = useRef<{ x: number; y: number } | null>(null);
   const multiPreviewMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const multiPreviewGhostMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const multiPreviewSolidMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
@@ -1843,6 +1849,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         isDraggingRef.current = false;
         dragStartCoordRef.current = null;
         if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       } else if (gizmoReadoutWrapRef.current) {
         gizmoReadoutWrapRef.current.style.display = 'none';
       }
@@ -2270,15 +2277,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     scene.add(studioPedestalGroup);
     studioPedestalGroupRef.current = studioPedestalGroup;
 
-    // High-Visibility 3D Voxel Cursor & Indicator
+    // MagicaVoxel-style 2D Face-Aligned Surface Cursor (zero 3D parallax offset!)
+    // Renders a razor-sharp 1×1 2D square flush on the exact hovered voxel face or ground cell.
     const cursorGroup = new THREE.Group();
     cursorGroup.visible = false;
 
-    const previewGeo = new THREE.BoxGeometry(1.002, 1.002, 1.002);
+    const previewGeo = new THREE.PlaneGeometry(0.98, 0.98);
     const previewMat = new THREE.MeshBasicMaterial({
       color: 0x4da3ff,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.44,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -2287,11 +2295,13 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     cursorGroup.add(previewMesh);
     cursorPreviewMeshRef.current = previewMesh;
 
-    const wireGeo = new THREE.EdgesGeometry(previewGeo);
+    const wirePlaneGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    const wireGeo = new THREE.EdgesGeometry(wirePlaneGeo);
+    wirePlaneGeo.dispose();
     const wireMat = new THREE.LineBasicMaterial({
       color: 0x4da3ff,
       transparent: true,
-      opacity: 0.95,
+      opacity: 1.0,
       depthTest: false,
     });
     const wireMesh = new THREE.LineSegments(wireGeo, wireMat);
@@ -2301,6 +2311,38 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
     scene.add(cursorGroup);
     cursorGroupRef.current = cursorGroup;
+
+    // Dedicated Red Erase-Target Highlight: hugs exact hitVoxel (1.028 scale, zero z-fighting)
+    // Shows unambiguously which existing voxel will be deleted (glowing red in Erase/Carve, crisp red outline in Add)
+    const eraseTargetGroup = new THREE.Group();
+    eraseTargetGroup.visible = false;
+    const eraseTargetGeo = new THREE.BoxGeometry(1.028, 1.028, 1.028);
+    const eraseTargetMat = new THREE.MeshBasicMaterial({
+      color: 0xff2e2e,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const eraseTargetMesh = new THREE.Mesh(eraseTargetGeo, eraseTargetMat);
+    eraseTargetMesh.renderOrder = 1000;
+    eraseTargetGroup.add(eraseTargetMesh);
+    eraseTargetMeshRef.current = eraseTargetMesh;
+
+    const eraseTargetWireGeo = new THREE.EdgesGeometry(eraseTargetGeo);
+    const eraseTargetWireMat = new THREE.LineBasicMaterial({
+      color: 0xff4d4d,
+      transparent: true,
+      opacity: 1.0,
+      depthTest: false,
+    });
+    const eraseTargetWire = new THREE.LineSegments(eraseTargetWireGeo, eraseTargetWireMat);
+    eraseTargetWire.renderOrder = 1001;
+    eraseTargetGroup.add(eraseTargetWire);
+    eraseTargetWireRef.current = eraseTargetWire;
+
+    scene.add(eraseTargetGroup);
+    eraseTargetGroupRef.current = eraseTargetGroup;
 
     // Multi-voxel preview InstancedMesh (Solid lit voxels for Box/Rectangle/Sphere/Circle Add; Ghost for Carve/Terrain/Select)
     const maxPreviewInstances = 32768;
@@ -2528,6 +2570,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevSelectionMesh = selectionMeshRef.current?.visible ?? false;
         const prevSelectionBounds = selectionBoundsRef.current?.visible ?? false;
         const prevMirrorCursor = mirrorCursorGroupRef.current?.visible ?? false;
+        const prevEraseTarget = eraseTargetGroupRef.current?.visible ?? false;
         const prevMirrorPlane = mirrorPlaneMeshRef.current?.visible ?? false;
         const prevSlicePlane = slicePlaneMeshRef.current?.visible ?? false;
         const prevBlueprints = blueprintGroupRef.current?.visible ?? false;
@@ -2584,6 +2627,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           if (selectionMeshRef.current) selectionMeshRef.current.visible = false;
           if (selectionBoundsRef.current) selectionBoundsRef.current.visible = false;
           if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
+          if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
           if (mirrorPlaneMeshRef.current) mirrorPlaneMeshRef.current.visible = false;
           if (slicePlaneMeshRef.current) slicePlaneMeshRef.current.visible = false;
           if (blueprintGroupRef.current) blueprintGroupRef.current.visible = false;
@@ -2973,6 +3017,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           if (selectionMeshRef.current) selectionMeshRef.current.visible = prevSelectionMesh;
           if (selectionBoundsRef.current) selectionBoundsRef.current.visible = prevSelectionBounds;
           if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = prevMirrorCursor;
+          if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = prevEraseTarget;
           if (mirrorPlaneMeshRef.current) mirrorPlaneMeshRef.current.visible = prevMirrorPlane;
           if (slicePlaneMeshRef.current) slicePlaneMeshRef.current.visible = prevSlicePlane;
           if (blueprintGroupRef.current) blueprintGroupRef.current.visible = prevBlueprints;
@@ -3029,6 +3074,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevBound = boundingBoxRef.current?.visible ?? false;
         const prevGizmo = tcHelperRef.current?.visible ?? false;
         const prevCursor = cursorGroupRef.current?.visible ?? false;
+        const prevEraseTarget = eraseTargetGroupRef.current?.visible ?? false;
         const prevMultiPreview = multiPreviewMeshRef.current?.visible ?? false;
         const prevSelectionMesh = selectionMeshRef.current?.visible ?? false;
         const prevSelectionBounds = selectionBoundsRef.current?.visible ?? false;
@@ -3047,6 +3093,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (boundingBoxRef.current) boundingBoxRef.current.visible = false;
         if (tcHelperRef.current) tcHelperRef.current.visible = false;
         if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
         if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
         if (selectionMeshRef.current) selectionMeshRef.current.visible = false;
         if (selectionBoundsRef.current) selectionBoundsRef.current.visible = false;
@@ -3266,6 +3313,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (boundingBoxRef.current) boundingBoxRef.current.visible = prevBound;
         if (tcHelperRef.current) tcHelperRef.current.visible = prevGizmo;
         if (cursorGroupRef.current) cursorGroupRef.current.visible = prevCursor;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = prevEraseTarget;
         if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = prevMultiPreview;
         if (selectionMeshRef.current) selectionMeshRef.current.visible = prevSelectionMesh;
         if (selectionBoundsRef.current) selectionBoundsRef.current.visible = prevSelectionBounds;
@@ -3344,6 +3392,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevBound = boundingBoxRef.current?.visible ?? false;
         const prevGizmo = tcHelperRef.current?.visible ?? false;
         const prevCursor = cursorGroupRef.current?.visible ?? false;
+        const prevEraseTarget = eraseTargetGroupRef.current?.visible ?? false;
         const prevMultiPreview = multiPreviewMeshRef.current?.visible ?? false;
         const prevSelectionMesh = selectionMeshRef.current?.visible ?? false;
         const prevSelectionBounds = selectionBoundsRef.current?.visible ?? false;
@@ -3360,6 +3409,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (boundingBoxRef.current) boundingBoxRef.current.visible = false;
         if (tcHelperRef.current) tcHelperRef.current.visible = false;
         if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
         if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
         if (selectionMeshRef.current) selectionMeshRef.current.visible = false;
         if (selectionBoundsRef.current) selectionBoundsRef.current.visible = false;
@@ -3432,6 +3482,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           if (boundingBoxRef.current) boundingBoxRef.current.visible = prevBound;
           if (tcHelperRef.current) tcHelperRef.current.visible = prevGizmo;
           if (cursorGroupRef.current) cursorGroupRef.current.visible = prevCursor;
+          if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = prevEraseTarget;
           if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = prevMultiPreview;
           if (selectionMeshRef.current) selectionMeshRef.current.visible = prevSelectionMesh;
           if (selectionBoundsRef.current) selectionBoundsRef.current.visible = prevSelectionBounds;
@@ -3889,6 +3940,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevBound = boundingBoxRef.current?.visible ?? false;
         const prevGizmo = tcHelperRef.current?.visible ?? false;
         const prevCursor = cursorGroupRef.current?.visible ?? false;
+        const prevEraseTarget = eraseTargetGroupRef.current?.visible ?? false;
         const prevMultiPreview = multiPreviewMeshRef.current?.visible ?? false;
         const prevSelectionMesh = selectionMeshRef.current?.visible ?? false;
         const prevSelectionBounds = selectionBoundsRef.current?.visible ?? false;
@@ -3906,6 +3958,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         if (boundingBoxRef.current) boundingBoxRef.current.visible = false;
         if (tcHelperRef.current) tcHelperRef.current.visible = false;
         if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
         if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
         if (selectionMeshRef.current) selectionMeshRef.current.visible = false;
         if (selectionBoundsRef.current) selectionBoundsRef.current.visible = false;
@@ -4020,6 +4073,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           if (boundingBoxRef.current) boundingBoxRef.current.visible = prevBound;
           if (tcHelperRef.current) tcHelperRef.current.visible = prevGizmo;
           if (cursorGroupRef.current) cursorGroupRef.current.visible = prevCursor;
+          if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = prevEraseTarget;
           if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = prevMultiPreview;
           if (selectionMeshRef.current) selectionMeshRef.current.visible = prevSelectionMesh;
           if (selectionBoundsRef.current) selectionBoundsRef.current.visible = prevSelectionBounds;
@@ -5362,6 +5416,13 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       multiPreviewGeo.dispose();
       multiPreviewGhostMat.dispose();
       multiPreviewSolidMat.dispose();
+      eraseTargetGeo.dispose();
+      eraseTargetMat.dispose();
+      eraseTargetWireGeo.dispose();
+      eraseTargetWireMat.dispose();
+      eraseTargetGroupRef.current = null;
+      eraseTargetMeshRef.current = null;
+      eraseTargetWireRef.current = null;
       multiPreviewGhostMatRef.current = null;
       multiPreviewSolidMatRef.current = null;
       selectionGeo.dispose();
@@ -5888,6 +5949,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
     if (isRenderMode) {
       if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
       if (mirrorPlaneMeshRef.current) mirrorPlaneMeshRef.current.visible = false;
     }
@@ -8221,19 +8283,44 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const inst = multiPreviewMeshRef.current;
     if (!inst) return;
 
+    // For Carve/Erase previews, filter removeCoords to ONLY actually occupied voxels so the user sees
+    // the exact red-highlighted voxels that will be deleted instead of floating red blocks in empty air!
+    let effectiveRemoveCoords = removeCoords;
+    let isEmptyCarveHint = false;
+    if (removeCoords.length > 0 && addCoords.length === 0 && !targetNode.isController && targetNode.voxels.length > 0) {
+      const [W, H, D] = targetNode.size;
+      const WH = W * H;
+      const occupied: VoxelCoord[] = [];
+      for (let i = 0; i < removeCoords.length; i++) {
+        const c = removeCoords[i];
+        if (c.x >= 0 && c.x < W && c.y >= 0 && c.y < H && c.z >= 0 && c.z < D) {
+          if (targetNode.voxels[c.x + c.y * W + c.z * WH] > 0) {
+            occupied.push(c);
+          }
+        }
+      }
+      if (occupied.length > 0) {
+        effectiveRemoveCoords = occupied;
+      } else {
+        isEmptyCarveHint = true;
+      }
+    }
+
     const maxCount = inst.instanceMatrix.count;
-    const total = Math.min(maxCount, addCoords.length + removeCoords.length);
+    const total = Math.min(maxCount, addCoords.length + effectiveRemoveCoords.length);
     if (total === 0) {
       inst.visible = false;
       inst.count = 0;
       return;
     }
 
-    const isSolid = Boolean(options?.solid);
+    // Pure Carve/Erase previews always render as glowing translucent red wrapping the exact target voxels
+    const isCarveOnly = effectiveRemoveCoords.length > 0 && addCoords.length === 0;
+    const isSolid = Boolean(options?.solid) && !isCarveOnly;
     const solidMat = multiPreviewSolidMatRef.current;
     const ghostMat = multiPreviewGhostMatRef.current;
     const addScaleVec = new THREE.Vector3(1, 1, 1);
-    const remScaleVec = new THREE.Vector3(1.015, 1.015, 1.015);
+    const remScaleVec = new THREE.Vector3(1.028, 1.028, 1.028);
 
     if (isSolid && solidMat) {
       solidMat.roughness = options?.roughness ?? 0.65;
@@ -8250,14 +8337,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       inst.castShadow = true;
       inst.receiveShadow = true;
       addScaleVec.set(1, 1, 1);
-      remScaleVec.set(1.015, 1.015, 1.015);
+      remScaleVec.set(1.028, 1.028, 1.028);
     } else if (ghostMat) {
+      ghostMat.opacity = isCarveOnly ? (isEmptyCarveHint ? 0.16 : 0.56) : 0.42;
       inst.material = ghostMat;
       inst.renderOrder = 997;
       inst.castShadow = false;
       inst.receiveShadow = false;
       addScaleVec.set(0.96, 0.96, 0.96);
-      remScaleVec.set(1.02, 1.02, 1.02);
+      remScaleVec.set(1.028, 1.028, 1.028);
     }
 
     const group = nodeGroupsRef.current.get(targetNode.id);
@@ -8314,15 +8402,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     }
 
     const remBudget = Math.max(0, maxCount - idx);
-    if (removeCoords.length <= remBudget) {
-      for (let i = 0; i < removeCoords.length && idx < maxCount; i++) {
-        pushItem(removeCoords[i], remCol, remScaleVec);
+    if (effectiveRemoveCoords.length <= remBudget) {
+      for (let i = 0; i < effectiveRemoveCoords.length && idx < maxCount; i++) {
+        pushItem(effectiveRemoveCoords[i], remCol, remScaleVec);
       }
     } else if (remBudget > 0) {
-      const step = removeCoords.length / remBudget;
+      const step = effectiveRemoveCoords.length / remBudget;
       for (let s = 0; s < remBudget && idx < maxCount; s++) {
-        const i = Math.min(removeCoords.length - 1, Math.floor(s * step));
-        pushItem(removeCoords[i], remCol, remScaleVec);
+        const i = Math.min(effectiveRemoveCoords.length - 1, Math.floor(s * step));
+        pushItem(effectiveRemoveCoords[i], remCol, remScaleVec);
       }
     }
 
@@ -8568,6 +8656,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   // 6. Pointer Move
   const handlePointerMove = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
     if (isPlayMode) return;
+    lastHoverPointerRef.current = { x: e.clientX, y: e.clientY };
 
     const isPipetteMode = isPickingColor || (persona === 'paint' && paintTool === 'eyedropper');
 
@@ -8575,6 +8664,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     if (isPipetteMode) {
       if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
       if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       const hit = performRaycast(e.clientX, e.clientY);
       if (hit && hit.type === 'mesh') {
         const [W, H, D] = hit.targetNode.size;
@@ -8586,20 +8676,30 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           updateHudCoord(hit.hitVoxel);
           const targetNode = hit.targetNode;
           if (cursorGroupRef.current && cursorPreviewMeshRef.current && cursorWireMeshRef.current) {
+            const [nx, ny, nz] = hit.normal;
             const worldTarget = hit.hitMesh.localToWorld(
               new THREE.Vector3(
-                x - targetNode.pivot[0] + 0.5,
-                y - targetNode.pivot[1] + 0.5,
-                z - targetNode.pivot[2] + 0.5
+                x - targetNode.pivot[0] + 0.5 + nx * 0.516,
+                y - targetNode.pivot[1] + 0.5 + ny * 0.516,
+                z - targetNode.pivot[2] + 0.5 + nz * 0.516
               )
             );
-            cursorGroupRef.current.quaternion.copy(hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()));
+            const faceQ = new THREE.Quaternion();
+            if (nx === 1) faceQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+            else if (nx === -1) faceQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+            else if (ny === 1) faceQ.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+            else if (ny === -1) faceQ.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+            else if (nz === -1) faceQ.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+
+            cursorGroupRef.current.quaternion
+              .copy(hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()))
+              .multiply(faceQ);
             cursorGroupRef.current.position.copy(worldTarget);
             cursorGroupRef.current.visible = true;
             const prevMat = cursorPreviewMeshRef.current.material as THREE.MeshBasicMaterial;
             const wireMat = cursorWireMeshRef.current.material as THREE.LineBasicMaterial;
             prevMat.color.setHex(0xffffff);
-            prevMat.opacity = 0.14;
+            prevMat.opacity = 0.22;
             wireMat.color.setHex(0xffffff);
           }
           return;
@@ -8623,6 +8723,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       lastTerrainDabXZRef.current = null;
       currentHoverCoordRef.current = null;
       if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
       if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
       updateHudCoord(null);
@@ -8766,6 +8867,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           }
         }
         if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+        if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
         return;
       }
     }
@@ -8774,6 +8876,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     if (!hit) {
       currentHoverCoordRef.current = null;
       if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
       if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
       updateHudCoord(null);
@@ -8790,9 +8893,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     const isSelectTool = persona === 'edit' && editTool === 'select';
     const isBoxStamp = persona === 'edit' && editTool === 'box' && boxSettings.mode === 'stamp';
     const isSphereStamp = persona === 'edit' && editTool === 'sphere' && sphereSettings.mode === 'stamp';
+    const isBrushErase = editTool === 'brush' && (brushAction === 'erase' ? !e.altKey : e.altKey);
     const isCarveAction =
       persona === 'edit' && !isSelectTool && (
-        e.altKey ||
+        isBrushErase ||
+        (editTool !== 'brush' && e.altKey) ||
         (editTool === 'box' && boxSettings.action === 'carve') ||
         (editTool === 'sphere' && sphereSettings.action === 'carve') ||
         (editTool === 'terrain' && terrainSettings.mode === 'carve')
@@ -8918,38 +9023,78 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       multiPreviewMeshRef.current.visible = false;
     }
 
-    if (cursorGroupRef.current && cursorPreviewMeshRef.current && cursorWireMeshRef.current) {
-      let worldTarget: THREE.Vector3;
-      if (hit.hitMesh) {
-        worldTarget = hit.hitMesh.localToWorld(
-          new THREE.Vector3(
-            targetV.x - hit.targetNode.pivot[0] + 0.5,
-            targetV.y - hit.targetNode.pivot[1] + 0.5,
-            targetV.z - hit.targetNode.pivot[2] + 0.5
-          )
-        );
-        cursorGroupRef.current.quaternion.copy(hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()));
-      } else {
-        const group = nodeGroupsRef.current.get(hit.targetNode.id);
-        worldTarget = new THREE.Vector3(
-          targetV.x - hit.targetNode.pivot[0] + 0.5,
-          targetV.y - hit.targetNode.pivot[1] + 0.5,
-          targetV.z - hit.targetNode.pivot[2] + 0.5
-        );
-        if (group) {
-          group.localToWorld(worldTarget);
-          cursorGroupRef.current.quaternion.copy(group.getWorldQuaternion(new THREE.Quaternion()));
-        } else {
-          worldTarget.add(new THREE.Vector3(...hit.targetNode.position));
-          cursorGroupRef.current.quaternion.identity();
-        }
-      }
+    const getFaceLocalQuat = (normal: [number, number, number]): THREE.Quaternion => {
+      const q = new THREE.Quaternion();
+      const [nx, ny, nz] = normal;
+      if (nx === 1) q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
+      else if (nx === -1) q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2);
+      else if (ny === 1) q.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+      else if (ny === -1) q.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+      else if (nz === -1) q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+      return q;
+    };
 
+    const computeWorldFacePose = (
+      v: VoxelCoord,
+      normal: [number, number, number],
+      onGroundPlane: boolean
+    ): { pos: THREE.Vector3; quat: THREE.Quaternion } => {
+      const [nx, ny, nz] = normal;
+      const localPos = onGroundPlane
+        ? new THREE.Vector3(
+            v.x - hit.targetNode.pivot[0] + 0.5,
+            v.y - hit.targetNode.pivot[1] + 0.018,
+            v.z - hit.targetNode.pivot[2] + 0.5
+          )
+        : new THREE.Vector3(
+            v.x - hit.targetNode.pivot[0] + 0.5 + nx * 0.518,
+            v.y - hit.targetNode.pivot[1] + 0.5 + ny * 0.518,
+            v.z - hit.targetNode.pivot[2] + 0.5 + nz * 0.518
+          );
+      const faceQ = getFaceLocalQuat(onGroundPlane ? [0, 1, 0] : normal);
+
+      if (hit.hitMesh) {
+        return {
+          pos: hit.hitMesh.localToWorld(localPos),
+          quat: hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()).multiply(faceQ),
+        };
+      }
+      const group = nodeGroupsRef.current.get(hit.targetNode.id);
+      if (group) {
+        group.localToWorld(localPos);
+        return {
+          pos: localPos,
+          quat: group.getWorldQuaternion(new THREE.Quaternion()).multiply(faceQ),
+        };
+      }
+      localPos.add(new THREE.Vector3(...hit.targetNode.position));
+      return { pos: localPos, quat: faceQ };
+    };
+
+    const hideSolidBrushCursor =
+      persona === 'edit' &&
+      (isBoxStamp || isSphereStamp || editTool === 'terrain' || (editTool === 'stamp' && Boolean(activeStamp)));
+    const isHoveringExistingVoxel = hit.type === 'mesh';
+    const faceBaseVoxel = isHoveringExistingVoxel ? hit.hitVoxel : hit.placeVoxel;
+
+    // Keep legacy 3D erase box hidden — the MagicaVoxel 2D face tile sits directly on the exact face!
+    if (eraseTargetGroupRef.current) {
+      eraseTargetGroupRef.current.visible = false;
+    }
+
+    if (cursorGroupRef.current && cursorPreviewMeshRef.current && cursorWireMeshRef.current) {
+      const { pos: worldTarget, quat: worldQuat } = computeWorldFacePose(
+        faceBaseVoxel,
+        hit.normal,
+        !isHoveringExistingVoxel
+      );
       cursorGroupRef.current.position.copy(worldTarget);
-      const hideSolidBrushCursor =
-        persona === 'edit' &&
-        (isBoxStamp || isSphereStamp || editTool === 'terrain' || (editTool === 'stamp' && Boolean(activeStamp)));
-      cursorGroupRef.current.visible = (persona === 'edit' || persona === 'paint') && !hideSolidBrushCursor;
+      cursorGroupRef.current.quaternion.copy(worldQuat);
+
+      cursorGroupRef.current.visible =
+        (persona === 'edit' || persona === 'paint') &&
+        !hideSolidBrushCursor &&
+        !(persona === 'edit' && isCarveAction && !isHoveringExistingVoxel);
 
       const prevMat = cursorPreviewMeshRef.current.material as THREE.MeshBasicMaterial;
       const wireMat = cursorWireMeshRef.current.material as THREE.LineBasicMaterial;
@@ -8957,20 +9102,20 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
       if (isSelectTool) {
         prevMat.color.setHex(e.altKey ? 0xef4444 : 0x38bdf8);
-        prevMat.opacity = 0.4;
+        prevMat.opacity = 0.45;
         wireMat.color.setHex(e.altKey ? 0xf87171 : 0x38bdf8);
       } else if (isCarveAction) {
-        prevMat.color.setHex(0xef4444);
-        prevMat.opacity = isMultiHover ? 0.25 : 0.65;
-        wireMat.color.setHex(0xf87171);
+        prevMat.color.setHex(0xff2a2a);
+        prevMat.opacity = isMultiHover ? 0.3 : 0.58;
+        wireMat.color.setHex(0xff5c5c);
       } else if (persona === 'paint') {
         prevMat.color.setHex(parseInt(activePal.hex.replace('#', ''), 16));
-        prevMat.opacity = isPaintMultiBrush ? 0.25 : 0.7;
+        prevMat.opacity = isPaintMultiBrush ? 0.25 : 0.65;
         wireMat.color.setHex(0x4ade80);
       } else {
         prevMat.color.setHex(parseInt(activePal.hex.replace('#', ''), 16));
-        prevMat.opacity = isMultiHover ? 0.22 : 0.55;
-        wireMat.color.setHex(0x4da3ff);
+        prevMat.opacity = isMultiHover ? 0.24 : 0.46;
+        wireMat.color.setHex(0x60b0ff);
       }
     }
 
@@ -8983,41 +9128,44 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         !isBoxStamp &&
         !isSphereStamp;
       if (hasMirror) {
-        let mx = targetV.x;
-        let my = targetV.y;
-        let mz = targetV.z;
-        if (mirrorX) mx = hit.targetNode.size[0] - 1 - targetV.x;
-        if (mirrorY) my = hit.targetNode.size[1] - 1 - targetV.y;
-        if (mirrorZ) mz = hit.targetNode.size[2] - 1 - targetV.z;
+        let mx = faceBaseVoxel.x;
+        let my = faceBaseVoxel.y;
+        let mz = faceBaseVoxel.z;
+        if (mirrorX) mx = hit.targetNode.size[0] - 1 - faceBaseVoxel.x;
+        if (mirrorY) my = hit.targetNode.size[1] - 1 - faceBaseVoxel.y;
+        if (mirrorZ) mz = hit.targetNode.size[2] - 1 - faceBaseVoxel.z;
 
-        if (mx !== targetV.x || my !== targetV.y || mz !== targetV.z) {
-          let mirrorWorld: THREE.Vector3;
-          if (hit.hitMesh) {
-            mirrorWorld = hit.hitMesh.localToWorld(
-              new THREE.Vector3(
-                mx - hit.targetNode.pivot[0] + 0.5,
-                my - hit.targetNode.pivot[1] + 0.5,
-                mz - hit.targetNode.pivot[2] + 0.5
-              )
-            );
-            mirrorCursorGroupRef.current.quaternion.copy(hit.hitMesh.getWorldQuaternion(new THREE.Quaternion()));
-          } else {
-            const group = nodeGroupsRef.current.get(hit.targetNode.id);
-            mirrorWorld = new THREE.Vector3(
-              mx - hit.targetNode.pivot[0] + 0.5,
-              my - hit.targetNode.pivot[1] + 0.5,
-              mz - hit.targetNode.pivot[2] + 0.5
-            );
-            if (group) {
-              group.localToWorld(mirrorWorld);
-              mirrorCursorGroupRef.current.quaternion.copy(group.getWorldQuaternion(new THREE.Quaternion()));
+        const mNormal: [number, number, number] = [
+          mirrorX ? -hit.normal[0] : hit.normal[0],
+          mirrorY && isHoveringExistingVoxel ? -hit.normal[1] : hit.normal[1],
+          mirrorZ ? -hit.normal[2] : hit.normal[2],
+        ];
+
+        if (mx !== faceBaseVoxel.x || my !== faceBaseVoxel.y || mz !== faceBaseVoxel.z) {
+          const { pos: mirrorWorld, quat: mirrorQuat } = computeWorldFacePose(
+            { x: mx, y: my, z: mz },
+            mNormal,
+            !isHoveringExistingVoxel
+          );
+          mirrorCursorGroupRef.current.position.copy(mirrorWorld);
+          mirrorCursorGroupRef.current.quaternion.copy(mirrorQuat);
+          mirrorCursorGroupRef.current.scale.setScalar(1.0);
+          const mPreview = mirrorCursorGroupRef.current.children[0] as THREE.Mesh | undefined;
+          const mWire = mirrorCursorGroupRef.current.children[1] as THREE.LineSegments | undefined;
+          if (mPreview?.material && mWire?.material) {
+            const mpMat = mPreview.material as THREE.MeshBasicMaterial;
+            const mwMat = mWire.material as THREE.LineBasicMaterial;
+            if (isCarveAction) {
+              mpMat.color.setHex(0xff2a2a);
+              mpMat.opacity = 0.52;
+              mwMat.color.setHex(0xff5c5c);
             } else {
-              mirrorWorld.add(new THREE.Vector3(...hit.targetNode.position));
-              mirrorCursorGroupRef.current.quaternion.identity();
+              mpMat.color.setHex(parseInt(activePal.hex.replace('#', ''), 16));
+              mpMat.opacity = 0.42;
+              mwMat.color.setHex(0x60b0ff);
             }
           }
-          mirrorCursorGroupRef.current.position.copy(mirrorWorld);
-          mirrorCursorGroupRef.current.visible = true;
+          mirrorCursorGroupRef.current.visible = !(persona === 'edit' && isCarveAction && !isHoveringExistingVoxel);
         } else {
           mirrorCursorGroupRef.current.visible = false;
         }
@@ -9108,7 +9256,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       const strokeId = paintStrokeIdRef.current || `paint-${Date.now()}`;
       applyPaintDab(hit.targetNode, hit.hitVoxel, strokeId, false);
     }
-  }, [persona, isPlayMode, isPickingColor, nodes, performRaycast, editTool, selectionMode, activeStamp, stampRotation, paintTool, activeColorIndex, palette, updateHudCoord, updatePipettePreview, commitVoxelBatch, applyPaintDab, collectPaintSurfaceVoxels, paintSettings, terrainSettings, boxSettings, sphereSettings, updateMultiPreview, raycastNodeShapePlane, raycastNodeNormalDelta, renderShapeDragPreview, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
+  }, [persona, isPlayMode, isPickingColor, nodes, performRaycast, editTool, brushAction, selectionMode, activeStamp, stampRotation, paintTool, activeColorIndex, palette, updateHudCoord, updatePipettePreview, commitVoxelBatch, applyPaintDab, collectPaintSurfaceVoxels, paintSettings, terrainSettings, boxSettings, sphereSettings, updateMultiPreview, raycastNodeShapePlane, raycastNodeNormalDelta, renderShapeDragPreview, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
 
   // 7. Pointer Down
   const handlePointerDown = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
@@ -9176,6 +9324,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               onSelectColor(pickedColor);
               updatePipettePreview(0, 0, null);
               if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+              if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
               onTogglePickColor?.(false);
               sounds.playClick();
               return;
@@ -9241,6 +9390,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       dragStartCoordRef.current = null;
       clearShapeDrag();
       if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
       return;
     }
@@ -9290,10 +9440,12 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
     if (persona === 'edit') {
       if (editTool === 'brush') {
-        // Precision 1-Click = 1-Voxel (no chaotic mouse-hold dragging!)
-        const target = isErase ? hit.hitVoxel : hit.placeVoxel;
-        const color = isErase ? 0 : activeColorIndex;
-        commitVoxelAction(hit.targetNode.id, [target], color, isErase ? 'Erase Voxel' : 'Place Voxel');
+        // Precision 1-Click = 1-Voxel (supports Add/Erase mode toggle + Alt temporary flip!)
+        const isBrushErase = brushAction === 'erase' ? !e.altKey : e.altKey;
+        if (isBrushErase && hit.type !== 'mesh') return;
+        const target = isBrushErase ? hit.hitVoxel : hit.placeVoxel;
+        const color = isBrushErase ? 0 : activeColorIndex;
+        commitVoxelAction(hit.targetNode.id, [target], color, isBrushErase ? 'Erase Voxel' : 'Place Voxel');
       } else if (editTool === 'terrain') {
         // Click & Drag Terrain Sculpting (coalesced into 1 Undo step per drag stroke)
         const modeOverride = e.altKey ? 'carve' : terrainSettings.mode;
@@ -9501,7 +9653,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         }
       }
     }
-  }, [persona, isPlayMode, isPickingColor, onTogglePickColor, updatePipettePreview, performRaycast, activeNodeId, onSelectNode, editTool, selectionMode, selection, onChangeSelection, activeStamp, stampRotation, activeColorIndex, palette, commitVoxelAction, commitVoxelBatch, commitStampVoxels, applyPaintDab, onModifyNodeVoxels, paintTool, onSelectColor, terrainSettings, boxSettings, sphereSettings, renderShapeDragPreview, clearShapeDrag, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
+  }, [persona, isPlayMode, isPickingColor, onTogglePickColor, updatePipettePreview, performRaycast, activeNodeId, onSelectNode, editTool, brushAction, selectionMode, selection, onChangeSelection, activeStamp, stampRotation, activeColorIndex, palette, commitVoxelAction, commitVoxelBatch, commitStampVoxels, applyPaintDab, onModifyNodeVoxels, paintTool, onSelectColor, terrainSettings, boxSettings, sphereSettings, renderShapeDragPreview, clearShapeDrag, isPointerOverGizmo, mirrorX, mirrorY, mirrorZ]);
 
   const handlePointerUp = useCallback((e: PointerEvent | React.PointerEvent<HTMLDivElement>) => {
     isDrawingRef.current = false;
@@ -9623,11 +9775,36 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     terrainFlattenTargetYRef.current = null;
     lastTerrainDabXZRef.current = null;
     currentHoverCoordRef.current = null;
+    lastHoverPointerRef.current = null;
     if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+    if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
     if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
     updatePipettePreview(0, 0, null);
     updateHudCoord(null);
   }, [updateHudCoord, updatePipettePreview]);
+
+  // Live Alt-key cursor preview swap: holding/releasing Alt immediately updates the red erase target without moving the mouse
+  useEffect(() => {
+    const refreshHoverForModifier = (e: KeyboardEvent) => {
+      if (e.key !== 'Alt') return;
+      if (persona !== 'edit' || isPlayMode) return;
+      const pt = lastHoverPointerRef.current;
+      if (!pt) return;
+      handlePointerMoveRef.current?.({
+        clientX: pt.x,
+        clientY: pt.y,
+        altKey: e.type === 'keydown',
+        shiftKey: e.shiftKey,
+        buttons: 0,
+      } as PointerEvent);
+    };
+    window.addEventListener('keydown', refreshHoverForModifier);
+    window.addEventListener('keyup', refreshHoverForModifier);
+    return () => {
+      window.removeEventListener('keydown', refreshHoverForModifier);
+      window.removeEventListener('keyup', refreshHoverForModifier);
+    };
+  }, [persona, isPlayMode]);
 
   useEffect(() => {
     handlePointerMoveRef.current = handlePointerMove;
@@ -9750,6 +9927,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       const playCam = perspCameraRef.current || camera;
       controls.enabled = false;
       if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      if (eraseTargetGroupRef.current) eraseTargetGroupRef.current.visible = false;
       if (multiPreviewMeshRef.current) multiPreviewMeshRef.current.visible = false;
       if (mirrorCursorGroupRef.current) mirrorCursorGroupRef.current.visible = false;
 
@@ -11038,13 +11216,20 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                         { key: 'WASD/QE', label: 'Fly' },
                         { key: 'RMB', label: 'Orbit' },
                       ]
-                    : [
-                        { key: 'LMB', label: 'Place' },
-                        { key: 'Shift+LMB', label: 'Erase' },
-                        { key: 'RMB', label: 'Orbit' },
-                        { key: 'WASD/QE', label: 'Fly' },
-                        { key: 'J/K/P', label: 'Gizmo' },
-                      ]
+                    : brushAction === 'erase'
+                      ? [
+                          { key: 'LMB', label: 'Erase (Red)' },
+                          { key: 'Alt+LMB', label: 'Temp Place' },
+                          { key: 'RMB', label: 'Orbit' },
+                          { key: 'WASD/QE', label: 'Fly' },
+                          { key: 'J/K/P', label: 'Gizmo' },
+                        ]
+                      : [
+                          { key: 'LMB', label: 'Place' },
+                          { key: 'RMB / Alt', label: 'Erase (Red)' },
+                          { key: 'WASD/QE', label: 'Fly' },
+                          { key: 'J/K/P', label: 'Gizmo' },
+                        ]
             : persona === 'paint'
               ? [
                   { key: 'LMB', label: paintTool === 'bucket' ? 'Flood Fill' : paintTool === 'eyedropper' ? 'Pick Color' : 'Paint' },
