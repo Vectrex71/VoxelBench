@@ -69,15 +69,15 @@ uniform float uDofAperture;
 
 uniform int uNodeCount;
 // Packed 16 x MAX_NODES RGBA32F texture per node i:
-// col 0..3: invMat cols, col 4..6: normalMat cols, col 7: tightSize, col 8: atlasOffset, col 9: worldAabbMin, col 10: worldAabbMax
+// col 0..3: invMat cols, col 4..6: normalMat cols, col 7: tightSize, col 8: atlasOffset,
+// col 9: worldAabbMin, col 10: worldAabbMax, col 11: emissivePos (row 0..15), col 12: emissiveCol (row 0..15)
 uniform sampler2D uNodeDataTex;
 uniform vec3 uWorldMin;
 uniform vec3 uWorldMax;
 
 uniform int uEmissiveCount;
-uniform vec3 uEmissivePos[MAX_EMISSIVE];
-uniform vec3 uEmissiveCol[MAX_EMISSIVE];
 uniform float uEmissiveMultiplier;
+uniform int uMaxDdaSteps;
 
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -490,7 +490,7 @@ HitInfo intersectScene(vec3 ro, vec3 rd, bool includeFloor, bool skipDielectric)
     ivec3 atlasBase = ivec3(texelFetch(uNodeDataTex, ivec2(8, i), 0).xyz);
     ivec3 maxCell = ivec3(bMax);
 
-    int maxSteps = 512 + min(uFrame, 0);
+    int maxSteps = uMaxDdaSteps + min(uFrame, 0);
     for (int step = 0; step < maxSteps; step++) {
       if (
         cell.x < 0 || cell.y < 0 || cell.z < 0 ||
@@ -647,7 +647,7 @@ vec3 traceShadowTransmittance(vec3 ro, vec3 rd, float maxDist, bool ignoreEmissi
     ivec3 atlasBase = ivec3(texelFetch(uNodeDataTex, ivec2(8, i), 0).xyz);
     ivec3 maxCell = ivec3(bMax);
 
-    int maxSteps = 384 + min(uFrame, 0);
+    int maxSteps = min(384, uMaxDdaSteps) + min(uFrame, 0);
     for (int step = 0; step < maxSteps; step++) {
       if (
         cell.x < 0 || cell.y < 0 || cell.z < 0 ||
@@ -929,11 +929,11 @@ void evalVolumetricFog(
   vec3 ambientMist = mix(ambientSky, fogTint * max(0.18, length(ambientSky) * 0.55), 0.45) * 0.26;
   vec3 sunMistLight = uSunColor * uSunIntensity * max(0.1, uVolFogGodRays) * 2.85;
 
-  // Pick 1 emissive light cluster per ray for dreamy lantern volumetric halos
+  // Pick 1 emissive light cluster per ray for dreamy lantern volumetric halos (texelFetch avoids FXC array-index stalls)
   bool hasEmHalo = (uEmissiveCount > 0 && uEmissiveMultiplier > 0.05);
-  int emPick = hasEmHalo ? int(floor(rand(rng) * float(uEmissiveCount))) % uEmissiveCount : 0;
-  vec3 emPos = hasEmHalo ? uEmissivePos[emPick] : vec3(0.0);
-  vec3 emCol = hasEmHalo ? (uEmissiveCol[emPick] * uEmissiveMultiplier * float(uEmissiveCount)) : vec3(0.0);
+  int emPick = hasEmHalo ? (int(floor(rand(rng) * float(uEmissiveCount))) % uEmissiveCount) : 0;
+  vec3 emPos = hasEmHalo ? texelFetch(uNodeDataTex, ivec2(11, emPick), 0).xyz : vec3(0.0);
+  vec3 emCol = hasEmHalo ? (texelFetch(uNodeDataTex, ivec2(12, emPick), 0).xyz * uEmissiveMultiplier * float(uEmissiveCount)) : vec3(0.0);
 
   float heightCeil = max(4.0, uVolFogHeight);
   float tr = 1.0;
@@ -1313,7 +1313,8 @@ void main() {
 
     vec3 hitOrigin = hit.pos + N * 0.004;
 
-    // Unified Sun Shadow-Ray setup (collapses 3 separate FXC-inlined shadow loops into ONE!)
+    // Unified Sun + Emissive NEE Shadow-Ray loop (SINGLE traceShadowTransmittance call site in main()!)
+    // Prevents Windows ANGLE/D3D11 FXC (especially synchronous Firefox compile) from duplicating the 128×384 DDA IR.
     bool isDielectric = !isShadowCatcherBounce && (matType == 1 || matType == 2);
     vec3 surfN = N;
     if (isDielectric && matType == 2 && uWaterWaves > 0.5 && uWaterWaveStrength > 0.01) {
@@ -1338,9 +1339,40 @@ void main() {
       needSunShadow = ndl > 0.001;
     }
 
-    vec3 sunTrans = needSunShadow
-      ? traceShadowTransmittance(hitOrigin, sunSampleDir, isShadowCatcherBounce ? 600.0 : 400.0, false)
-      : vec3(0.0);
+    bool needEmShadow = false;
+    vec3 emLDir = vec3(0.0, 1.0, 0.0);
+    float emDist = 0.0;
+    float emNdl = 0.0;
+    vec3 emColSample = vec3(0.0);
+    if (!isShadowCatcherBounce && !isDielectric && uEmissiveCount > 0 && uEmissiveMultiplier > 0.01) {
+      int pick = int(floor(rand(rng) * float(uEmissiveCount))) % uEmissiveCount;
+      vec3 ePos = texelFetch(uNodeDataTex, ivec2(11, pick), 0).xyz;
+      emColSample = texelFetch(uNodeDataTex, ivec2(12, pick), 0).xyz * uEmissiveMultiplier * float(uEmissiveCount);
+      ePos += (vec3(rand(rng), rand(rng), rand(rng)) - 0.5) * 1.1;
+      vec3 toLight = ePos - hitOrigin;
+      float distSq = dot(toLight, toLight);
+      emDist = sqrt(max(distSq, 0.25));
+      emLDir = toLight / emDist;
+      emNdl = dot(N, emLDir);
+      needEmShadow = (emNdl > 0.001 && emDist > 0.6);
+    }
+
+    vec3 sunTrans = vec3(0.0);
+    vec3 emTrans = vec3(0.0);
+    int sPasses = (needSunShadow || needEmShadow ? (needEmShadow ? 2 : 1) : 0) + min(uFrame, 0);
+    for (int sPass = 0; sPass < sPasses; sPass++) {
+      if (sPass == 0 && !needSunShadow) continue;
+      vec3 qDir = (sPass == 0) ? sunSampleDir : emLDir;
+      float qDist = (sPass == 0)
+        ? (isShadowCatcherBounce ? 600.0 : 400.0)
+        : max(0.1, emDist - 0.9);
+      vec3 qTrans = traceShadowTransmittance(hitOrigin, qDir, qDist, sPass == 1);
+      if (sPass == 0) {
+        sunTrans = qTrans;
+      } else {
+        emTrans = qTrans;
+      }
+    }
 
     if (isShadowCatcherBounce) {
       float shadowOcc = 1.0 - (sunTrans.r * 0.33 + sunTrans.g * 0.34 + sunTrans.b * 0.33);
@@ -1420,33 +1452,18 @@ void main() {
       radiance += sunContrib;
     }
 
-    // Direct Emissive Voxel Cluster NEE (1 unbiased stochastic sample per bounce — fast & FXC-friendly)
-    if (uEmissiveCount > 0 && uEmissiveMultiplier > 0.01) {
-      int pick = int(floor(rand(rng) * float(uEmissiveCount))) % uEmissiveCount;
-      float lightWeight = float(uEmissiveCount);
-      vec3 ePos = uEmissivePos[pick];
-      vec3 eCol = uEmissiveCol[pick] * uEmissiveMultiplier;
-      ePos += (vec3(rand(rng), rand(rng), rand(rng)) - 0.5) * 1.1;
-      vec3 toLight = ePos - hitOrigin;
-      float distSq = dot(toLight, toLight);
-      float dist = sqrt(max(distSq, 0.25));
-      vec3 lDir = toLight / dist;
-      float eNdl = dot(N, lDir);
-      if (eNdl > 0.001 && dist > 0.6) {
-        vec3 eTrans = traceShadowTransmittance(hitOrigin, lDir, max(0.1, dist - 0.9), true);
-        if (max(eTrans.r, max(eTrans.g, eTrans.b)) > 0.001) {
-          float sceneScale = max(1.0, uPedestalRadius / 38.0);
-          float scaledDist = dist / sceneScale;
-          float atten = 1.0 / (1.0 + scaledDist * scaledDist * 0.055);
-          vec3 neeContrib = throughput * albedo * (1.0 - metalness * 0.5) * eCol * eNdl * atten * lightWeight * 0.75 * eTrans;
-          if (bounce > 0) {
-            neeContrib = min(neeContrib, vec3(2.8));
-          } else {
-            neeContrib = min(neeContrib, vec3(7.5));
-          }
-          radiance += neeContrib;
-        }
+    // Direct Emissive Voxel Cluster NEE (reuses unified emTrans from single shadow loop!)
+    if (needEmShadow && max(emTrans.r, max(emTrans.g, emTrans.b)) > 0.001) {
+      float sceneScale = max(1.0, uPedestalRadius / 38.0);
+      float scaledDist = emDist / sceneScale;
+      float atten = 1.0 / (1.0 + scaledDist * scaledDist * 0.055);
+      vec3 neeContrib = throughput * albedo * (1.0 - metalness * 0.5) * emColSample * emNdl * atten * 0.75 * emTrans;
+      if (bounce > 0) {
+        neeContrib = min(neeContrib, vec3(2.8));
+      } else {
+        neeContrib = min(neeContrib, vec3(7.5));
       }
+      radiance += neeContrib;
     }
 
     // Indirect Bounce Direction Selection (Energy-Conserving Cook-Torrance Fresnel Specular vs Diffuse GI)
@@ -1915,11 +1932,15 @@ export class VoxelPathTracer {
   public frameCounter = 0;
   public targetSamples = 128;
 
-  // Non-blocking background shader compilation (KHR_parallel_shader_compile) & WebGL2 GPU fence pacing
+  // Non-blocking background shader compilation (KHR_parallel_shader_compile) & WebGL2 GPU pacing
   private compileState: 'idle' | 'compiling' | 'ready' | 'failed' = 'idle';
   private compilePromise: Promise<boolean> | null = null;
   private gpuFence: WebGLSync | null = null;
   private gpuFenceSetAt = 0;
+  private lastSampleSentAt = 0;
+  private adaptivePaceMs = 28;
+  private readonly isFirefox: boolean;
+  private readonly hasParallelCompile: boolean;
   private lastDenoisedSample = -1;
   private lastDenoisedW = 0;
   private lastDenoisedH = 0;
@@ -1937,6 +1958,8 @@ export class VoxelPathTracer {
   constructor(renderer: THREE.WebGLRenderer) {
     const gl = renderer.getContext() as WebGL2RenderingContext;
     this.glCtx = renderer.capabilities.isWebGL2 ? gl : null;
+    this.isFirefox = typeof navigator !== 'undefined' && /Firefox\//i.test(navigator.userAgent);
+    this.hasParallelCompile = Boolean(gl && gl.getExtension('KHR_parallel_shader_compile'));
     const hasColorFloat =
       renderer.capabilities.isWebGL2 &&
       Boolean(gl.getExtension('EXT_color_buffer_float'));
@@ -2022,9 +2045,6 @@ export class VoxelPathTracer {
     this.nodeDataTex.generateMipmaps = false;
     this.nodeDataTex.needsUpdate = true;
 
-    const emPos = Array.from({ length: MAX_PT_EMISSIVE }, () => new THREE.Vector3());
-    const emCol = Array.from({ length: MAX_PT_EMISSIVE }, () => new THREE.Vector3());
-
     this.ptMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: FULLSCREEN_VERT,
@@ -2055,9 +2075,8 @@ export class VoxelPathTracer {
         uDofAperture: { value: 0.25 },
         uNodeCount: { value: 0 },
         uEmissiveCount: { value: 0 },
-        uEmissivePos: { value: emPos },
-        uEmissiveCol: { value: emCol },
         uEmissiveMultiplier: { value: 1.0 },
+        uMaxDdaSteps: { value: this.isFirefox ? 256 : 512 },
         uSunDir: { value: new THREE.Vector3(0.5, 0.75, 0.45).normalize() },
         uSunColor: { value: new THREE.Color('#ffffff') },
         uSunIntensity: { value: 1.9 },
@@ -2165,28 +2184,57 @@ export class VoxelPathTracer {
   }
 
   /**
-   * Starts non-blocking background WebGL2 shader compilation via Three.js compileAsync
-   * (uses KHR_parallel_shader_compile so Windows ANGLE/D3D11 never freezes the Chrome tab).
-   * Returns true once all Path Tracer shaders are compiled and ready to draw.
+   * Starts non-blocking WebGL2 shader compilation:
+   * - On browsers with KHR_parallel_shader_compile (Chrome/Edge): compiles off-thread via compileAsync.
+   * - On browsers without KHR_parallel_shader_compile (Firefox): yields frames before & between shader
+   *   compiles so UI paints cleanly, and binds each shader's exact RenderTarget (including 2-output MRT)
+   *   so ANGLE/D3D11 never triggers a second synchronous recompile on the first draw!
    */
   public ensureCompiledAsync(renderer: THREE.WebGLRenderer): boolean {
     if (this.compileState === 'ready') return true;
     if (this.compileState === 'failed') return false;
     if (this.compileState === 'idle') {
       this.compileState = 'compiling';
+      const yieldFrame = () =>
+        new Promise<void>(resolve => {
+          requestAnimationFrame(() => setTimeout(resolve, 16));
+        });
+      const compileStage = async (
+        targetScene: THREE.Scene,
+        rt: THREE.WebGLRenderTarget | null
+      ) => {
+        const prevRT = renderer.getRenderTarget();
+        try {
+          renderer.setRenderTarget(rt);
+          if (this.hasParallelCompile && typeof renderer.compileAsync === 'function') {
+            await renderer.compileAsync(targetScene, this.orthoCam);
+          } else {
+            renderer.compile(targetScene, this.orthoCam);
+          }
+        } finally {
+          renderer.setRenderTarget(prevRT);
+        }
+      };
       const runCompile = async (): Promise<boolean> => {
         try {
-          if (typeof renderer.compileAsync === 'function') {
-            await renderer.compileAsync(this.ptScene, this.orthoCam);
+          // On Firefox / non-parallel compilers, let the browser paint the PBR frame + status badge first
+          if (!this.hasParallelCompile) {
+            await yieldFrame();
             if (this.disposed) return false;
-            await renderer.compileAsync(this.denoiseScene, this.orthoCam);
-            if (this.disposed) return false;
-            await renderer.compileAsync(this.displayScene, this.orthoCam);
-          } else {
-            renderer.compile(this.ptScene, this.orthoCam);
-            renderer.compile(this.denoiseScene, this.orthoCam);
-            renderer.compile(this.displayScene, this.orthoCam);
           }
+          await compileStage(this.ptScene, this.accumRTs[0]);
+          if (this.disposed) return false;
+          if (!this.hasParallelCompile) {
+            await yieldFrame();
+            if (this.disposed) return false;
+          }
+          await compileStage(this.denoiseScene, this.denoiseRTs[0]);
+          if (this.disposed) return false;
+          if (!this.hasParallelCompile) {
+            await yieldFrame();
+            if (this.disposed) return false;
+          }
+          await compileStage(this.displayScene, null);
           if (this.disposed) return false;
           this.compileState = 'ready';
           return true;
@@ -2204,6 +2252,10 @@ export class VoxelPathTracer {
     return this.compileState === 'compiling';
   }
 
+  public hasCompileFailed(): boolean {
+    return this.compileState === 'failed';
+  }
+
   public async waitUntilReady(renderer: THREE.WebGLRenderer): Promise<boolean> {
     if (this.ensureCompiledAsync(renderer)) return true;
     if (this.compilePromise) return this.compilePromise;
@@ -2211,10 +2263,15 @@ export class VoxelPathTracer {
   }
 
   /**
-   * Non-blocking WebGL2 fence check: prevents flooding mid-range GPUs (e.g. GTX 1650)
-   * with back-to-back raytrace passes before the previous GPU frame finishes.
+   * Non-blocking GPU pacing:
+   * - On Chrome/Edge: uses WebGL2 fenceSync so mid-range GPUs never queue back-to-back raytrace passes.
+   * - On Firefox: avoids gl.getSyncParameter (which forces a blocking cross-process IPC round-trip in
+   *   Gecko's WebGLParent!) and uses smooth non-blocking time-budget pacing instead.
    */
   public isGpuBusy(renderer: THREE.WebGLRenderer): boolean {
+    if (this.isFirefox) {
+      return performance.now() - this.lastSampleSentAt < this.adaptivePaceMs;
+    }
     if (!this.gpuFence) return false;
     const gl = renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.getSyncParameter !== 'function') {
@@ -2230,7 +2287,12 @@ export class VoxelPathTracer {
     return true;
   }
 
-  public markGpuFence(renderer: THREE.WebGLRenderer): void {
+  public markGpuFence(renderer: THREE.WebGLRenderer, sampleCpuMs = 0): void {
+    if (this.isFirefox) {
+      this.lastSampleSentAt = performance.now();
+      this.adaptivePaceMs = Math.max(32, Math.min(220, sampleCpuMs * 1.8 + 24));
+      return;
+    }
     const gl = renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.fenceSync !== 'function') return;
     if (this.gpuFence) {
@@ -2587,8 +2649,6 @@ export class VoxelPathTracer {
     palette: PaletteColor[]
   ): void {
     const data = this.nodeDataArray;
-    const emPos = this.ptMat.uniforms.uEmissivePos.value as THREE.Vector3[];
-    const emCol = this.ptMat.uniforms.uEmissiveCol.value as THREE.Vector3[];
 
     const nodeById = new Map<string, SceneNode>();
     nodes.forEach((n) => nodeById.set(n.id, n));
@@ -2704,13 +2764,18 @@ export class VoxelPathTracer {
             }
             if (count > 0) {
               this.tmpVec3.set(sumX / count, sumY / count, sumZ / count).applyMatrix4(grp.matrixWorld);
-              emPos[emCount].copy(this.tmpVec3);
+              const emRowBase = emCount * NODE_DATA_TEX_WIDTH * 4;
+              const emPosBase = emRowBase + 11 * 4;
+              data[emPosBase] = this.tmpVec3.x;
+              data[emPosBase + 1] = this.tmpVec3.y;
+              data[emPosBase + 2] = this.tmpVec3.z;
+              data[emPosBase + 3] = 0;
               const boost = Math.min(8.5, Math.sqrt(count) * 0.72);
-              emCol[emCount].set(
-                (sumR / count) * boost,
-                (sumG / count) * boost,
-                (sumB / count) * boost
-              );
+              const emColBase = emRowBase + 12 * 4;
+              data[emColBase] = (sumR / count) * boost;
+              data[emColBase + 1] = (sumG / count) * boost;
+              data[emColBase + 2] = (sumB / count) * boost;
+              data[emColBase + 3] = 0;
               emCount++;
             }
           }

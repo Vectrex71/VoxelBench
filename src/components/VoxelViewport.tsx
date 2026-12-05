@@ -5132,8 +5132,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         : false;
 
       if (usePathTracer && pathTracerRef.current && !ptReady) {
-        // Non-blocking background shader compile (KHR_parallel_shader_compile):
-        // keep rendering live 60 FPS PBR while ANGLE/D3D11 finishes compiling GI shaders.
+        // Non-blocking background shader compile (or graceful PBR fallback if compile fails):
+        // keep rendering live 60 FPS PBR while GI shaders finish compiling.
         const pt = pathTracerRef.current;
         if (onPathTracerStatusRef.current && ptLastReportedSamplesRef.current !== -2) {
           ptLastReportedSamplesRef.current = -2;
@@ -5148,9 +5148,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       } else if (usePathTracer && pathTracerRef.current && ptReady) {
         const pt = pathTracerRef.current;
 
-        // WebGL2 fenceSync GPU frame pacing: if the GPU is still executing the previous
-        // Path Tracer sample (e.g. mid-range GTX 1650), skip queuing another heavy pass
-        // this tick so the browser tab, mouse input, and Windows TDR never stall.
+        // GPU frame pacing: if the GPU/compositor is still catching up from the previous
+        // Path Tracer sample, skip queuing another pass this tick so input never stalls.
         if (pt.sampleCount > 0 && pt.isGpuBusy(renderer)) {
           return;
         }
@@ -5269,7 +5268,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           viewSnapAnimRef.current.active ||
           (isShowcaseModeRef.current && showcaseAutoOrbitRef.current);
         const isLowPower =
-          isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS/i.test(navigator.userAgent);
+          isSoftwareGlRef.current || /Android|iPad|iPhone|CrOS|Firefox\//i.test(navigator.userAgent);
         const q = rsLive.ptQuality || 'balanced';
         const targetScale = isInteracting
           ? isLowPower
@@ -5280,7 +5279,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             : q === 'ultra'
               ? 1.0
               : isLowPower
-                ? 0.85
+                ? 0.80
                 : 0.92;
         const maxSide = isLowPower ? 1280 : 1920;
         const rawW = renderer.domElement.width * targetScale;
@@ -5301,11 +5300,12 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           pedestalCenterRef.current
         );
 
-        // Strictly 1 sample per GPU turn + WebGL2 fenceSync pacing (prevents GPU queue saturation!)
+        // Strictly 1 sample per GPU turn + adaptive fence/time pacing (prevents GPU queue saturation!)
         const prevSamples = pt.sampleCount;
+        const sampleStartMs = performance.now();
         const ptStatus = pt.renderSample(renderer, true);
         if (pt.sampleCount !== prevSamples) {
-          pt.markGpuFence(renderer);
+          pt.markGpuFence(renderer, performance.now() - sampleStartMs);
         }
 
         if (
