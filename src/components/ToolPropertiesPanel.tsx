@@ -141,9 +141,26 @@ import {
   Bot,
   Heart,
 } from 'lucide-react';
-import { PartsLibraryView } from './PartsLibraryView';
-import { WorldBuilderPanel } from './WorldBuilderPanel';
-import { CameraPathPanel } from './CameraPathPanel';
+const PartsLibraryView = React.lazy(() =>
+  import('./PartsLibraryView').then(m => ({ default: m.PartsLibraryView }))
+);
+const WorldBuilderPanel = React.lazy(() =>
+  import('./WorldBuilderPanel').then(m => ({ default: m.WorldBuilderPanel }))
+);
+const CameraPathPanel = React.lazy(() =>
+  import('./CameraPathPanel').then(m => ({ default: m.CameraPathPanel }))
+);
+const WorkspaceSettingsTab = React.lazy(() =>
+  import('./panels/WorkspaceSettingsTab').then(m => ({ default: m.WorkspaceSettingsTab }))
+);
+const CameraOpticsTab = React.lazy(() =>
+  import('./panels/CameraOpticsTab').then(m => ({ default: m.CameraOpticsTab }))
+);
+import { AutoBiomeSection } from './panels/AutoBiomeSection';
+import { ShortcutsDrawer } from './panels/ShortcutsDrawer';
+const PanelLazyFallback: React.FC = () => (
+  <div className="py-6 text-center text-[11px] font-mono text-zinc-500">Loading panel…</div>
+);
 import { StarterCameraPreset } from '../utils/cameraPath';
 import { sounds } from '../utils/audio';
 import { hexToRgb, resolveMaterialType } from '../utils/palette';
@@ -1180,57 +1197,59 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
       <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
         {/* ================= TAB 0: PARTS LIBRARY (VoxEdit-style 3D Thumbnails) ================= */}
         {activeTab === 'parts' && (
-          <div className="space-y-4">
-            <PartsLibraryView
-              nodes={nodes}
-              activeNodeId={activeNodeId}
-              isolatedNodeId={isolatedNodeId}
-              palette={palette}
-              onSelectNode={(id) => onSelectNode?.(id)}
-              onSoloEditNode={(id) => {
-                const wasAlreadySolo = isolatedNodeId === id;
-                onSoloEditNode?.(id);
-                if (!wasAlreadySolo) {
-                  lastNonSettingsTabRef.current = 'tools';
-                  setActiveTab('tools');
-                }
-              }}
-              onDuplicateNode={(id) => onDuplicateNode?.(id)}
-              onMirrorDuplicateNode={(id) => onMirrorDuplicateNode?.(id)}
-              onDuplicateLinkedNode={onDuplicateLinkedNode}
-              onToggleNodeVisibility={(id) => onToggleNodeVisibility?.(id)}
-              onDeleteNode={(id) => onDeleteNode?.(id)}
-              onAddPart={() => onAddRootNode?.()}
-              onRenameNode={onRenameNode}
-            />
-            {onChangeWorldSettings &&
-              onOpenImportIntoScene &&
-              onGroundActiveNode &&
-              onSnapActiveToNeighbor &&
-              onArrayClone &&
-              onGroupSceneBlocks &&
-              onSmartMergeBlocks &&
-              onAutoSplitActiveNode && (
-                <div className="pt-3 border-t border-[#2a2e36]">
-                  <WorldBuilderPanel
-                    nodes={nodes}
-                    activeNodeId={activeNodeId}
-                    worldSettings={worldSettings}
-                    onChangeWorldSettings={onChangeWorldSettings}
-                    onOpenImportIntoScene={onOpenImportIntoScene}
-                    onDropKitbashAsset={onDropKitbashAsset}
-                    onGenerateProceduralAsset={onGenerateProceduralAsset}
-                    onGroundActiveNode={onGroundActiveNode}
-                    onSnapActiveToNeighbor={onSnapActiveToNeighbor}
-                    onArrayClone={onArrayClone}
-                    onGroupSceneBlocks={onGroupSceneBlocks}
-                    onSmartMergeBlocks={onSmartMergeBlocks}
-                    onAutoSplitActiveNode={onAutoSplitActiveNode}
-                    feedback={worldFeedback}
-                  />
-                </div>
-              )}
-          </div>
+          <React.Suspense fallback={<PanelLazyFallback />}>
+            <div className="space-y-4">
+              <PartsLibraryView
+                nodes={nodes}
+                activeNodeId={activeNodeId}
+                isolatedNodeId={isolatedNodeId}
+                palette={palette}
+                onSelectNode={(id) => onSelectNode?.(id)}
+                onSoloEditNode={(id) => {
+                  const wasAlreadySolo = isolatedNodeId === id;
+                  onSoloEditNode?.(id);
+                  if (!wasAlreadySolo) {
+                    lastNonSettingsTabRef.current = 'tools';
+                    setActiveTab('tools');
+                  }
+                }}
+                onDuplicateNode={(id) => onDuplicateNode?.(id)}
+                onMirrorDuplicateNode={(id) => onMirrorDuplicateNode?.(id)}
+                onDuplicateLinkedNode={onDuplicateLinkedNode}
+                onToggleNodeVisibility={(id) => onToggleNodeVisibility?.(id)}
+                onDeleteNode={(id) => onDeleteNode?.(id)}
+                onAddPart={() => onAddRootNode?.()}
+                onRenameNode={onRenameNode}
+              />
+              {onChangeWorldSettings &&
+                onOpenImportIntoScene &&
+                onGroundActiveNode &&
+                onSnapActiveToNeighbor &&
+                onArrayClone &&
+                onGroupSceneBlocks &&
+                onSmartMergeBlocks &&
+                onAutoSplitActiveNode && (
+                  <div className="pt-3 border-t border-[#2a2e36]">
+                    <WorldBuilderPanel
+                      nodes={nodes}
+                      activeNodeId={activeNodeId}
+                      worldSettings={worldSettings}
+                      onChangeWorldSettings={onChangeWorldSettings}
+                      onOpenImportIntoScene={onOpenImportIntoScene}
+                      onDropKitbashAsset={onDropKitbashAsset}
+                      onGenerateProceduralAsset={onGenerateProceduralAsset}
+                      onGroundActiveNode={onGroundActiveNode}
+                      onSnapActiveToNeighbor={onSnapActiveToNeighbor}
+                      onArrayClone={onArrayClone}
+                      onGroupSceneBlocks={onGroupSceneBlocks}
+                      onSmartMergeBlocks={onSmartMergeBlocks}
+                      onAutoSplitActiveNode={onAutoSplitActiveNode}
+                      feedback={worldFeedback}
+                    />
+                  </div>
+                )}
+            </div>
+          </React.Suspense>
         )}
 
         {/* ================= TAB 1: TOOLS (Mode-Context Only, Zero Duplication) ================= */}
@@ -3559,37 +3578,39 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           </span>
                         </button>
                         {showAnimateCameraPath && (
-                          <CameraPathPanel
-                            cameraPath={cameraPath}
-                            onChangeCameraPath={onChangeCameraPath}
-                            cameraTime={cameraTime}
-                            onScrubCameraTime={onScrubCameraTime}
-                            isCameraPlaying={isCameraPlaying}
-                            onToggleCameraPlay={onToggleCameraPlay}
-                            onStopCameraPlay={onStopCameraPlay}
-                            isCameraPreview={isCameraPreview}
-                            onToggleCameraPreview={onToggleCameraPreview}
-                            selectedWaypointId={selectedCameraWaypointId}
-                            selectedHandleType={selectedCameraHandle}
-                            onSelectWaypoint={onSelectCameraWaypoint}
-                            onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
-                            onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
-                            onJumpToWaypoint={onJumpToCameraWaypoint}
-                            onGenerateStarterPath={onGenerateStarterCameraPath}
-                            clips={clips}
-                            exportConfig={cameraExportConfig}
-                            onChangeExportConfig={onChangeCameraExportConfig}
-                            exportProgress={cameraExportProgress}
-                            onStartExport={onStartCameraExport}
-                            onCancelExport={onCancelCameraExport}
-                            director={director}
-                            onChangeDirector={onChangeDirector}
-                            onSelectDirectorCamera={onSelectDirectorCamera}
-                            onAddDirectorCamera={onAddDirectorCamera}
-                            onDeleteDirectorCamera={onDeleteDirectorCamera}
-                            onGenerateAutoFilm={onGenerateAutoFilm}
-                            renderSettings={renderSettings}
-                          />
+                          <React.Suspense fallback={<PanelLazyFallback />}>
+                            <CameraPathPanel
+                              cameraPath={cameraPath}
+                              onChangeCameraPath={onChangeCameraPath}
+                              cameraTime={cameraTime}
+                              onScrubCameraTime={onScrubCameraTime}
+                              isCameraPlaying={isCameraPlaying}
+                              onToggleCameraPlay={onToggleCameraPlay}
+                              onStopCameraPlay={onStopCameraPlay}
+                              isCameraPreview={isCameraPreview}
+                              onToggleCameraPreview={onToggleCameraPreview}
+                              selectedWaypointId={selectedCameraWaypointId}
+                              selectedHandleType={selectedCameraHandle}
+                              onSelectWaypoint={onSelectCameraWaypoint}
+                              onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
+                              onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
+                              onJumpToWaypoint={onJumpToCameraWaypoint}
+                              onGenerateStarterPath={onGenerateStarterCameraPath}
+                              clips={clips}
+                              exportConfig={cameraExportConfig}
+                              onChangeExportConfig={onChangeCameraExportConfig}
+                              exportProgress={cameraExportProgress}
+                              onStartExport={onStartCameraExport}
+                              onCancelExport={onCancelCameraExport}
+                              director={director}
+                              onChangeDirector={onChangeDirector}
+                              onSelectDirectorCamera={onSelectDirectorCamera}
+                              onAddDirectorCamera={onAddDirectorCamera}
+                              onDeleteDirectorCamera={onDeleteDirectorCamera}
+                              onGenerateAutoFilm={onGenerateAutoFilm}
+                              renderSettings={renderSettings}
+                            />
+                          </React.Suspense>
                         )}
                       </div>
                     )}
@@ -5223,406 +5244,17 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
         )}
 
         {/* ================= TAB 4: CAMERA (Frame, Lens, Exposure, Bloom, Focus & Tilt-Shift, Bokeh) ================= */}
-        {activeTab === 'camera' && (() => {
-          const aspectRatio = renderSettings.aspectRatio || '16:9';
-          const resolutionPreset = renderSettings.resolutionPreset || '1080p';
-          return (
-            <div className="space-y-3.5">
-              {/* Frame & Resolution */}
-              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
-                    Frame &amp; Resolution
-                  </span>
-                  <span className="font-mono text-[10px] text-[#4da3ff]">
-                    {exportDims.width} × {exportDims.height}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-4 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                  {(['free', '16:9', '9:16', '1:1'] as RenderAspectRatio[]).map(ratio => (
-                    <button
-                      key={ratio}
-                      onClick={() => {
-                        onUpdateRenderSettings({ aspectRatio: ratio });
-                        sounds.playClick();
-                      }}
-                      className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono transition-colors ${
-                        aspectRatio === ratio
-                          ? 'bg-[#253244] text-white font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      {ratio === 'free' ? 'Free' : ratio}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-5 bg-[#121418] border border-[#2a2e36] text-[10px]">
-                  {(['720p', '1080p', '1440p', '4k', '8k'] as RenderResolutionPreset[]).map(res => (
-                    <button
-                      key={res}
-                      onClick={() => {
-                        onUpdateRenderSettings({ resolutionPreset: res });
-                        sounds.playClick();
-                      }}
-                      className={`py-1 border-r last:border-r-0 border-[#2a2e36] font-mono uppercase transition-colors ${
-                        resolutionPreset === res
-                          ? 'bg-[#253244] text-white font-semibold'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                      title={
-                        res === '4k' || res === '8k'
-                          ? `${res.toUpperCase()} Seamless Tiled High-Res Render (timeout-safe)`
-                          : res.toUpperCase()
-                      }
-                    >
-                      {res}
-                    </button>
-                  ))}
-                </div>
-                {(exportDims.width > 1920 || exportDims.height > 1920) && (
-                  <div className="text-[9px] text-zinc-400 flex items-center justify-between">
-                    <span>Auto-Tiled High-Res Export</span>
-                    <span className="font-mono text-[#4da3ff]">GPU-Safe Stitch</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Lens, Exposure & Optical Bloom */}
-              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                  Lens &amp; Exposure
-                </span>
-
-                <div>
-                  <div className="flex justify-between text-[10px] mb-0.5">
-                    <span className="text-zinc-400">Camera FOV</span>
-                    <span className="font-mono text-zinc-200">{renderSettings.fov}°</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="20"
-                    max="85"
-                    step="1"
-                    value={renderSettings.fov}
-                    onChange={(e) => onUpdateRenderSettings({ fov: parseInt(e.target.value, 10) })}
-                    className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[10px] mb-0.5">
-                    <span className="text-zinc-400">Exposure (GI)</span>
-                    <span className="font-mono text-zinc-200">
-                      {(renderSettings.ptExposure ?? 1.08).toFixed(2)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.6"
-                    max="1.8"
-                    step="0.04"
-                    value={renderSettings.ptExposure ?? 1.08}
-                    onChange={(e) =>
-                      onUpdateRenderSettings({ ptExposure: parseFloat(e.target.value) })
-                    }
-                    className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                  />
-                </div>
-
-                <label className="flex items-center justify-between cursor-pointer text-[11px] pt-1 border-t border-[#232730]">
-                  <span className="text-zinc-300">Optical Lens Bloom</span>
-                  <input
-                    type="checkbox"
-                    checked={renderSettings.bloomGlow}
-                    onChange={(e) => onUpdateRenderSettings({ bloomGlow: e.target.checked })}
-                    className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                  />
-                </label>
-
-                {renderSettings.bloomGlow && (
-                  <div>
-                    <div className="flex justify-between text-[10px] mb-0.5">
-                      <span className="text-zinc-400">Bloom Strength</span>
-                      <span className="font-mono text-zinc-200">{renderSettings.bloomIntensity.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1.5"
-                      step="0.05"
-                      value={renderSettings.bloomIntensity}
-                      onChange={(e) => onUpdateRenderSettings({ bloomIntensity: parseFloat(e.target.value) })}
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Interactive Focus & Tilt-Shift ("X" Target) */}
-              <div className="space-y-2 pb-2.5 border-b border-[#2a2e36]">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-1.5">
-                    <Crosshair className="w-3 h-3 text-[#4da3ff]" />
-                    <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">
-                      Focus &amp; Tilt-Shift
-                    </span>
-                  </div>
-                  {(renderSettings.focusMode || 'off') !== 'off' && (
-                    <span className="font-mono text-[9px] text-zinc-500">
-                      X {Math.round((renderSettings.focusPoint?.[0] ?? 0.5) * 100)}% · Y {Math.round((renderSettings.focusPoint?.[1] ?? 0.5) * 100)}%
-                    </span>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-4 gap-1">
-                  {(
-                    [
-                      { id: 'off', label: 'Off' },
-                      { id: 'circle', label: 'Circle' },
-                      { id: 'box', label: 'Box' },
-                      { id: 'tiltshift', label: 'Tilt' },
-                    ] as { id: RenderFocusMode; label: string }[]
-                  ).map((m) => {
-                    const activeMode = renderSettings.focusMode || 'off';
-                    const isSelected = activeMode === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          if (m.id === 'off') {
-                            onUpdateRenderSettings({ focusMode: 'off' });
-                            onTogglePickFocus?.(false);
-                          } else {
-                            onUpdateRenderSettings({
-                              focusMode: m.id,
-                              focusShowGuide: activeMode === 'off' ? true : renderSettings.focusShowGuide ?? true,
-                            });
-                          }
-                          sounds.playClick();
-                        }}
-                        className={`px-1.5 py-1 text-[10px] font-medium border transition ${
-                          isSelected
-                            ? 'bg-[#253244] border-[#4da3ff] text-white'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-100 hover:border-[#3c424e]'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {(renderSettings.focusMode || 'off') !== 'off' && (
-                  <div className="space-y-2 pt-0.5">
-                    <div className="grid grid-cols-3 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onTogglePickFocus?.(!isPickingFocus);
-                          sounds.playClick();
-                        }}
-                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
-                          isPickingFocus
-                            ? 'bg-[#4da3ff] border-[#7ec0ff] text-[#090b10] font-semibold'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-200 hover:bg-[#1f2229] hover:border-[#4da3ff]'
-                        }`}
-                        title="Click anywhere in the viewport to place the Focus X target"
-                      >
-                        <Crosshair className="w-3 h-3" />
-                        <span>{isPickingFocus ? 'Click View' : 'Set X'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateRenderSettings({ focusPoint: [0.5, 0.5] });
-                          sounds.playTick();
-                        }}
-                        className="flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-zinc-300 hover:text-zinc-100 transition"
-                        title="Reset Focus X to viewport center"
-                      >
-                        <RotateCcw className="w-2.5 h-2.5" />
-                        <span>Center</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateRenderSettings({
-                            focusShowGuide: renderSettings.focusShowGuide === false,
-                          });
-                          sounds.playTick();
-                        }}
-                        className={`flex items-center justify-center space-x-1 px-1.5 py-1 text-[10px] font-medium border transition ${
-                          renderSettings.focusShowGuide !== false
-                            ? 'bg-[#1d2532] border-[#3b5272] text-[#7ec0ff]'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-200'
-                        }`}
-                        title="Show or hide the interactive X target & sharp-zone guide"
-                      >
-                        {renderSettings.focusShowGuide !== false ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3" />
-                        )}
-                        <span>Guide</span>
-                      </button>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Sharp Area</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusSize ?? 0.18) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.04"
-                        max="0.55"
-                        step="0.01"
-                        value={renderSettings.focusSize ?? 0.18}
-                        onChange={(e) => onUpdateRenderSettings({ focusSize: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Soft Falloff</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusFeather ?? 0.22) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.04"
-                        max="0.55"
-                        step="0.01"
-                        value={renderSettings.focusFeather ?? 0.22}
-                        onChange={(e) => onUpdateRenderSettings({ focusFeather: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Outer Blur</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.focusBlur ?? 0.65) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.05"
-                        max="1.0"
-                        step="0.02"
-                        value={renderSettings.focusBlur ?? 0.65}
-                        onChange={(e) => onUpdateRenderSettings({ focusBlur: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-
-                    {renderSettings.focusMode === 'box' && (
-                      <div>
-                        <div className="flex justify-between text-[10px] mb-0.5">
-                          <span className="text-zinc-400">Box Aspect</span>
-                          <span className="font-mono text-zinc-200">
-                            {(renderSettings.focusAspect ?? 1.35).toFixed(2)}×
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.4"
-                          max="2.5"
-                          step="0.05"
-                          value={renderSettings.focusAspect ?? 1.35}
-                          onChange={(e) => onUpdateRenderSettings({ focusAspect: parseFloat(e.target.value) })}
-                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    {(renderSettings.focusMode === 'box' || renderSettings.focusMode === 'tiltshift') && (
-                      <div>
-                        <div className="flex justify-between text-[10px] mb-0.5">
-                          <span className="text-zinc-400">Angle</span>
-                          <span className="font-mono text-zinc-200">
-                            {Math.round(renderSettings.focusAngle ?? 0)}°
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="-90"
-                          max="90"
-                          step="1"
-                          value={renderSettings.focusAngle ?? 0}
-                          onChange={(e) => onUpdateRenderSettings({ focusAngle: parseFloat(e.target.value) })}
-                          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                        />
-                      </div>
-                    )}
-
-                    <p className="text-[10px] text-zinc-500 leading-snug">
-                      Drag the <span className="text-zinc-300 font-semibold">X</span> target directly on the viewport to focus any detail in real time.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Physical Depth of Field (Bokeh) */}
-              <div className="space-y-2">
-                <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                  <span className="text-zinc-300 font-medium">Depth of Field (Bokeh)</span>
-                  <input
-                    type="checkbox"
-                    checked={!!renderSettings.dofEnabled}
-                    onChange={(e) => onUpdateRenderSettings({ dofEnabled: e.target.checked })}
-                    className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                  />
-                </label>
-
-                {renderSettings.dofEnabled && (
-                  <div className="space-y-2">
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Focus Distance</span>
-                        <span className="font-mono text-zinc-200">{Math.round(renderSettings.dofFocus ?? 48)} vx</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="10"
-                        max="160"
-                        step="1"
-                        value={renderSettings.dofFocus ?? 48}
-                        onChange={(e) => onUpdateRenderSettings({ dofFocus: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[10px] mb-0.5">
-                        <span className="text-zinc-400">Bokeh Aperture</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((renderSettings.dofAperture ?? 0.25) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0.05"
-                        max="1.0"
-                        step="0.05"
-                        value={renderSettings.dofAperture ?? 0.25}
-                        onChange={(e) => onUpdateRenderSettings({ dofAperture: parseFloat(e.target.value) })}
-                        className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        {activeTab === 'camera' && (
+          <React.Suspense fallback={<PanelLazyFallback />}>
+            <CameraOpticsTab
+              renderSettings={renderSettings}
+              exportDims={exportDims}
+              onUpdateRenderSettings={onUpdateRenderSettings}
+              isPickingFocus={isPickingFocus}
+              onTogglePickFocus={onTogglePickFocus}
+            />
+          </React.Suspense>
+        )}
 
         {/* ================= TAB 5: EXPORT (PNG, 360° VR Panorama, Video Turntable, 3D Camera Path) ================= */}
         {activeTab === 'export' && (() => {
@@ -6057,37 +5689,39 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                 onChangeCameraExportConfig &&
                 onStartCameraExport &&
                 onCancelCameraExport && (
-                  <CameraPathPanel
-                    cameraPath={cameraPath}
-                    onChangeCameraPath={onChangeCameraPath}
-                    cameraTime={cameraTime}
-                    onScrubCameraTime={onScrubCameraTime}
-                    isCameraPlaying={isCameraPlaying}
-                    onToggleCameraPlay={onToggleCameraPlay}
-                    onStopCameraPlay={onStopCameraPlay}
-                    isCameraPreview={isCameraPreview}
-                    onToggleCameraPreview={onToggleCameraPreview}
-                    selectedWaypointId={selectedCameraWaypointId}
-                    selectedHandleType={selectedCameraHandle}
-                    onSelectWaypoint={onSelectCameraWaypoint}
-                    onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
-                    onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
-                    onJumpToWaypoint={onJumpToCameraWaypoint}
-                    onGenerateStarterPath={onGenerateStarterCameraPath}
-                    clips={clips}
-                    exportConfig={cameraExportConfig}
-                    onChangeExportConfig={onChangeCameraExportConfig}
-                    exportProgress={cameraExportProgress}
-                    onStartExport={onStartCameraExport}
-                    onCancelExport={onCancelCameraExport}
-                    director={director}
-                    onChangeDirector={onChangeDirector}
-                    onSelectDirectorCamera={onSelectDirectorCamera}
-                    onAddDirectorCamera={onAddDirectorCamera}
-                    onDeleteDirectorCamera={onDeleteDirectorCamera}
-                    onGenerateAutoFilm={onGenerateAutoFilm}
-                    renderSettings={renderSettings}
-                  />
+                  <React.Suspense fallback={<PanelLazyFallback />}>
+                    <CameraPathPanel
+                      cameraPath={cameraPath}
+                      onChangeCameraPath={onChangeCameraPath}
+                      cameraTime={cameraTime}
+                      onScrubCameraTime={onScrubCameraTime}
+                      isCameraPlaying={isCameraPlaying}
+                      onToggleCameraPlay={onToggleCameraPlay}
+                      onStopCameraPlay={onStopCameraPlay}
+                      isCameraPreview={isCameraPreview}
+                      onToggleCameraPreview={onToggleCameraPreview}
+                      selectedWaypointId={selectedCameraWaypointId}
+                      selectedHandleType={selectedCameraHandle}
+                      onSelectWaypoint={onSelectCameraWaypoint}
+                      onCaptureWaypointFromView={onCaptureCameraWaypointFromView}
+                      onUpdateWaypointFromView={onUpdateCameraWaypointFromView}
+                      onJumpToWaypoint={onJumpToCameraWaypoint}
+                      onGenerateStarterPath={onGenerateStarterCameraPath}
+                      clips={clips}
+                      exportConfig={cameraExportConfig}
+                      onChangeExportConfig={onChangeCameraExportConfig}
+                      exportProgress={cameraExportProgress}
+                      onStartExport={onStartCameraExport}
+                      onCancelExport={onCancelCameraExport}
+                      director={director}
+                      onChangeDirector={onChangeDirector}
+                      onSelectDirectorCamera={onSelectDirectorCamera}
+                      onAddDirectorCamera={onAddDirectorCamera}
+                      onDeleteDirectorCamera={onDeleteDirectorCamera}
+                      onGenerateAutoFilm={onGenerateAutoFilm}
+                      renderSettings={renderSettings}
+                    />
+                  </React.Suspense>
                 )}
             </div>
           );
@@ -6095,569 +5729,31 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
 
         {/* ================= TAB 6: SETTINGS (Grid, Raster, Viewport, Audio, Modules) ================= */}
         {activeTab === 'settings' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-[#2a2e36]">
-              <div className="flex items-center space-x-1.5">
-                <Settings className="w-3.5 h-3.5 text-[#4da3ff]" />
-                <span className="text-[11px] uppercase tracking-wider font-semibold text-zinc-200">
-                  Workspace Settings
-                </span>
-              </div>
-              <button
-                onClick={() => {
-                  onUpdateRenderSettings({
-                    groundGrid: true,
-                    groundGridBrightness: 0.06,
-                    groundGridRange: 0.5,
-                    voxelGrid: false,
-                    edgeDarkness: 0,
-                    studs: false,
-                    unitScale: 'voxedit32',
-                    showScaleRuler: false,
-                    groundShadow: true,
-                    fov: 45,
-                    meshingMode: 'greedy',
-                    editorBgMode: 'gradient',
-                    editorBgColor: '#06070a',
-                    editorBgColor2: '#181e28',
-                    editorBgGradientStyle: 'vertical',
-                  });
-                  setSoundEnabled(true);
-                  sounds.enabled = true;
-                  sounds.playClick();
-                }}
-                className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#121418] hover:bg-[#1f2229] border border-[#2a2e36] text-[10px] text-zinc-400 hover:text-zinc-100 transition"
-                title="Reset all settings to defaults"
-              >
-                <RotateCcw className="w-2.5 h-2.5" />
-                <span>Reset</span>
-              </button>
-            </div>
-
-            {/* Grid & Pixel Raster */}
-            <div className="space-y-2.5">
-              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                Pixel Grid &amp; Raster
-              </span>
-
-              <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                <span className="text-zinc-300">Floor Pixel Grid</span>
-                <input
-                  type="checkbox"
-                  checked={renderSettings.groundGrid}
-                  onChange={(e) => onUpdateRenderSettings({ groundGrid: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-
-              {renderSettings.groundGrid && (
-                <div className="space-y-2">
-                  <div>
-                    <div className="flex justify-between text-[10px] mb-0.5">
-                      <span className="text-zinc-400">Floor Grid Brightness</span>
-                      <span className="font-mono text-zinc-200">
-                        {Math.round((renderSettings.groundGridBrightness ?? 0.06) * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.01"
-                      max="1.0"
-                      step="0.01"
-                      value={renderSettings.groundGridBrightness ?? 0.06}
-                      onChange={(e) =>
-                        onUpdateRenderSettings({ groundGridBrightness: parseFloat(e.target.value) })
-                      }
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[10px] mb-0.5">
-                      <span className="text-zinc-400">Grid Horizon Distance</span>
-                      <span className="font-mono text-zinc-200">
-                        {(renderSettings.groundGridRange ?? 0.5).toFixed(1)}×
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0.5"
-                      max="3.0"
-                      step="0.1"
-                      value={renderSettings.groundGridRange ?? 0.5}
-                      onChange={(e) =>
-                        onUpdateRenderSettings({ groundGridRange: parseFloat(e.target.value) })
-                      }
-                      className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <div className="flex justify-between text-[10px] mb-0.5">
-                  <span className="text-zinc-400">Voxel Edge Seams</span>
-                  <span className="font-mono text-zinc-200">{isGridActive ? `${gridPercent}%` : 'Off'}</span>
-                </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="0.8"
-                  step="0.02"
-                  value={renderSettings.voxelGrid ? renderSettings.edgeDarkness : 0}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value);
-                    if (val <= 0.005) onUpdateRenderSettings({ voxelGrid: false, edgeDarkness: 0 });
-                    else onUpdateRenderSettings({ voxelGrid: true, edgeDarkness: val });
-                  }}
-                  className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-                />
-              </div>
-
-              <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                <span className="text-zinc-300">Block Studs</span>
-                <input
-                  type="checkbox"
-                  checked={renderSettings.studs}
-                  onChange={(e) => onUpdateRenderSettings({ studs: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-
-              <div className="space-y-1.5 pt-1 border-t border-[#232730]">
-                <div className="flex items-center justify-between text-[10px]">
-                  <span className="text-zinc-400">Unit Scale</span>
-                  <span className="font-mono text-[#4da3ff]">
-                    {getUnitScaleConfig(renderSettings.unitScale).shortLabel}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {UNIT_SCALE_PRESETS.map(preset => {
-                    const active = (renderSettings.unitScale || 'voxedit32') === preset.id;
-                    const meta =
-                      preset.id === 'none'
-                        ? { name: 'Voxels', badge: 'Free', Icon: Grid3x3 }
-                        : preset.id === 'voxedit32'
-                          ? { name: 'VoxEdit', badge: '32/m', Icon: Layers }
-                          : preset.id === 'block16'
-                            ? { name: 'Block', badge: '16/m', Icon: Box }
-                            : preset.id === 'metric10'
-                              ? { name: 'Metric', badge: '10/m', Icon: Ruler }
-                              : { name: 'World', badge: '1/m', Icon: Globe };
-                    const PresetIcon = meta.Icon;
-                    return (
-                      <button
-                        key={preset.id}
-                        onClick={() => {
-                          onUpdateRenderSettings({ unitScale: preset.id });
-                          sounds.playClick();
-                        }}
-                        className={`h-7 px-2 border flex items-center justify-between whitespace-nowrap transition ${
-                          preset.id === 'none' ? 'col-span-2' : ''
-                        } ${
-                          active
-                            ? 'bg-[#253244] border-[#4da3ff] text-white'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200 hover:border-[#3c424e]'
-                        }`}
-                        title={`${preset.label} — ${preset.description}`}
-                      >
-                        <span className="flex items-center space-x-1.5 min-w-0">
-                          <PresetIcon
-                            className={`w-3 h-3 shrink-0 ${active ? 'text-[#4da3ff]' : 'text-zinc-500'}`}
-                          />
-                          <span className="text-[10px] font-medium truncate">{meta.name}</span>
-                        </span>
-                        <span
-                          className={`text-[9px] font-mono shrink-0 ml-1.5 ${
-                            active ? 'text-[#7cc0ff]' : 'text-zinc-500'
-                          }`}
-                        >
-                          {meta.badge}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="text-[9px] font-mono text-zinc-500 truncate" title={getUnitScaleConfig(renderSettings.unitScale).description}>
-                  {getUnitScaleConfig(renderSettings.unitScale).description}
-                </div>
-              </div>
-
-              <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                <span className="text-zinc-300">3D Scale Ruler</span>
-                <input
-                  type="checkbox"
-                  checked={!!renderSettings.showScaleRuler}
-                  onChange={(e) => onUpdateRenderSettings({ showScaleRuler: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-            </div>
-
-            {/* Viewport & Engine */}
-            <div className="space-y-2.5 pt-2.5 border-t border-[#2a2e36]">
-              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                Viewport &amp; Engine
-              </span>
-
-              <label className="flex items-center justify-between cursor-pointer text-[11px]">
-                <span className="text-zinc-300">Cast Shadows</span>
-                <input
-                  type="checkbox"
-                  checked={renderSettings.groundShadow}
-                  onChange={(e) => onUpdateRenderSettings({ groundShadow: e.target.checked })}
-                  className="accent-[#4da3ff] w-3.5 h-3.5 cursor-pointer"
-                />
-              </label>
-
-              <div className="space-y-2 pt-1 border-t border-[#232730]">
-                <div className="flex items-center justify-between text-[10px]">
-                  <span className="text-zinc-400">Editor Void Backdrop</span>
-                  <span className="font-mono text-[9px] text-zinc-500">
-                    {(renderSettings.editorBgMode || 'gradient') === 'gradient' ? 'GRADIENT' : 'SOLID'}
-                  </span>
-                </div>
-
-                {/* Solid vs Gradient mode toggle */}
-                <div className="grid grid-cols-2 gap-1">
-                  {(['gradient', 'solid'] as const).map(mode => {
-                    const active = (renderSettings.editorBgMode || 'gradient') === mode;
-                    return (
-                      <button
-                        key={mode}
-                        onClick={() => {
-                          onUpdateRenderSettings({ editorBgMode: mode });
-                          sounds.playClick();
-                        }}
-                        className={`py-1 text-[10px] font-medium border transition ${
-                          active
-                            ? 'bg-[#253244] border-[#4da3ff] text-white'
-                            : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        {mode === 'gradient' ? 'Void Gradient' : 'Solid Color'}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {(renderSettings.editorBgMode || 'gradient') === 'gradient' ? (
-                  <div className="space-y-2">
-                    {/* Vertical vs Radial style */}
-                    <div className="grid grid-cols-2 gap-1">
-                      {(['vertical', 'radial'] as const).map(style => {
-                        const active = (renderSettings.editorBgGradientStyle || 'vertical') === style;
-                        return (
-                          <button
-                            key={style}
-                            onClick={() => {
-                              onUpdateRenderSettings({ editorBgGradientStyle: style });
-                              sounds.playClick();
-                            }}
-                            className={`py-0.5 text-[10px] font-mono border transition ${
-                              active
-                                ? 'bg-[#1f2735] border-[#4da3ff]/70 text-zinc-100'
-                                : 'bg-[#121418] border-[#2a2e36] text-zinc-500 hover:text-zinc-300'
-                            }`}
-                          >
-                            {style === 'vertical' ? 'Vertical' : 'Radial Vignette'}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Curated Void Gradient Presets */}
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {[
-                        { label: 'Midnight Studio', c1: '#090b10', c2: '#1b2230' },
-                        { label: 'Deep Slate', c1: '#0e1118', c2: '#273142' },
-                        { label: 'Obsidian Horizon', c1: '#06070a', c2: '#181e28' },
-                        { label: 'Cyber Dusk', c1: '#0a0b16', c2: '#231b35' },
-                      ].map(preset => {
-                        const active =
-                          (renderSettings.editorBgColor || '#06070a').toLowerCase() === preset.c1 &&
-                          (renderSettings.editorBgColor2 || '#181e28').toLowerCase() === preset.c2;
-                        return (
-                          <button
-                            key={preset.label}
-                            onClick={() => {
-                              onUpdateRenderSettings({
-                                editorBgMode: 'gradient',
-                                editorBgColor: preset.c1,
-                                editorBgColor2: preset.c2,
-                              });
-                              sounds.playClick();
-                            }}
-                            className={`h-6 border transition ${
-                              active
-                                ? 'border-[#4da3ff] ring-1 ring-[#4da3ff]/60'
-                                : 'border-[#2a2e36] hover:border-zinc-400'
-                            }`}
-                            style={{
-                              background:
-                                (renderSettings.editorBgGradientStyle || 'vertical') === 'radial'
-                                  ? `radial-gradient(circle, ${preset.c2} 0%, ${preset.c1} 100%)`
-                                  : `linear-gradient(180deg, ${preset.c1} 0%, ${preset.c2} 100%)`,
-                            }}
-                            title={preset.label}
-                          />
-                        );
-                      })}
-                    </div>
-
-                    {/* Top / Horizon Color Pickers */}
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="relative flex items-center justify-between px-1.5 py-1 bg-[#121418] border border-[#2a2e36] hover:border-[#3c424e] cursor-pointer text-[10px]">
-                        <span className="text-zinc-400">Top</span>
-                        <span className="flex items-center space-x-1 font-mono text-[9px] text-zinc-300">
-                          <span
-                            className="w-3 h-3 border border-white/20 inline-block"
-                            style={{ backgroundColor: renderSettings.editorBgColor || '#06070a' }}
-                          />
-                          <span>{(renderSettings.editorBgColor || '#06070a').toUpperCase()}</span>
-                        </span>
-                        <input
-                          type="color"
-                          value={renderSettings.editorBgColor || '#06070a'}
-                          onChange={(e) =>
-                            onUpdateRenderSettings({ editorBgColor: e.target.value, editorBgMode: 'gradient' })
-                          }
-                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                        />
-                      </label>
-                      <label className="relative flex items-center justify-between px-1.5 py-1 bg-[#121418] border border-[#2a2e36] hover:border-[#3c424e] cursor-pointer text-[10px]">
-                        <span className="text-zinc-400">Horizon</span>
-                        <span className="flex items-center space-x-1 font-mono text-[9px] text-zinc-300">
-                          <span
-                            className="w-3 h-3 border border-white/20 inline-block"
-                            style={{ backgroundColor: renderSettings.editorBgColor2 || '#181e28' }}
-                          />
-                          <span>{(renderSettings.editorBgColor2 || '#181e28').toUpperCase()}</span>
-                        </span>
-                        <input
-                          type="color"
-                          value={renderSettings.editorBgColor2 || '#181e28'}
-                          onChange={(e) =>
-                            onUpdateRenderSettings({ editorBgColor2: e.target.value, editorBgMode: 'gradient' })
-                          }
-                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center space-x-1.5">
-                    {['#090a0d', '#111317', '#1b1f27', '#262c38'].map(hex => (
-                      <button
-                        key={hex}
-                        onClick={() => {
-                          onUpdateRenderSettings({ editorBgColor: hex, editorBgMode: 'solid' });
-                          sounds.playClick();
-                        }}
-                        className={`w-6 h-5 border transition ${
-                          (renderSettings.editorBgColor || '#06070a').toLowerCase() === hex
-                            ? 'border-[#4da3ff] ring-1 ring-[#4da3ff]/60'
-                            : 'border-[#2a2e36] hover:border-zinc-400'
-                        }`}
-                        style={{ backgroundColor: hex }}
-                        title={hex.toUpperCase()}
-                      />
-                    ))}
-                    <label
-                      className="relative flex-1 h-5 bg-[#121418] border border-[#2a2e36] hover:border-[#3c424e] flex items-center justify-center text-[10px] text-zinc-400 hover:text-zinc-200 cursor-pointer transition"
-                      title="Custom Editor Void Color"
-                    >
-                      <span>Custom</span>
-                      <input
-                        type="color"
-                        value={renderSettings.editorBgColor || '#06070a'}
-                        onChange={(e) =>
-                          onUpdateRenderSettings({ editorBgColor: e.target.value, editorBgMode: 'solid' })
-                        }
-                        className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                      />
-                    </label>
-                  </div>
-                )}
-
-                <p className="text-[9px] text-zinc-500 leading-tight">
-                  Edit / Paint / Animate void only. Render Studio keeps its own backdrop.
-                </p>
-              </div>
-            </div>
-
-            {/* Audio & Interface */}
-            <div className="space-y-2.5 pt-2.5 border-t border-[#2a2e36]">
-              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                Audio &amp; Feedback
-              </span>
-
-              <button
-                onClick={handleSoundToggle}
-                className="w-full flex items-center justify-between px-2 py-1.5 bg-[#121418] hover:bg-[#1a1d24] border border-[#2a2e36] text-[11px] transition"
-              >
-                <span className="flex items-center space-x-2 text-zinc-300">
-                  {soundEnabled ? (
-                    <Volume2 className="w-3.5 h-3.5 text-[#4da3ff]" />
-                  ) : (
-                    <VolumeX className="w-3.5 h-3.5 text-zinc-500" />
-                  )}
-                  <span>UI Sound Effects</span>
-                </span>
-                <span className={`font-mono text-[10px] ${soundEnabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                  {soundEnabled ? 'ON' : 'OFF'}
-                </span>
-              </button>
-            </div>
-
-            {/* Workspace Modules (Anti-Featureitis Toggles) */}
-            {onUpdateWorkspaceModules && (
-              <div className="space-y-2 pt-2.5 border-t border-[#2a2e36]">
-                <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold block">
-                  Workspace Modules
-                </span>
-
-                {(
-                  [
-                    {
-                      key: 'voxEditImport' as const,
-                      label: 'Sandbox VoxEdit (.vxr/.vxm)',
-                    },
-                    {
-                      key: 'meshAndImageImport' as const,
-                      label: 'Mesh & Image Importers',
-                    },
-                    {
-                      key: 'qubicleAndPrint' as const,
-                      label: 'Qubicle / STL / Sprite Export',
-                    },
-                    {
-                      key: 'playMode' as const,
-                      label: '1st-Person Play Mode',
-                    },
-                  ] as const
-                ).map((item) => {
-                  const enabled = workspaceModules[item.key];
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => {
-                        onUpdateWorkspaceModules({ [item.key]: !enabled });
-                        sounds.playClick();
-                      }}
-                      className="w-full flex items-center justify-between px-2 py-1.5 bg-[#121418] hover:bg-[#1a1d24] border border-[#2a2e36] text-[11px] transition cursor-pointer"
-                    >
-                      <span className="text-zinc-300 truncate pr-2">{item.label}</span>
-                      <span
-                        className={`font-mono text-[10px] shrink-0 ${
-                          enabled ? 'text-emerald-400' : 'text-zinc-500'
-                        }`}
-                      >
-                        {enabled ? 'ON' : 'OFF'}
-                      </span>
-                    </button>
-                  );
-                })}
-
-                <p className="text-[9px] text-zinc-500 leading-tight">
-                  Hide optional importers, exporters, or modes to keep your studio focused.
-                </p>
-              </div>
-            )}
-          </div>
+          <React.Suspense fallback={<PanelLazyFallback />}>
+            <WorkspaceSettingsTab
+              renderSettings={renderSettings}
+              onUpdateRenderSettings={onUpdateRenderSettings}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleSoundToggle}
+              onResetSound={() => {
+                setSoundEnabled(true);
+                sounds.enabled = true;
+              }}
+              workspaceModules={workspaceModules}
+              onUpdateWorkspaceModules={onUpdateWorkspaceModules}
+            />
+          </React.Suspense>
         )}
       </div>
 
-      {/* Slide-Up Controls & Shortcuts Drawer (rises smoothly above the bottom sidepanel footer) */}
-      <div
-        aria-hidden={!showShortcutsDrawer}
-        className={`absolute left-0 right-0 bottom-8 z-30 bg-[#14161a]/98 backdrop-blur-md border-t border-[#3b5272] shadow-[0_-12px_32px_rgba(0,0,0,0.72)] transition-all duration-200 ease-out ${
-          showShortcutsDrawer
-            ? 'translate-y-0 opacity-100 pointer-events-auto'
-            : 'translate-y-4 opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="px-3 py-2 border-b border-[#2a2e36] flex items-center justify-between bg-[#111317]">
-          <div className="flex items-center space-x-1.5">
-            <HelpCircle className="w-3.5 h-3.5 text-[#4da3ff]" />
-            <span className="text-[10px] uppercase tracking-wider font-semibold text-zinc-100">
-              Controls &amp; Shortcuts
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowShortcutsDrawer(false);
-              sounds.playClick();
-            }}
-            className="p-0.5 text-zinc-500 hover:text-zinc-200 transition"
-            title="Close Shortcuts (Esc)"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-        <div className="px-3 py-2.5 max-h-[340px] overflow-y-auto space-y-2.5 text-[10px]">
-          <div className="space-y-1 text-zinc-400">
-            <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
-              Sculpt &amp; Selection
-            </div>
-            <div className="flex justify-between"><span>Place / Sculpt</span><span className="font-mono text-zinc-200">Left Click</span></div>
-            <div className="flex justify-between"><span>Erase Voxel</span><span className="font-mono text-zinc-200">Right Click</span></div>
-            <div className="flex justify-between"><span>Box / Wand / Color</span><span className="font-mono text-zinc-200">V / G / C</span></div>
-            <div className="flex justify-between"><span>Copy / Cut / Paste</span><span className="font-mono text-zinc-200">Ctrl+C / X / V</span></div>
-            <div className="flex justify-between"><span>Move / Rotate Gizmo</span><span className="font-mono text-zinc-200">J / K (N)</span></div>
-          </div>
-
-          <div className="pt-2 border-t border-[#232730] space-y-1 text-zinc-400">
-            <div className="text-[9px] uppercase tracking-wider text-zinc-500 font-semibold mb-1">
-              Camera &amp; Studio
-            </div>
-            <div className="flex justify-between"><span>Move Camera</span><span className="font-mono text-zinc-200">W A S D</span></div>
-            <div className="flex justify-between"><span>Camera Up / Down (Fast)</span><span className="font-mono text-zinc-200">E / Q (+ Shift)</span></div>
-            <div className="flex justify-between"><span>Orbit Camera</span><span className="font-mono text-zinc-200">Right Drag</span></div>
-            <div className="flex justify-between"><span>Pan Camera</span><span className="font-mono text-zinc-200">Middle / Shift+R</span></div>
-            <div className="flex justify-between"><span>Persp / Ortho</span><span className="font-mono text-zinc-200">O</span></div>
-            <div className="flex justify-between"><span>Undo / Redo</span><span className="font-mono text-zinc-200">Ctrl+Z / Ctrl+Y</span></div>
-            <div className="flex justify-between"><span>Save / Save As</span><span className="font-mono text-zinc-200">Ctrl+S / Shift+S</span></div>
-            {persona === 'animate' && (
-              <div className="flex justify-between"><span>Play / Pause Timeline</span><span className="font-mono text-zinc-200">Space</span></div>
-            )}
-          </div>
-
-          {(onOpenManual || onStartTour) && (
-            <div className="pt-2 border-t border-[#232730] grid grid-cols-2 gap-1.5">
-              {onOpenManual && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowShortcutsDrawer(false);
-                    onOpenManual();
-                    sounds.playClick();
-                  }}
-                  className="flex items-center justify-center space-x-1.5 py-1.5 px-2 bg-[#1f2229] hover:bg-[#253244] border border-[#2a2e36] hover:border-[#4da3ff] text-[10px] font-medium text-zinc-200 hover:text-white transition"
-                >
-                  <BookOpen className="w-3 h-3 text-[#4da3ff]" />
-                  <span>Open Manual</span>
-                </button>
-              )}
-              {onStartTour && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowShortcutsDrawer(false);
-                    onStartTour();
-                    sounds.playClick();
-                  }}
-                  className="flex items-center justify-center space-x-1.5 py-1.5 px-2 bg-[#253244] hover:bg-[#2d3e54] border border-[#4da3ff] text-[10px] font-semibold text-white transition"
-                >
-                  <Bot className="w-3 h-3 text-[#4da3ff]" />
-                  <span>VoxBot Tour</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+      {/* Slide-Up Controls & Shortcuts Drawer */}
+      <ShortcutsDrawer
+        open={showShortcutsDrawer}
+        persona={persona}
+        onClose={() => setShowShortcutsDrawer(false)}
+        onOpenManual={onOpenManual}
+        onStartTour={onStartTour}
+      />
 
       {/* Bottom Footer Bar: Left-aligned Tools/Help/Settings + Right SYNLABS Logo */}
       <div
@@ -6788,137 +5884,4 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
     </aside>
   );
 });
-
-interface AutoBiomeSectionProps {
-  onApply: (config: AutoBiomeConfig) => void;
-}
-
-const AutoBiomeSection: React.FC<AutoBiomeSectionProps> = ({ onApply }) => {
-  const [config, setConfig] = useState<AutoBiomeConfig>(DEFAULT_AUTO_BIOME_CONFIG);
-  const activePreset = BIOME_PRESETS.find(p => p.id === config.preset) || BIOME_PRESETS[0];
-
-  const selectPreset = (presetId: BiomePresetId) => {
-    const found = BIOME_PRESETS.find(p => p.id === presetId);
-    if (!found) return;
-    setConfig({ preset: found.id, ...found.defaults });
-    sounds.playClick();
-  };
-
-  return (
-    <div className="pt-2.5 mt-1 border-t border-[#2a2e36] space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-semibold">
-          Auto-Biome Paint
-        </span>
-        <span className="text-[9px] font-mono text-emerald-400">Height + Slope</span>
-      </div>
-
-      {/* 5 Biome Presets */}
-      <div className="grid grid-cols-5 gap-1">
-        {BIOME_PRESETS.map(p => {
-          const active = config.preset === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => selectPreset(p.id)}
-              title={`${p.name} — ${p.subtitle}`}
-              className={`p-1 border text-center transition ${
-                active
-                  ? 'bg-[#253244] border-[#4da3ff] text-white'
-                  : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:border-[#3c424e] hover:text-zinc-200'
-              }`}
-            >
-              <div className="grid grid-cols-4 h-2 mb-1 overflow-hidden border border-black/40">
-                {p.previewHexes.map((hex, idx) => (
-                  <span key={idx} style={{ backgroundColor: hex }} />
-                ))}
-              </div>
-              <div className="text-[9px] leading-none truncate">
-                {p.name.split(' ')[0]}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      <p className="text-[9px] text-zinc-500 leading-tight">{activePreset.subtitle}</p>
-
-      {/* Water / Lava Level */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-zinc-400">
-            {config.preset === 'volcanic' ? 'Lava Level' : 'Water Level'}
-          </span>
-          <div className="flex items-center space-x-2">
-            <label className="flex items-center space-x-1 text-[9px] text-zinc-400 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={config.fillWater}
-                onChange={(e) => setConfig(prev => ({ ...prev, fillWater: e.target.checked }))}
-                className="accent-[#4da3ff] w-2.5 h-2.5 cursor-pointer"
-              />
-              <span>Fill</span>
-            </label>
-            <span className="font-mono text-zinc-200">{config.waterLevel}%</span>
-          </div>
-        </div>
-        <input
-          type="range"
-          min="0"
-          max="80"
-          step="2"
-          value={config.waterLevel}
-          onChange={(e) => setConfig(prev => ({ ...prev, waterLevel: parseInt(e.target.value, 10) }))}
-          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-        />
-      </div>
-
-      {/* Snow / Peak Line */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-zinc-400">
-            {config.preset === 'alpine' ? 'Snow Line' : 'Peak Cap Line'}
-          </span>
-          <span className="font-mono text-zinc-200">{config.snowLine}%</span>
-        </div>
-        <input
-          type="range"
-          min="20"
-          max="100"
-          step="2"
-          value={config.snowLine}
-          onChange={(e) => setConfig(prev => ({ ...prev, snowLine: parseInt(e.target.value, 10) }))}
-          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-        />
-      </div>
-
-      {/* Cliff Slope Threshold */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-zinc-400">Cliff Slope</span>
-          <span className="font-mono text-zinc-200">{config.cliffSlope.toFixed(2)}</span>
-        </div>
-        <input
-          type="range"
-          min="0.45"
-          max="2.2"
-          step="0.05"
-          value={config.cliffSlope}
-          onChange={(e) => setConfig(prev => ({ ...prev, cliffSlope: parseFloat(e.target.value) }))}
-          className="w-full accent-[#4da3ff] bg-[#121418] h-1.5 cursor-pointer"
-        />
-      </div>
-
-      <button
-        type="button"
-        onClick={() => onApply(config)}
-        className="w-full py-1.5 px-2 bg-[#253244] hover:bg-[#2d3e54] border border-[#3b5272] hover:border-[#4da3ff] text-[10px] font-semibold text-white transition flex items-center justify-center space-x-1.5"
-      >
-        <Mountain className="w-3.5 h-3.5 text-[#4da3ff]" />
-        <span>Auto-Paint {activePreset.name}</span>
-      </button>
-    </div>
-  );
-};
 

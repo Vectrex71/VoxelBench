@@ -30,9 +30,24 @@ body {
 }
 ::-webkit-scrollbar-thumb {
   background: #2f343e;
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #434a57;
+}
+
+@layer base {
+  /* Subtle precision DCC corner rounding for bordered buttons, cards, inputs & popovers.
+     Explicit Tailwind rounded-* utilities in @layer utilities always override this cleanly. */
+  :is(button, a, div, nav, article, input, select, textarea, span, label)[class~="border"]:not([data-face]) {
+    border-radius: 5px;
+  }
+
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  select,
+  textarea {
+    border-radius: 5px;
+  }
 }
 
 .font-mono {

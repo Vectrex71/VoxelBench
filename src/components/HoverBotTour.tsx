@@ -560,7 +560,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
 
         {/* Minimized Floating Bar (lets user sculpt freely without hiding VoxBot) */}
         {isMinimized ? (
-          <div className="w-[210px] bg-[#14161a]/95 backdrop-blur-md border border-[#4da3ff] shadow-[0_14px_36px_rgba(0,0,0,0.72)] text-zinc-200 px-3 py-2 flex items-center justify-between gap-2">
+          <div className="w-[210px] rounded-xl bg-[#14161a]/95 backdrop-blur-md border border-[#4da3ff] shadow-[0_14px_36px_rgba(0,0,0,0.72)] text-zinc-200 px-3 py-2 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
@@ -584,7 +584,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
                   sounds.playClick();
                   setIsMinimized(false);
                 }}
-                className="p-1 text-zinc-400 hover:text-white transition"
+                className="p-1 rounded text-zinc-400 hover:text-white transition"
                 title="Expand"
               >
                 <Maximize2 className="w-3 h-3" />
@@ -595,7 +595,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
                   sounds.playClick();
                   onClose();
                 }}
-                className="p-1 text-zinc-500 hover:text-zinc-200 transition"
+                className="p-1 rounded text-zinc-500 hover:text-zinc-200 transition"
                 title="Close"
               >
                 <X className="w-3 h-3" />
@@ -605,7 +605,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
         ) : (
           /* Expanded Speech Bubble */
           <div
-            className={`relative ${
+            className={`relative rounded-xl ${
               isBalloon ? 'w-[336px]' : 'w-[304px]'
             } bg-[#14161a]/98 backdrop-blur-md border border-[#4da3ff] shadow-[0_18px_48px_rgba(0,0,0,0.78)] text-zinc-200`}
           >
@@ -619,8 +619,8 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
             />
 
             {/* Mode Switcher Strip (GUI Tour vs Hot-Air Balloon Workshop) */}
-            <div className="px-2.5 pt-2 pb-1.5 border-b border-[#222730] bg-[#101216] flex items-center justify-between gap-2">
-              <div className="flex items-center bg-[#181b22] border border-[#292f3b] p-0.5 text-[10px]">
+            <div className="px-2.5 pt-2 pb-1.5 rounded-t-xl border-b border-[#222730] bg-[#101216] flex items-center justify-between gap-2">
+              <div className="flex items-center rounded-md bg-[#181b22] border border-[#292f3b] p-0.5 text-[10px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -629,7 +629,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
                       onChangeMode('gui-tour');
                     }
                   }}
-                  className={`px-2 py-0.5 font-medium transition whitespace-nowrap ${
+                  className={`px-2 py-0.5 rounded font-medium transition whitespace-nowrap ${
                     mode === 'gui-tour'
                       ? 'bg-[#253244] text-white'
                       : 'text-zinc-400 hover:text-zinc-200'
@@ -645,7 +645,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
                       onChangeMode('balloon-tutorial');
                     }
                   }}
-                  className={`px-2 py-0.5 font-medium transition whitespace-nowrap flex items-center space-x-1 ${
+                  className={`px-2 py-0.5 rounded font-medium transition whitespace-nowrap flex items-center space-x-1 ${
                     mode === 'balloon-tutorial'
                       ? 'bg-[#253244] text-[#93c5fd]'
                       : 'text-zinc-400 hover:text-zinc-200'
@@ -698,12 +698,12 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
             <div className="px-3 py-2.5 space-y-2.5 text-[11px] text-zinc-300 leading-relaxed">
               {/* Step 1 preview thumbnail + 1-click blank balloon canvas button */}
               {step.showBalloonStarterCta && (
-                <div className="flex items-center gap-2.5 p-2 bg-[#0e1014] border border-[#252b36]">
+                <div className="flex items-center gap-2.5 p-2 rounded-lg bg-[#0e1014] border border-[#252b36]">
                   <img
                     src={balloonThumbImg}
                     alt="Hot-air balloon voxel target build"
                     referrerPolicy="no-referrer"
-                    className="w-16 h-12 object-cover border border-[#2c3340] shrink-0"
+                    className="w-16 h-12 rounded-md object-cover border border-[#2c3340] shrink-0"
                   />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-[10.5px] font-semibold text-zinc-100 leading-tight">
@@ -717,7 +717,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
                           onPrepareBalloonCanvas();
                           setBalloonCanvasReady(true);
                         }}
-                        className="inline-flex items-center space-x-1 px-2 py-1 bg-[#1f2e42] hover:bg-[#2a3e59] border border-[#4da3ff]/80 text-[10px] font-semibold text-white transition"
+                        className="inline-flex items-center space-x-1 px-2 py-1 rounded-md bg-[#1f2e42] hover:bg-[#2a3e59] border border-[#4da3ff]/80 text-[10px] font-semibold text-white transition"
                       >
                         <Wrench className="w-2.5 h-2.5 text-[#4da3ff]" />
                         <span>
@@ -735,7 +735,7 @@ export const HoverBotTour: React.FC<HoverBotTourProps> = ({
             </div>
 
             {/* Bubble Controls */}
-            <div className="px-3 py-2 border-t border-[#232730] bg-[#111317]/90 flex items-center justify-between gap-2">
+            <div className="px-3 py-2 rounded-b-xl border-t border-[#232730] bg-[#111317]/90 flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => {

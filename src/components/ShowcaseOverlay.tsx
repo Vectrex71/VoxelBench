@@ -224,7 +224,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
     <div className="pointer-events-none fixed inset-0 z-40 flex flex-col justify-between p-4 overflow-hidden select-none">
       {/* Top Minimal Showcase Bar */}
       <div className="flex items-center justify-between gap-3">
-        <div className="pointer-events-auto flex items-center space-x-3 bg-[#14171d] border border-[#2a2f3a] px-3 py-1.5">
+        <div className="pointer-events-auto flex items-center space-x-3 rounded-lg bg-[#14171d] border border-[#2a2f3a] px-3 py-1.5">
           <span className="text-[10px] font-semibold tracking-[0.16em] uppercase text-[#4da3ff]">
             SHOWCASE
           </span>
@@ -233,7 +233,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
             {projectName}
           </span>
           <span className="w-px h-3.5 bg-[#2a2f3a]" />
-          <div className="flex items-center bg-[#0f1116] border border-[#262b35]">
+          <div className="flex items-center rounded-md overflow-hidden bg-[#0f1116] border border-[#262b35]">
             <button
               type="button"
               onClick={() => {
@@ -343,7 +343,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
               sounds.playClick();
             }}
             className={`pointer-events-auto px-2.5 py-0.5 bg-[#14171d] border border-[#2a2f3a] text-zinc-400 hover:text-zinc-100 text-[10px] font-medium flex items-center space-x-1 transition-colors active:scale-95 ${
-              dockCollapsed ? '' : 'border-b-0'
+              dockCollapsed ? 'rounded-md' : 'rounded-t-md rounded-b-none border-b-0'
             }`}
             title={dockCollapsed ? 'Show Showcase Dock' : 'Hide Showcase Dock'}
           >
@@ -358,7 +358,7 @@ export const ShowcaseOverlay: React.FC<ShowcaseOverlayProps> = ({
           <div
             ref={dockBodyRef}
             aria-hidden={dockCollapsed}
-            className={`w-full bg-[#14171d] border border-[#2a2f3a] shadow-2xl transition-opacity ${
+            className={`w-full rounded-xl overflow-hidden bg-[#14171d] border border-[#2a2f3a] shadow-2xl transition-opacity ${
               dockCollapsed
                 ? 'opacity-0 pointer-events-none duration-150 delay-200'
                 : 'opacity-100 pointer-events-auto duration-75 delay-0'

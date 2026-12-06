@@ -711,7 +711,7 @@ export const SceneTreePanel: React.FC<SceneTreePanelProps> = memo(({
           : null;
         return (
           <div
-            className="mx-2 mt-2 p-2.5 bg-[#121418] border border-[#4da3ff]/70 space-y-2 shrink-0"
+            className="mx-2 mt-2 p-2.5 rounded-lg bg-[#121418] border border-[#4da3ff]/70 space-y-2 shrink-0"
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.key === 'Escape') setNewPartPopover(null);

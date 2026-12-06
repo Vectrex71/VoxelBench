@@ -981,7 +981,7 @@ export const Modals: React.FC<ModalsProps> = ({
   return (
     <>
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 select-none p-4">
-      <div className="w-full max-w-lg bg-[#181a1f] border border-[#2a2e36] overflow-hidden flex flex-col text-zinc-200">
+      <div className="w-full max-w-lg rounded-xl bg-[#181a1f] border border-[#2a2e36] shadow-[0_28px_80px_rgba(0,0,0,0.75)] overflow-hidden flex flex-col text-zinc-200">
         {busyMessage && (
           <div className="bg-[#162334] border-b border-[#3b5272] text-sky-200 px-4 py-2 text-xs font-mono">
             {busyMessage}
@@ -999,7 +999,7 @@ export const Modals: React.FC<ModalsProps> = ({
           </span>
           <button
             onClick={onClose}
-            className="p-1 text-zinc-500 hover:text-zinc-200 transition"
+            className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 transition"
           >
             <X className="w-4 h-4" />
           </button>

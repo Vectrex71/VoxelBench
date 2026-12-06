@@ -12,7 +12,18 @@ import {
   scaleVolumeHalf,
   type VolumeResult,
 } from '../utils/volumeOperations';
-import type { NodeBooleanOp, SceneNode, VolumeOpType } from '../types/voxel';
+import {
+  buildVoxelChunkMeshes,
+  getChunkKey,
+  type DualMeshData,
+  type MeshingMode,
+} from '../utils/mesher';
+import type { NodeBooleanOp, PaletteColor, SceneNode, VolumeOpType } from '../types/voxel';
+
+export interface MeshChunkWorkerEntry {
+  key: string;
+  mesh: DualMeshData;
+}
 
 export type VolumeWorkerRequest =
   | {
@@ -31,13 +42,31 @@ export type VolumeWorkerRequest =
       partnerNode: SceneNode;
       allNodes: SceneNode[];
       op: NodeBooleanOp;
+    }
+  | {
+      id: number;
+      kind: 'meshChunks';
+      voxels: Uint8Array;
+      size: [number, number, number];
+      palette: PaletteColor[];
+      pivot: [number, number, number];
+      mode: MeshingMode;
+      chunks: [number, number, number][];
+      chunkSize: number;
     };
 
 export type VolumeWorkerResponse =
   | {
       id: number;
       ok: true;
+      kind: 'volume';
       result: VolumeResult;
+    }
+  | {
+      id: number;
+      ok: true;
+      kind: 'meshChunks';
+      chunks: MeshChunkWorkerEntry[];
     }
   | {
       id: number;
@@ -45,9 +74,51 @@ export type VolumeWorkerResponse =
       error: string;
     };
 
+function collectMeshTransferables(mesh: DualMeshData, set: Set<ArrayBuffer>) {
+  const passes = [mesh.opaque, mesh.transmissive];
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    if (p.positions.byteLength > 0 && p.positions.buffer instanceof ArrayBuffer) set.add(p.positions.buffer);
+    if (p.normals.byteLength > 0 && p.normals.buffer instanceof ArrayBuffer) set.add(p.normals.buffer);
+    if (p.colors.byteLength > 0 && p.colors.buffer instanceof ArrayBuffer) set.add(p.colors.buffer);
+    if (p.uvs.byteLength > 0 && p.uvs.buffer instanceof ArrayBuffer) set.add(p.uvs.buffer);
+    if (p.pbr.byteLength > 0 && p.pbr.buffer instanceof ArrayBuffer) set.add(p.pbr.buffer);
+    if (p.indices.byteLength > 0 && p.indices.buffer instanceof ArrayBuffer) set.add(p.indices.buffer);
+  }
+}
+
 self.onmessage = (event: MessageEvent<VolumeWorkerRequest>) => {
   const msg = event.data;
   try {
+    if (msg.kind === 'meshChunks') {
+      const results: MeshChunkWorkerEntry[] = [];
+      const transferables = new Set<ArrayBuffer>();
+      for (let i = 0; i < msg.chunks.length; i++) {
+        const [cx, cy, cz] = msg.chunks[i];
+        const mesh = buildVoxelChunkMeshes(
+          msg.voxels,
+          msg.size,
+          msg.palette,
+          msg.pivot,
+          msg.mode,
+          cx,
+          cy,
+          cz,
+          msg.chunkSize
+        );
+        collectMeshTransferables(mesh, transferables);
+        results.push({ key: getChunkKey(cx, cy, cz), mesh });
+      }
+      const payload: VolumeWorkerResponse = {
+        id: msg.id,
+        ok: true,
+        kind: 'meshChunks',
+        chunks: results,
+      };
+      (self as unknown as Worker).postMessage(payload, Array.from(transferables));
+      return;
+    }
+
     let res: VolumeResult;
 
     if (msg.kind === 'booleanOp') {
@@ -87,6 +158,7 @@ self.onmessage = (event: MessageEvent<VolumeWorkerRequest>) => {
     const payload: VolumeWorkerResponse = {
       id: msg.id,
       ok: true,
+      kind: 'volume',
       result: res,
     };
     (self as unknown as Worker).postMessage(payload, [res.voxels.buffer]);

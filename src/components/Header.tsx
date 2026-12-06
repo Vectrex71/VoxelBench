@@ -110,7 +110,7 @@ export const Header: React.FC<HeaderProps> = memo(({
           </span>
         )}
 
-        <nav data-tour="persona-bar" className="flex items-center bg-[#121418] border border-[#2a2e36]">
+        <nav data-tour="persona-bar" className="flex items-center rounded-md overflow-hidden bg-[#121418] border border-[#2a2e36]">
           {personas.map((p) => {
             const isActive = !isPlayMode && activePersona === p.id;
             return (
@@ -138,7 +138,7 @@ export const Header: React.FC<HeaderProps> = memo(({
       </div>
 
       {/* Center: Undo / Redo */}
-      <div className="flex items-center bg-[#121418] border border-[#2a2e36]">
+      <div className="flex items-center rounded-md overflow-hidden bg-[#121418] border border-[#2a2e36]">
         <button
           type="button"
           onClick={() => {
@@ -181,7 +181,7 @@ export const Header: React.FC<HeaderProps> = memo(({
               onTogglePlayMode();
               sounds.playClick();
             }}
-            className={`flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+            className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
               isPlayMode
                 ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/70 hover:bg-emerald-900/80'
                 : 'bg-[#1f2229] text-zinc-300 hover:text-white border-[#2a2e36] hover:border-emerald-500/50'
@@ -203,7 +203,7 @@ export const Header: React.FC<HeaderProps> = memo(({
               onEnterShowcase();
               sounds.playClick();
             }}
-            className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-200 hover:text-white border border-[#2a2e36] hover:border-[#4da3ff] transition-colors"
+            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#1f2229] text-zinc-200 hover:text-white border border-[#2a2e36] hover:border-[#4da3ff] transition-colors"
             title="Fullscreen Lighttracer-Style Showcase Mode"
           >
             <Maximize2 className="w-3 h-3 text-[#4da3ff]" />
@@ -217,7 +217,7 @@ export const Header: React.FC<HeaderProps> = memo(({
               onOpenLibrary();
               sounds.playClick();
             }}
-            className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
             title="Local Project Browser & Saved Library"
           >
             <Library className="w-3.5 h-3.5 text-[#4da3ff]" />
@@ -230,7 +230,7 @@ export const Header: React.FC<HeaderProps> = memo(({
             onOpenPresets();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1.5 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+          className="flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
           title="Open Rig Templates & Examples"
         >
           <Boxes className="w-3.5 h-3.5 text-zinc-400" />
@@ -242,7 +242,7 @@ export const Header: React.FC<HeaderProps> = memo(({
             onNew();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+          className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
           title="New Project"
         >
           <Plus className="w-3.5 h-3.5 text-zinc-400" />
@@ -254,7 +254,7 @@ export const Header: React.FC<HeaderProps> = memo(({
             onOpenImport();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1 px-2.5 py-1 text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
+          className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#1f2229] text-zinc-300 hover:text-white border border-[#2a2e36] hover:border-[#3c424e] transition-colors"
           title="Open (.vxbn, .vox)"
         >
           <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
@@ -266,7 +266,7 @@ export const Header: React.FC<HeaderProps> = memo(({
             onOpenExport();
             sounds.playClick();
           }}
-          className="flex items-center space-x-1.5 px-3 py-1 text-[11px] font-semibold bg-[#253244] hover:bg-[#2d3e54] text-white border border-[#3b5272] transition-colors"
+          className="flex items-center space-x-1.5 px-3 py-1 rounded-md text-[11px] font-semibold bg-[#253244] hover:bg-[#2d3e54] text-white border border-[#3b5272] transition-colors"
           title="Export (.vxbn, .vox, .obj, .glb, .gltf, .png)"
         >
           <Save className="w-3.5 h-3.5 text-[#4da3ff]" />

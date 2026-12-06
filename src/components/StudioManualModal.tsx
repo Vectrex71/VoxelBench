@@ -883,7 +883,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-5xl h-[86vh] bg-[#14161a] border border-[#2a2e36] shadow-[0_28px_90px_rgba(0,0,0,0.85)] flex flex-col text-zinc-200 overflow-hidden"
+        className="w-full max-w-5xl h-[86vh] rounded-xl bg-[#14161a] border border-[#2a2e36] shadow-[0_28px_90px_rgba(0,0,0,0.85)] flex flex-col text-zinc-200 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Studio Manual Header */}
@@ -906,7 +906,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                 onClose();
                 onStartBalloonTutorial();
               }}
-              className="flex items-center space-x-1.5 px-3 py-1.5 bg-[#253244] hover:bg-[#2f425c] border border-[#4da3ff] text-[11px] font-semibold text-white transition whitespace-nowrap"
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-md bg-[#253244] hover:bg-[#2f425c] border border-[#4da3ff] text-[11px] font-semibold text-white transition whitespace-nowrap"
               title="Build and animate a Hot-Air Balloon step-by-step with VoxBot"
             >
               <Play className="w-3 h-3 text-[#4da3ff] fill-[#4da3ff]" />
@@ -919,7 +919,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                 onClose();
                 onStartTour();
               }}
-              className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1.5 bg-[#1a1d24] hover:bg-[#222732] border border-[#2d3442] text-[11px] font-medium text-zinc-200 transition whitespace-nowrap"
+              className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1.5 rounded-md bg-[#1a1d24] hover:bg-[#222732] border border-[#2d3442] text-[11px] font-medium text-zinc-200 transition whitespace-nowrap"
               title="Quick 7-step GUI overview with VoxBot"
             >
               <Bot className="w-3.5 h-3.5 text-[#4da3ff]" />
@@ -928,7 +928,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-zinc-400 hover:text-zinc-100 transition"
+              className="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 transition"
               title="Close Manual (Esc)"
               aria-label="Close Manual"
             >
@@ -1105,7 +1105,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                 {/* Visual Plate (Generated High-Res Studio Render with Zero-Broken-Image Fallback) */}
                 {activeChapter.plate && (
                   <figure className="space-y-2">
-                    <div className="overflow-hidden border border-[#29303d] bg-[#0e1014]">
+                    <div className="rounded-lg overflow-hidden border border-[#29303d] bg-[#0e1014]">
                       {!failedImages[activeChapter.id] ? (
                         <img
                           src={activeChapter.plate.src}
@@ -1144,7 +1144,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                     <h3 className="text-sm font-semibold text-zinc-100">
                       Pro Voxel Editor Comparison (MagicaVoxel &amp; VoxEdit → VoxelBench)
                     </h3>
-                    <div className="overflow-x-auto border border-[#262c36]">
+                    <div className="rounded-lg overflow-hidden overflow-x-auto border border-[#262c36]">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
                           <tr className="bg-[#111419] border-b border-[#262c36] text-[11px] text-zinc-400">
@@ -1211,7 +1211,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                         </ul>
                       )}
                       {sec.callout && (
-                        <div className="mt-3 p-3.5 bg-[#11151d] border border-[#2a364a] text-xs text-zinc-300 leading-relaxed">
+                        <div className="mt-3 p-3.5 rounded-lg bg-[#11151d] border border-[#2a364a] text-xs text-zinc-300 leading-relaxed">
                           <span className="font-semibold text-[#4da3ff] mr-2">
                             {sec.callout.label}:
                           </span>
@@ -1232,7 +1232,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                       {activeChapter.shortcuts.map((sc) => (
                         <div
                           key={sc.label}
-                          className="flex items-center justify-between px-3 py-2 bg-[#111419] border border-[#252a34] text-xs"
+                          className="flex items-center justify-between px-3 py-2 rounded-md bg-[#111419] border border-[#252a34] text-xs"
                         >
                           <span className="text-zinc-300">{sc.label}</span>
                           <span className="font-mono text-[#4da3ff] font-semibold tabular-nums">
@@ -1256,7 +1256,7 @@ export const StudioManualModal: React.FC<StudioManualModalProps> = ({
                           key={ref.target}
                           type="button"
                           onClick={() => jumpToChapter(ref.target)}
-                          className="flex items-center justify-between px-3 py-2.5 bg-[#111419] hover:bg-[#19212f] border border-[#252a34] hover:border-[#4da3ff]/60 text-left text-xs text-zinc-200 transition group"
+                          className="flex items-center justify-between px-3 py-2.5 rounded-md bg-[#111419] hover:bg-[#19212f] border border-[#252a34] hover:border-[#4da3ff]/60 text-left text-xs text-zinc-200 transition group"
                         >
                           <span className="truncate font-medium">{ref.label}</span>
                           <ArrowRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-[#4da3ff] shrink-0 ml-2 transition-colors" />

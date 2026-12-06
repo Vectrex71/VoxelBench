@@ -264,7 +264,7 @@ export const FooterDock: React.FC<FooterDockProps> = memo(({
         <button
           onClick={onToggleCollapsed}
           className={`pointer-events-auto px-2.5 py-0.5 bg-[#181a1f] border border-[#2a2e36] text-zinc-400 hover:text-zinc-100 text-[10px] font-medium flex items-center space-x-1 transition-colors active:scale-95 ${
-            isCollapsed ? '' : 'border-b-0'
+            isCollapsed ? 'rounded-md' : 'rounded-t-md rounded-b-none border-b-0'
           }`}
           title="Toggle Dock"
         >
@@ -279,7 +279,7 @@ export const FooterDock: React.FC<FooterDockProps> = memo(({
         <div
           ref={dockBodyRef}
           aria-hidden={isCollapsed}
-          className={`bg-[#181a1f] border border-[#2a2e36] p-2 text-zinc-300 text-xs transition-opacity ${
+          className={`rounded-t-xl bg-[#181a1f] border border-[#2a2e36] p-2 text-zinc-300 text-xs transition-opacity ${
             persona === 'animate' || hasRenderCameraDock ? 'w-[580px] max-w-[92vw]' : ''
           } ${
             isCollapsed

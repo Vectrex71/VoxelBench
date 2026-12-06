@@ -3,8 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { NodeBooleanOp, SceneNode, VolumeOpType } from '../types/voxel';
-import type { VolumeWorkerRequest, VolumeWorkerResponse } from '../workers/volumeWorker';
+import type { NodeBooleanOp, PaletteColor, SceneNode, VolumeOpType } from '../types/voxel';
+import type {
+  MeshChunkWorkerEntry,
+  VolumeWorkerRequest,
+  VolumeWorkerResponse,
+} from '../workers/volumeWorker';
 import {
   booleanNodesOperation,
   flipVolume,
@@ -14,13 +18,19 @@ import {
   scaleVolumeHalf,
   type VolumeResult,
 } from './volumeOperations';
+import {
+  buildVoxelChunkMeshes,
+  CHUNK_SIZE,
+  getChunkKey,
+  type MeshingMode,
+} from './mesher';
 
 let workerInstance: Worker | null = null;
 let workerFailed = false;
 let nextRequestId = 1;
 const pendingRequests = new Map<
   number,
-  { resolve: (res: VolumeResult) => void; reject: (err: Error) => void }
+  { resolve: (res: unknown) => void; reject: (err: Error) => void }
 >();
 
 function getVolumeWorker(): Worker | null {
@@ -36,7 +46,11 @@ function getVolumeWorker(): Worker | null {
       if (!entry) return;
       pendingRequests.delete(msg.id);
       if (msg.ok) {
-        entry.resolve(msg.result);
+        if (msg.kind === 'meshChunks') {
+          entry.resolve(msg.chunks);
+        } else {
+          entry.resolve(msg.result);
+        }
       } else {
         entry.reject(new Error(msg.error));
       }
@@ -84,6 +98,26 @@ function runVolumeOpSync(
   }
 }
 
+function runMeshChunksSync(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  palette: PaletteColor[],
+  pivot: [number, number, number],
+  mode: MeshingMode,
+  chunks: [number, number, number][],
+  chunkSize: number = CHUNK_SIZE
+): MeshChunkWorkerEntry[] {
+  const results: MeshChunkWorkerEntry[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const [cx, cy, cz] = chunks[i];
+    results.push({
+      key: getChunkKey(cx, cy, cz),
+      mesh: buildVoxelChunkMeshes(voxels, size, palette, pivot, mode, cx, cy, cz, chunkSize),
+    });
+  }
+  return results;
+}
+
 /**
  * Runs heavy volume transforms off-thread in a Web Worker for medium/large grids
  * so the UI never freezes, with automatic main-thread fallback for small grids or worker failures.
@@ -114,7 +148,10 @@ export async function runVolumeOpAsync(
       selection,
     };
     return await new Promise<VolumeResult>((resolve, reject) => {
-      pendingRequests.set(id, { resolve, reject });
+      pendingRequests.set(id, {
+        resolve: (val) => resolve(val as VolumeResult),
+        reject,
+      });
       worker.postMessage(req, [copy.buffer]);
     });
   } catch {
@@ -158,10 +195,58 @@ export async function runBooleanOpAsync(
       op,
     };
     return await new Promise<VolumeResult>((resolve, reject) => {
-      pendingRequests.set(id, { resolve, reject });
+      pendingRequests.set(id, {
+        resolve: (val) => resolve(val as VolumeResult),
+        reject,
+      });
       worker.postMessage(req, [targetCopy.voxels.buffer, partnerCopy.voxels.buffer]);
     });
   } catch {
     return booleanNodesOperation(targetNode, partnerNode, allNodes, op);
+  }
+}
+
+/**
+ * Runs full-node chunked greedy/cube meshing off-thread in a Web Worker for large grids (64³–256³)
+ * with automatic main-thread fallback if Web Workers are unavailable.
+ */
+export async function runMeshChunksAsync(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  palette: PaletteColor[],
+  pivot: [number, number, number],
+  mode: MeshingMode,
+  chunks: [number, number, number][],
+  chunkSize: number = CHUNK_SIZE
+): Promise<MeshChunkWorkerEntry[]> {
+  if (chunks.length === 0) return [];
+  const worker = getVolumeWorker();
+  if (!worker) {
+    return runMeshChunksSync(voxels, size, palette, pivot, mode, chunks, chunkSize);
+  }
+
+  try {
+    const id = nextRequestId++;
+    const copy = new Uint8Array(voxels);
+    const req: VolumeWorkerRequest = {
+      id,
+      kind: 'meshChunks',
+      voxels: copy,
+      size: [...size] as [number, number, number],
+      palette,
+      pivot: [...pivot] as [number, number, number],
+      mode,
+      chunks,
+      chunkSize,
+    };
+    return await new Promise<MeshChunkWorkerEntry[]>((resolve, reject) => {
+      pendingRequests.set(id, {
+        resolve: (val) => resolve(val as MeshChunkWorkerEntry[]),
+        reject,
+      });
+      worker.postMessage(req, [copy.buffer]);
+    });
+  } catch {
+    return runMeshChunksSync(voxels, size, palette, pivot, mode, chunks, chunkSize);
   }
 }

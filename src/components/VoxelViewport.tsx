@@ -17,7 +17,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ViewCube, ViewCubeFace } from './ViewCube';
 import { X, FlipHorizontal2, Move, RotateCw, Eye, EyeOff, Ruler, Crosshair, Play, Pause, Sparkles, Camera, Crop, Pipette, Flame, Maximize2 } from 'lucide-react';
 import { resolveMaterialType } from '../utils/palette';
-import { VoxelPathTracer, PathTracerStatus } from '../utils/voxelPathTracer';
+import type { VoxelPathTracer, PathTracerStatus } from '../utils/voxelPathTracer';
 import { evaluateAtmosphereState } from '../utils/atmosphere';
 import {
   AnimationClip,
@@ -73,10 +73,7 @@ import {
   applyAtmosphereToRenderSettings,
   evaluateDirectorFrame,
 } from '../utils/director';
-import {
-  createCameraFrameEncoder,
-  getCameraExportDimensions,
-} from '../utils/cameraVideoExport';
+import type { createCameraFrameEncoder } from '../utils/cameraVideoExport';
 import {
   buildVoxelChunkMeshes,
   CHUNK_SIZE,
@@ -84,7 +81,9 @@ import {
   createGeometryFromMeshData,
   getChunkKey,
   parseChunkKey,
+  type DualMeshData,
 } from '../utils/mesher';
+import { runMeshChunksAsync } from '../utils/volumeWorkerClient';
 import { createVoxelMaterial, createVoxelFluidMaterial } from '../utils/voxelMaterial';
 import {
   bresenham3D,
@@ -122,652 +121,17 @@ import {
 } from '../utils/studioPresets';
 import type { StudioHdriPreset } from '../types/voxel';
 
-// Selective Focus / Tilt-Shift 24-tap Golden-Angle HDR Vogel-Disc Bokeh Shader (PBR parity with GI Path Tracer)
-const FOCUS_TILTSHIFT_SHADER = {
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    uInvResolution: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
-    uFocusMode: { value: 0 },
-    uFocusPoint: { value: new THREE.Vector2(0.5, 0.5) },
-    uFocusSize: { value: 0.18 },
-    uFocusFeather: { value: 0.22 },
-    uFocusBlur: { value: 0.65 },
-    uFocusAngle: { value: 0.0 },
-    uFocusAspect: { value: 1.35 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    precision highp float;
-    uniform sampler2D tDiffuse;
-    uniform vec2 uInvResolution;
-    uniform int uFocusMode;
-    uniform vec2 uFocusPoint;
-    uniform float uFocusSize;
-    uniform float uFocusFeather;
-    uniform float uFocusBlur;
-    uniform float uFocusAngle;
-    uniform float uFocusAspect;
-    varying vec2 vUv;
-
-    float evalFocusBlurAmount(vec2 uv) {
-      if (uFocusMode == 0 || uFocusBlur <= 0.001) return 0.0;
-      float aspect = uInvResolution.y / max(uInvResolution.x, 1e-6);
-      vec2 delta = (uv - uFocusPoint) * vec2(aspect, 1.0);
-      float ca = cos(uFocusAngle);
-      float sa = sin(uFocusAngle);
-      vec2 p = vec2(delta.x * ca - delta.y * sa, delta.x * sa + delta.y * ca);
-
-      float dist = 0.0;
-      if (uFocusMode == 1) {
-        dist = length(p) - uFocusSize;
-      } else if (uFocusMode == 2) {
-        vec2 halfExt = vec2(uFocusSize * max(0.3, uFocusAspect), uFocusSize);
-        vec2 q = abs(p) - halfExt;
-        dist = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
-      } else {
-        dist = abs(p.y) - uFocusSize * 0.55;
-      }
-
-      float t = smoothstep(0.0, max(0.02, uFocusFeather), dist);
-      return t * t;
-    }
-
-    void main() {
-      vec4 center = texture2D(tDiffuse, vUv);
-      float blurFactor = evalFocusBlurAmount(vUv);
-      if (blurFactor <= 0.002) {
-        gl_FragColor = center;
-        return;
-      }
-
-      float resScale = clamp(1.0 / max(uInvResolution.y * 900.0, 0.35), 0.55, 2.5);
-      float radiusPx = blurFactor * uFocusBlur * 18.0 * resScale;
-      if (radiusPx <= 0.35) {
-        gl_FragColor = center;
-        return;
-      }
-
-      vec3 bRgb = max(center.rgb, vec3(0.0));
-      float bAlpha = center.a;
-      float wRgb = 1.0;
-      float wAlpha = 1.0;
-      const float GOLDEN_ANGLE = 2.39996323;
-      const int TAPS = 24;
-      for (int i = 1; i <= TAPS; i++) {
-        float fi = float(i);
-        float rNorm = sqrt((fi - 0.5) / float(TAPS));
-        float theta = fi * GOLDEN_ANGLE;
-        vec2 offset = vec2(cos(theta), sin(theta)) * (rNorm * radiusPx) * uInvResolution;
-        vec2 suv = clamp(vUv + offset, vec2(0.001), vec2(0.999));
-        vec4 s = texture2D(tDiffuse, suv);
-        vec3 sRgb = max(s.rgb, vec3(0.0));
-        float sLuma = dot(sRgb, vec3(0.2126, 0.7152, 0.0722));
-        float bokehW = 1.0 + clamp(sLuma * 0.24, 0.0, 1.4);
-        bRgb += sRgb * bokehW;
-        wRgb += bokehW;
-        bAlpha += s.a;
-        wAlpha += 1.0;
-      }
-      gl_FragColor = vec4(bRgb / max(wRgb, 0.0001), bAlpha / max(wAlpha, 0.0001));
-    }
-  `,
-};
-
-interface SceneRulerBounds {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-  minZ: number;
-  maxZ: number;
-  hasContent: boolean;
-}
-
-function createRulerLabelSprite(
-  text: string,
-  color = '#93c5fd',
-  fontSize = 24,
-  options?: { align?: 'left' | 'center' | 'right'; borderColor?: string; scale?: number }
-): THREE.Sprite {
-  const align = options?.align ?? 'right';
-  const scaleMult = options?.scale ?? 1;
-  const canvas = document.createElement('canvas');
-  canvas.width = 288;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    ctx.textBaseline = 'middle';
-    const metrics = ctx.measureText(text);
-    const padX = 12;
-    const boxW = Math.min(canvas.width - 10, Math.ceil(metrics.width + padX * 2));
-    const boxH = 38;
-    const boxY = (canvas.height - boxH) * 0.5;
-    let boxX = canvas.width - 6 - boxW;
-    if (align === 'center') boxX = (canvas.width - boxW) * 0.5;
-    else if (align === 'left') boxX = 6;
-
-    ctx.fillStyle = 'rgba(11, 13, 18, 0.84)';
-    ctx.fillRect(boxX, boxY, boxW, boxH);
-    if (options?.borderColor) {
-      ctx.strokeStyle = options.borderColor;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
-    }
-    ctx.fillStyle = color;
-    ctx.textAlign = 'center';
-    ctx.fillText(text, boxX + boxW * 0.5, canvas.height * 0.5 + 1);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(12.0 * scaleMult, 2.66 * scaleMult, 1);
-  sprite.renderOrder = 25;
-  return sprite;
-}
-
-function disposeRulerGroup(group: THREE.Group) {
-  group.traverse((obj) => {
-    if (obj instanceof THREE.LineSegments || obj instanceof THREE.Line) {
-      obj.geometry.dispose();
-      (obj.material as THREE.Material).dispose();
-    } else if (obj instanceof THREE.Sprite) {
-      obj.material.map?.dispose();
-      obj.material.dispose();
-    }
-  });
-  group.clear();
-}
-
-function computeSceneRulerBounds(
-  nodes: SceneNode[],
-  isolatedNodeId: string | null | undefined
-): SceneRulerBounds {
-  const nodeMap = new Map<string, SceneNode>();
-  for (let i = 0; i < nodes.length; i++) nodeMap.set(nodes[i].id, nodes[i]);
-
-  const worldPosCache = new Map<string, [number, number, number]>();
-  const getWorldPos = (n: SceneNode): [number, number, number] => {
-    const cached = worldPosCache.get(n.id);
-    if (cached) return cached;
-    let x = n.position[0];
-    let y = n.position[1];
-    let z = n.position[2];
-    if (n.parentId) {
-      const parent = nodeMap.get(n.parentId);
-      if (parent) {
-        const p = getWorldPos(parent);
-        x += p[0];
-        y += p[1];
-        z += p[2];
-      }
-    }
-    const res: [number, number, number] = [x, y, z];
-    worldPosCache.set(n.id, res);
-    return res;
-  };
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = 0;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
-  let hasContent = false;
-
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i];
-    if (node.isController || node.voxels.length === 0) continue;
-    const isVisible = isolatedNodeId ? node.id === isolatedNodeId : node.visible;
-    if (!isVisible) continue;
-
-    const [wx, wy, wz] = getWorldPos(node);
-    const [W, H, D] = node.size;
-    const [px, py, pz] = node.pivot;
-
-    if (node.voxels.length <= 262144) {
-      let nMinX = W;
-      let nMaxX = -1;
-      let nMinY = H;
-      let nMaxY = -1;
-      let nMinZ = D;
-      let nMaxZ = -1;
-      const WH = W * H;
-      for (let z = 0; z < D; z++) {
-        const zOff = z * WH;
-        for (let y = 0; y < H; y++) {
-          const yzOff = zOff + y * W;
-          for (let x = 0; x < W; x++) {
-            if (node.voxels[yzOff + x] !== 0) {
-              if (x < nMinX) nMinX = x;
-              if (x > nMaxX) nMaxX = x;
-              if (y < nMinY) nMinY = y;
-              if (y > nMaxY) nMaxY = y;
-              if (z < nMinZ) nMinZ = z;
-              if (z > nMaxZ) nMaxZ = z;
-            }
-          }
-        }
-      }
-      if (nMaxX >= 0) {
-        hasContent = true;
-        minX = Math.min(minX, wx + nMinX - px);
-        maxX = Math.max(maxX, wx + nMaxX + 1 - px);
-        minY = Math.min(minY, wy + nMinY - py);
-        maxY = Math.max(maxY, wy + nMaxY + 1 - py);
-        minZ = Math.min(minZ, wz + nMinZ - pz);
-        maxZ = Math.max(maxZ, wz + nMaxZ + 1 - pz);
-      }
-    } else {
-      hasContent = true;
-      minX = Math.min(minX, wx - px);
-      maxX = Math.max(maxX, wx + W - px);
-      minY = Math.min(minY, wy - py);
-      maxY = Math.max(maxY, wy + H - py);
-      minZ = Math.min(minZ, wz - pz);
-      maxZ = Math.max(maxZ, wz + D - pz);
-    }
-  }
-
-  if (!hasContent) {
-    return { minX: -16, maxX: 16, minY: 0, maxY: 32, minZ: -16, maxZ: 16, hasContent: false };
-  }
-  return { minX, maxX, minY: Math.max(0, minY), maxY, minZ, maxZ, hasContent: true };
-}
-
-function populateScaleRulerGroup(
-  group: THREE.Group,
-  bounds: SceneRulerBounds,
-  voxelsPerMeter: number | null
-) {
-  disposeRulerGroup(group);
-
-  const minX = Math.floor(bounds.minX + 1e-4);
-  const maxX = Math.ceil(bounds.maxX - 1e-4);
-  const minZ = Math.floor(bounds.minZ + 1e-4);
-  const maxZ = Math.ceil(bounds.maxZ - 1e-4);
-  const modelW = bounds.hasContent ? Math.max(1, maxX - minX) : 0;
-  const modelH = bounds.hasContent ? Math.max(1, Math.round(bounds.maxY)) : 0;
-  const modelD = bounds.hasContent ? Math.max(1, maxZ - minZ) : 0;
-  const targetH = Math.max(32, modelH);
-  const maxDim = Math.max(32, modelW, targetH, modelD);
-
-  const pad = Math.max(5, Math.min(10, Math.round(maxDim * 0.085)));
-  const yFloor = 0.06;
-  const spriteScale = Math.max(0.85, Math.min(2.0, maxDim / 52));
-  const xMast = minX - pad;
-  const zMast = Math.round((minZ + maxZ) * 0.5);
-  const zWidthBar = maxZ + pad;
-  const xDepthBar = maxX + pad;
-
-  const isMetric = voxelsPerMeter !== null;
-  const metersPerMajorTick = isMetric ? (voxelsPerMeter <= 2 ? 10 : 1) : 1;
-  const majorStep = isMetric
-    ? metersPerMajorTick * voxelsPerMeter
-    : maxDim > 128
-      ? 32
-      : 16;
-  const minorStep = Math.max(1, majorStep / 4);
-  const maxMajors = isMetric
-    ? Math.max(2, Math.min(8, Math.ceil(Math.max(targetH, majorStep) / majorStep)))
-    : Math.max(2, Math.min(16, Math.ceil(targetH / majorStep)));
-  const maxY = Math.min(256, maxMajors * majorStep);
-
-  const formatMetricVal = (vx: number): string => {
-    if (!voxelsPerMeter) return `${vx}vx`;
-    const m = vx / voxelsPerMeter;
-    const str = m.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
-    return `${str}m`;
-  };
-  const formatAxisBadge = (axis: 'W' | 'H' | 'D', vx: number): string => {
-    if (!voxelsPerMeter) return `${axis} ${vx}vx`;
-    return `${axis} ${formatMetricVal(vx)} (${vx}vx)`;
-  };
-
-  const addLineSegments = (verts: number[], color: number, opacity: number) => {
-    if (verts.length === 0) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    group.add(
-      new THREE.LineSegments(
-        geo,
-        new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
-      )
-    );
-  };
-
-  // 1. Subtle Floor Footprint Guide & Witness Extension Lines
-  const guideVerts: number[] = [];
-  if (bounds.hasContent) {
-    // Ground footprint outline around occupied model bounds
-    guideVerts.push(
-      minX, 0.04, minZ, maxX, 0.04, minZ,
-      maxX, 0.04, minZ, maxX, 0.04, maxZ,
-      maxX, 0.04, maxZ, minX, 0.04, maxZ,
-      minX, 0.04, maxZ, minX, 0.04, minZ
-    );
-    // Witness lines connecting model footprint to Width (front +Z) bar
-    guideVerts.push(
-      minX, yFloor, maxZ + 0.3, minX, yFloor, zWidthBar + 1.6,
-      maxX, yFloor, maxZ + 0.3, maxX, yFloor, zWidthBar + 1.6
-    );
-    // Witness lines connecting model footprint to Depth (right +X) bar
-    guideVerts.push(
-      maxX + 0.3, yFloor, minZ, xDepthBar + 1.6, yFloor, minZ,
-      maxX + 0.3, yFloor, maxZ, xDepthBar + 1.6, yFloor, maxZ
-    );
-  }
-  addLineSegments(guideVerts, 0x64748b, 0.38);
-
-  // 2. Vertical HEIGHT (Y) Graduated Ruler Mast on the Left
-  const minorVerts: number[] = [
-    xMast, 0, zMast, xMast, maxY, zMast,
-    xMast, yFloor, zMast, minX, yFloor, zMast,
-  ];
-  for (let vx = minorStep; vx <= maxY; vx += minorStep) {
-    if (Math.abs(vx % majorStep) < 0.01) continue;
-    const isHalf = Math.abs((vx % majorStep) - majorStep * 0.5) < 0.01;
-    const tickLen = isHalf ? 2.2 : 1.25;
-    minorVerts.push(xMast - tickLen, vx, zMast, xMast, vx, zMast);
-  }
-  addLineSegments(minorVerts, 0x4b5563, 0.75);
-
-  const majorVerts: number[] = [];
-  for (let i = 0; i <= maxMajors; i++) {
-    const y = i * majorStep;
-    if (y > maxY + 0.01) break;
-    majorVerts.push(xMast - 3.4, y, zMast, xMast + 0.8, y, zMast);
-    const labelStr = isMetric ? `${i * metersPerMajorTick}m` : `${Math.round(y)}vx`;
-    const isExactH = modelH > 0 && Math.abs(y - modelH) < 0.5;
-    if (!isExactH) {
-      const label = createRulerLabelSprite(
-        labelStr,
-        i === 0 ? '#94a3b8' : isMetric ? '#7dd3fc' : '#cbd5e1',
-        22,
-        { align: 'right', scale: spriteScale * 0.88 }
-      );
-      label.position.set(xMast - 9.2 * spriteScale * 0.88, y, zMast);
-      group.add(label);
-    }
-  }
-  addLineSegments(majorVerts, isMetric ? 0x4da3ff : 0x64748b, 0.85);
-
-  // Exact Model HEIGHT (Y) Highlight Marker
-  if (modelH > 0 && modelH <= maxY) {
-    addLineSegments(
-      [
-        xMast - 3.2, modelH, zMast, minX, modelH, zMast,
-        minX, modelH, zMast - 1.2, minX, modelH, zMast + 1.2,
-      ],
-      0xf59e0b,
-      0.92
-    );
-    const nearestMajorY = Math.round(modelH / majorStep) * majorStep;
-    const tooCloseToMajor = Math.abs(modelH - nearestMajorY) < 4 && Math.abs(modelH - nearestMajorY) > 0.5;
-    const hLabel = createRulerLabelSprite(formatAxisBadge('H', modelH), '#fbbf24', 23, {
-      align: tooCloseToMajor ? 'left' : 'right',
-      borderColor: 'rgba(245, 158, 11, 0.55)',
-      scale: spriteScale,
-    });
-    hLabel.position.set(
-      tooCloseToMajor ? xMast + 6.4 * spriteScale : xMast - 9.4 * spriteScale,
-      modelH,
-      zMast
-    );
-    group.add(hLabel);
-  } else if (isMetric && voxelsPerMeter >= 8) {
-    const humanY = 1.75 * voxelsPerMeter;
-    if (humanY <= maxY) {
-      addLineSegments([xMast - 2.8, humanY, zMast, xMast + 1.2, humanY, zMast], 0xf59e0b, 0.75);
-      const hLabel = createRulerLabelSprite('1.75m', '#fbbf24', 22, {
-        align: 'right',
-        scale: spriteScale * 0.9,
-      });
-      hLabel.position.set(xMast - 9.0 * spriteScale * 0.9, humanY, zMast);
-      group.add(hLabel);
-    }
-  }
-
-  // 3. WIDTH (X) Graduated Dimension Bar along Front (+Z)
-  if (modelW > 0) {
-    const wMinor: number[] = [];
-    const wMajor: number[] = [
-      // Main Width bar
-      minX, yFloor, zWidthBar, maxX, yFloor, zWidthBar,
-      // Architectural end-cap ticks
-      minX, yFloor, zWidthBar - 1.3, minX, yFloor, zWidthBar + 1.5,
-      maxX, yFloor, zWidthBar - 1.3, maxX, yFloor, zWidthBar + 1.5,
-      // Subtle 45-degree end slashes
-      minX - 0.8, yFloor, zWidthBar - 0.8, minX + 0.8, yFloor, zWidthBar + 0.8,
-      maxX - 0.8, yFloor, zWidthBar - 0.8, maxX + 0.8, yFloor, zWidthBar + 0.8,
-    ];
-    for (let dx = minorStep; dx < modelW - 0.01; dx += minorStep) {
-      const xPos = minX + dx;
-      const isMajor = Math.abs(dx % majorStep) < 0.01;
-      const isHalf = Math.abs((dx % majorStep) - majorStep * 0.5) < 0.01;
-      if (isMajor) {
-        wMajor.push(xPos, yFloor, zWidthBar, xPos, yFloor, zWidthBar + 2.0);
-      } else {
-        wMinor.push(xPos, yFloor, zWidthBar, xPos, yFloor, zWidthBar + (isHalf ? 1.4 : 0.9));
-      }
-    }
-    addLineSegments(wMinor, 0x994a4a, 0.72);
-    addLineSegments(wMajor, 0xf87171, 0.92);
-
-    const wLabel = createRulerLabelSprite(formatAxisBadge('W', modelW), '#fca5a5', 23, {
-      align: 'center',
-      borderColor: 'rgba(248, 113, 113, 0.55)',
-      scale: spriteScale,
-    });
-    wLabel.position.set((minX + maxX) * 0.5, yFloor + 0.4, zWidthBar + 3.4 * spriteScale);
-    group.add(wLabel);
-  }
-
-  // 4. DEPTH (Z) Graduated Dimension Bar along Right (+X)
-  if (modelD > 0) {
-    const dMinor: number[] = [];
-    const dMajor: number[] = [
-      // Main Depth bar
-      xDepthBar, yFloor, minZ, xDepthBar, yFloor, maxZ,
-      // Architectural end-cap ticks
-      xDepthBar - 1.3, yFloor, minZ, xDepthBar + 1.5, yFloor, minZ,
-      xDepthBar - 1.3, yFloor, maxZ, xDepthBar + 1.5, yFloor, maxZ,
-      // Subtle 45-degree end slashes
-      xDepthBar - 0.8, yFloor, minZ - 0.8, xDepthBar + 0.8, yFloor, minZ + 0.8,
-      xDepthBar - 0.8, yFloor, maxZ - 0.8, xDepthBar + 0.8, yFloor, maxZ + 0.8,
-    ];
-    for (let dz = minorStep; dz < modelD - 0.01; dz += minorStep) {
-      const zPos = minZ + dz;
-      const isMajor = Math.abs(dz % majorStep) < 0.01;
-      const isHalf = Math.abs((dz % majorStep) - majorStep * 0.5) < 0.01;
-      if (isMajor) {
-        dMajor.push(xDepthBar, yFloor, zPos, xDepthBar + 2.0, yFloor, zPos);
-      } else {
-        dMinor.push(xDepthBar, yFloor, zPos, xDepthBar + (isHalf ? 1.4 : 0.9), yFloor, zPos);
-      }
-    }
-    addLineSegments(dMinor, 0x3b6ca8, 0.72);
-    addLineSegments(dMajor, 0x60a5fa, 0.92);
-
-    const dLabel = createRulerLabelSprite(formatAxisBadge('D', modelD), '#93c5fd', 23, {
-      align: 'center',
-      borderColor: 'rgba(96, 165, 250, 0.55)',
-      scale: spriteScale,
-    });
-    dLabel.position.set(xDepthBar + 4.4 * spriteScale, yFloor + 0.4, (minZ + maxZ) * 0.5);
-    group.add(dLabel);
-  }
-}
-
-interface VoxelViewportProps {
-  nodes: SceneNode[];
-  activeNodeId: string;
-  isolatedNodeId?: string | null;
-  onToggleIsolateNode?: (id?: string) => void;
-  onToggleMirror?: (axis: 'x' | 'y' | 'z') => void;
-  palette: PaletteColor[];
-  persona: WorkspacePersona;
-  editTool: EditTool;
-  brushAction?: 'add' | 'erase';
-  selectionMode?: SelectionMode;
-  selection?: VoxelSelection | null;
-  onChangeSelection?: (sel: VoxelSelection | null) => void;
-  activeStamp?: VoxelStamp | null;
-  stampRotation?: number;
-  sliceSettings?: SliceSettings;
-  paintTool: PaintTool;
-  activeColorIndex: number;
-  terrainSettings: TerrainToolSettings;
-  boxSettings: BoxToolSettings;
-  sphereSettings: SphereToolSettings;
-  paintSettings?: PaintBrushSettings;
-  mirrorX: boolean;
-  mirrorY: boolean;
-  mirrorZ: boolean;
-  renderSettings: RenderSettings;
-  onUpdateRenderSettings?: (updates: Partial<RenderSettings>) => void;
-  currentTime: number;
-  isPlaying: boolean;
-  stats?: { voxels: number; triangles: number };
-  activeNode?: SceneNode;
-  leftInsetPx?: number;
-  rightInsetPx?: number;
-  isPlayMode?: boolean;
-  onExitPlayMode?: () => void;
-  onModifyNodeVoxels: (
-    nodeId: string,
-    newVoxels: Uint8Array,
-    description: string,
-    newSize?: [number, number, number],
-    newPivot?: [number, number, number],
-    options?: { dirtyChunks?: string[]; delta?: VoxelDelta; strokeId?: string }
-  ) => void;
-  onSelectColor: (colorIndex: number) => void;
-  onStatsChange: (stats: { voxels: number; triangles: number }) => void;
-  onSelectNode?: (nodeId: string) => void;
-  onUpdateNodeTransform?: (
-    nodeId: string,
-    position: [number, number, number],
-    rotation: [number, number, number],
-    pivot?: [number, number, number]
-  ) => void;
-  onFitPartBounds?: (nodeId?: string) => void;
-  onAutoPivotToOrigin?: (nodeId?: string, mode?: 'center' | 'bottom' | 'top' | 'origin') => void;
-  clips?: AnimationClip[];
-  turntableConfig?: TurntableExportConfig;
-  onionSkinEnabled?: boolean;
-  ptResetNonce?: number;
-  onPathTracerStatus?: (status: PathTracerStatus) => void;
-  onTogglePlay?: () => void;
-  onRegisterSnapshotHandler?: (
-    fn: (
-      transparent: boolean,
-      onProgress?: (
-        progress: Omit<SnapshotRenderProgress, 'active' | 'transparent' | 'done'>
-      ) => void,
-      options?: SnapshotCaptureOptions
-    ) => Promise<Blob | string | null>
-  ) => void;
-  onRegisterSpriteSheetHandler?: (fn: (options: SpriteSheetExportOptions) => SpriteSheetExportResult | null) => void;
-  onRegisterTurntableHandler?: (
-    fn: (
-      config: TurntableExportConfig,
-      onProgress?: (progress: { currentFrame: number; totalFrames: number; percent: number }) => void
-    ) => Promise<Blob | null>
-  ) => void;
-  // CAM-1 & CAM-2: 3D Camera Path & Movie Export
-  cameraPath?: CameraPath;
-  cameraTime?: number;
-  isCameraPlaying?: boolean;
-  isCameraPreview?: boolean;
-  onExitCameraPreview?: () => void;
-  selectedCameraWaypointId?: string | null;
-  selectedCameraHandle?: 'position' | 'target';
-  onSelectCameraWaypoint?: (id: string | null, handle?: 'position' | 'target') => void;
-  onUpdateCameraWaypoint?: (
-    id: string,
-    updates: Partial<Pick<CameraWaypoint, 'position' | 'target'>>
-  ) => void;
-  onRegisterCameraHelperApi?: (api: {
-    getCurrentView: () => {
-      position: [number, number, number];
-      target: [number, number, number];
-      fov: number;
-    };
-    jumpToPose: (
-      position: [number, number, number],
-      target: [number, number, number],
-      fov?: number
-    ) => void;
-    smoothFlyToPose: (
-      position: [number, number, number],
-      target: [number, number, number],
-      fov?: number
-    ) => void;
-    getSceneBounds: () => { center: [number, number, number]; radius: number };
-  }) => void;
-  onRegisterCameraExportHandler?: (
-    fn: (
-      path: CameraPath,
-      config: CameraExportConfig,
-      onProgress: (progress: CameraExportProgress) => void,
-      abortSignal: { aborted: boolean },
-      directorProject?: DirectorProject
-    ) => Promise<{ blob: Blob; ext: 'mp4' | 'webm' | 'gif' } | null>
-  ) => void;
-  // DIR-1: Multi-Camera Director
-  director?: DirectorProject;
-  // WORLD-1: Large-World & City Builder snapping + tile grid
-  worldSettings?: WorldBuilderSettings;
-  // PRES-1: Lighttracer-Style Fullscreen Showcase & Presentation Mode
-  isShowcaseMode?: boolean;
-  showcaseAutoOrbit?: boolean;
-  showcaseOrbitSpeed?: number;
-  onShowcaseUserInteract?: () => void;
-  // MOD-1: 2D Blueprint / Reference Image Overlay
-  blueprints?: BlueprintOverlaySettings;
-  // FX-1: GPU-Instanced Voxel Particle Emitters
-  particleEmitters?: VoxelParticleEmitter[];
-  selectedEmitterId?: string | null;
-  onSelectEmitter?: (id: string | null) => void;
-  particleGizmoMode?: ParticleGizmoMode;
-  onChangeParticleGizmoMode?: (mode: ParticleGizmoMode) => void;
-  onUpdateParticleEmitter?: (id: string, patch: Partial<VoxelParticleEmitter>) => void;
-  // Interactive Renderer Focus / Tilt-Shift ("X" Target)
-  isPickingFocus?: boolean;
-  onTogglePickFocus?: (active: boolean) => void;
-  isPickingColor?: boolean;
-  onTogglePickColor?: (active: boolean) => void;
-  // Disable editor WASD/hotkey camera movement while modals or overlays are open
-  disableKeyboardNav?: boolean;
-}
-
-const DEFAULT_PAINT_SETTINGS: PaintBrushSettings = {
-  radius: 1,
-  noiseEnabled: false,
-  noisePalette: [],
-  density: 100,
-  jitter: 0,
-};
-
-const DEFAULT_SLICE_SETTINGS: SliceSettings = {
-  axis: 'off',
-  layer: 0,
-};
+import {
+  FOCUS_TILTSHIFT_SHADER,
+  computeSceneRulerBounds,
+  disposeRulerGroup,
+  populateScaleRulerGroup,
+} from './viewport/viewportHelpers';
+import {
+  DEFAULT_PAINT_SETTINGS,
+  DEFAULT_SLICE_SETTINGS,
+  type VoxelViewportProps,
+} from './viewport/viewportTypes';
 
 export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   nodes,
@@ -1359,7 +723,33 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
   const onPathTracerStatusRef = useRef(onPathTracerStatus);
   onPathTracerStatusRef.current = onPathTracerStatus;
 
+  const onStatsChangeRef = useRef(onStatsChange);
+  onStatsChangeRef.current = onStatsChange;
+  const meshJobNonceRef = useRef<Map<string, number>>(new Map());
+  const viewportMountedRef = useRef<boolean>(true);
+
   const pathTracerRef = useRef<VoxelPathTracer | null>(null);
+  const pathTracerLoadRef = useRef<Promise<VoxelPathTracer | null> | null>(null);
+  const ensurePathTracerLoaded = useCallback((r: THREE.WebGLRenderer): Promise<VoxelPathTracer | null> => {
+    if (pathTracerRef.current) return Promise.resolve(pathTracerRef.current);
+    if (!r.capabilities.isWebGL2) return Promise.resolve(null);
+    if (!pathTracerLoadRef.current) {
+      pathTracerLoadRef.current = import('../utils/voxelPathTracer')
+        .then(({ VoxelPathTracer: PTClass }) => {
+          if (rendererRef.current !== r) return null;
+          if (!pathTracerRef.current) {
+            try {
+              pathTracerRef.current = new PTClass(r);
+            } catch {
+              pathTracerRef.current = null;
+            }
+          }
+          return pathTracerRef.current;
+        })
+        .catch(() => null);
+    }
+    return pathTracerLoadRef.current;
+  }, []);
   const ptLastCamHashRef = useRef<string>('');
   const ptLastTransformHashRef = useRef<string>('');
   const ptLastSettingsHashRef = useRef<string>('');
@@ -1798,14 +1188,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     renderer.domElement.addEventListener('wheel', onCanvasWheelPt, { passive: true });
     orbitControlsRef.current = controls;
 
-    // Progressive WebGL2 GPU Voxel Path Tracer (MagicaVoxel GI Engine)
-    if (renderer.capabilities.isWebGL2) {
-      try {
-        pathTracerRef.current = new VoxelPathTracer(renderer);
-      } catch {
-        pathTracerRef.current = null;
-      }
-    }
+    // Progressive WebGL2 GPU Voxel Path Tracer is loaded lazily on first GI render/export
+    // so Edit/Paint/Animate startup stays instant with zero idle Path Tracer VRAM allocation.
 
     // 3D TransformControls Gizmo + Dedicated Pivot & Camera Handle Proxies
     const pivotProxy = new THREE.Group();
@@ -2578,12 +1962,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         const prevOnionPrev = onionPrevGroupRef.current?.visible ?? false;
         const prevOnionNext = onionNextGroupRef.current?.visible ?? false;
 
-        const usePathTracer = Boolean(
-          pathTracerRef.current &&
+        const wantsPathTracer = Boolean(
+          r.capabilities.isWebGL2 &&
             (isPano ||
               (personaRef.current === 'render' &&
                 (rs.renderEngine || 'pathtracer') === 'pathtracer'))
         );
+        if (wantsPathTracer && !pathTracerRef.current) {
+          await ensurePathTracerLoaded(r);
+        }
+        const usePathTracer = Boolean(wantsPathTracer && pathTracerRef.current);
         const exportSamples = usePathTracer
           ? (isSoftwareGlRef.current
               ? 24
@@ -3578,11 +2966,15 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           applyBackdropToScene(outW, outH, true);
         }
 
-        const usePtVideo = Boolean(
+        const wantsPtVideo = Boolean(
+          r.capabilities.isWebGL2 &&
           personaRef.current === 'render' &&
-          (rs.renderEngine || 'pathtracer') === 'pathtracer' &&
-          pathTracerRef.current
+          (rs.renderEngine || 'pathtracer') === 'pathtracer'
         );
+        if (wantsPtVideo && !pathTracerRef.current) {
+          await ensurePathTracerLoaded(r);
+        }
+        const usePtVideo = Boolean(wantsPtVideo && pathTracerRef.current);
 
         const durationSec = Math.max(1, Math.min(15, config.durationSec || 4));
         const fps: 24 | 30 = usePtVideo ? 24 : 30;
@@ -3660,7 +3052,8 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
         let encoder: Awaited<ReturnType<typeof createCameraFrameEncoder>> | null = null;
         try {
-          encoder = await createCameraFrameEncoder(
+          const { createCameraFrameEncoder: createEncoder } = await import('../utils/cameraVideoExport');
+          encoder = await createEncoder(
             {
               format: 'webm',
               engine: usePtVideo ? 'pathtracer' : 'pbr',
@@ -3895,7 +3288,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         );
         if (!useDirector && path.waypoints.length < 2) return null;
 
-        const { width: outW, height: outH } = getCameraExportDimensions(config.resolution, config.format);
+        const {
+          createCameraFrameEncoder: createEncoder,
+          getCameraExportDimensions: getExportDims,
+        } = await import('../utils/cameraVideoExport');
+        const { width: outW, height: outH } = getExportDims(config.resolution, config.format);
         const effectiveFps = config.format === 'gif' ? Math.min(config.fps, 24) : config.fps;
         const duration =
           useDirector && directorProject
@@ -4197,11 +3594,13 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
         let encoder: Awaited<ReturnType<typeof createCameraFrameEncoder>> | null = null;
         try {
-          encoder = await createCameraFrameEncoder(config, outW, outH);
+          encoder = await createEncoder(config, outW, outH);
 
-          const usePt =
-            config.engine === 'pathtracer' &&
-            Boolean(pathTracerRef.current);
+          const wantsPt = config.engine === 'pathtracer' && r.capabilities.isWebGL2;
+          if (wantsPt && !pathTracerRef.current) {
+            await ensurePathTracerLoaded(r);
+          }
+          const usePt = Boolean(wantsPt && pathTracerRef.current);
           const pt = pathTracerRef.current;
           const rs = renderSettingsRef.current;
 
@@ -5102,12 +4501,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
       const activeCam = cameraRef.current || camera;
       const rsLive = renderSettingsRef.current;
-      const usePathTracer = Boolean(
+      const wantsPathTracer = Boolean(
         personaRef.current === 'render' &&
         !isPlayModeRef.current &&
         (rsLive.renderEngine || 'pathtracer') === 'pathtracer' &&
-        pathTracerRef.current
+        renderer.capabilities.isWebGL2
       );
+      if (wantsPathTracer && !pathTracerRef.current && !pathTracerLoadRef.current) {
+        void ensurePathTracerLoaded(renderer);
+      }
+      const usePathTracer = Boolean(wantsPathTracer && pathTracerRef.current);
 
       const renderRealtimePbrFrame = () => {
         const useComposer = Boolean(
@@ -5131,17 +4534,17 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         ? pathTracerRef.current.ensureCompiledAsync(renderer)
         : false;
 
-      if (usePathTracer && pathTracerRef.current && !ptReady) {
-        // Non-blocking background shader compile (or graceful PBR fallback if compile fails):
-        // keep rendering live 60 FPS PBR while GI shaders finish compiling.
+      if (wantsPathTracer && (!pathTracerRef.current || !ptReady)) {
+        // Non-blocking background chunk load & shader compile (or graceful PBR fallback if compile fails):
+        // keep rendering live 60 FPS PBR while GI module & shaders finish loading/compiling.
         const pt = pathTracerRef.current;
         if (onPathTracerStatusRef.current && ptLastReportedSamplesRef.current !== -2) {
           ptLastReportedSamplesRef.current = -2;
           onPathTracerStatusRef.current({
             samples: 0,
-            targetSamples: pt.targetSamples,
+            targetSamples: pt ? pt.targetSamples : 128,
             converged: false,
-            compiling: pt.isCompiling(),
+            compiling: pt ? pt.isCompiling() : true,
           });
         }
         renderRealtimePbrFrame();
@@ -5384,7 +4787,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
     if (outerStageRef.current) resizeObserver.observe(outerStageRef.current);
     if (containerRef.current) resizeObserver.observe(containerRef.current);
 
+    viewportMountedRef.current = true;
+
     return () => {
+      viewportMountedRef.current = false;
+      meshJobNonceRef.current.clear();
       cancelAnimationFrame(animationFrameId);
       window.removeEventListener('resize', handleResize);
       resizeObserver.disconnect();
@@ -5398,6 +4805,20 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       canvas.removeEventListener('wheel', onCanvasWheelPt);
       canvas.removeEventListener('webglcontextlost', handleWebGLContextLost, false);
       canvas.removeEventListener('webglcontextrestored', handleWebGLContextRestored, false);
+
+      const disposeObjectResources = (obj: THREE.Object3D | null) => {
+        if (!obj) return;
+        const meshLike = obj as unknown as {
+          geometry?: THREE.BufferGeometry;
+          material?: THREE.Material | THREE.Material[];
+        };
+        meshLike.geometry?.dispose?.();
+        if (Array.isArray(meshLike.material)) {
+          meshLike.material.forEach((m) => m.dispose());
+        } else {
+          meshLike.material?.dispose?.();
+        }
+      };
 
       nodeRenderStatesRef.current.forEach(state => {
         state.chunks.forEach(entry => {
@@ -5429,6 +4850,42 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       selectionMat.dispose();
       selBoundsEdgesGeo.dispose();
       selBoundsMat.dispose();
+      disposeObjectResources(gridHelperRef.current);
+      gridHelperRef.current = null;
+      disposeObjectResources(worldTileGridRef.current);
+      worldTileGridRef.current = null;
+      disposeObjectResources(groundShadowMeshRef.current);
+      groundShadowMeshRef.current = null;
+      disposeObjectResources(boundingBoxRef.current);
+      boundingBoxRef.current = null;
+      disposeObjectResources(mirrorPlaneMeshRef.current);
+      mirrorPlaneMeshRef.current = null;
+      disposeObjectResources(slicePlaneMeshRef.current);
+      slicePlaneMeshRef.current = null;
+      if (scaleRulerGroupRef.current) {
+        disposeRulerGroup(scaleRulerGroupRef.current);
+        scaleRulerGroupRef.current = null;
+      }
+      if (cursorGroupRef.current) {
+        disposeGroupChildren(cursorGroupRef.current);
+        cursorGroupRef.current = null;
+      }
+      if (mirrorCursorGroupRef.current) {
+        disposeGroupChildren(mirrorCursorGroupRef.current);
+        mirrorCursorGroupRef.current = null;
+      }
+      if (pivotMarkerRef.current) {
+        disposeGroupChildren(pivotMarkerRef.current);
+        pivotMarkerRef.current = null;
+      }
+      if (cameraPathGroupRef.current) {
+        disposeGroupChildren(cameraPathGroupRef.current);
+        cameraPathGroupRef.current = null;
+      }
+      if (cameraFrustumGroupRef.current) {
+        disposeGroupChildren(cameraFrustumGroupRef.current);
+        cameraFrustumGroupRef.current = null;
+      }
       bgCanvasTexRef.current?.dispose();
       bgImageTexRef.current?.dispose();
       studioEnvMapCacheRef.current.forEach((tex) => tex.dispose());
@@ -5440,9 +4897,11 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       onionPrevMatRef.current?.dispose();
       onionNextMatRef.current?.dispose();
       bokehPassRef.current?.dispose?.();
+      bloomPassRef.current?.dispose?.();
       composerRef.current?.dispose();
       pathTracerRef.current?.dispose();
       pathTracerRef.current = null;
+      pathTracerLoadRef.current = null;
       if (blueprintEntriesRef.current) {
         (['front', 'side', 'top'] as BlueprintPlaneId[]).forEach((id) => {
           const entry = blueprintEntriesRef.current?.[id];
@@ -5463,11 +4922,14 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         particleSystemRef.current.dispose();
         particleSystemRef.current = null;
       }
+      controls.dispose();
+      orbitControlsRef.current = null;
       transformControls.dispose();
       renderer.dispose();
       rendererRef.current = null;
       composerRef.current = null;
       bokehPassRef.current = null;
+      bloomPassRef.current = null;
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
@@ -7133,30 +6595,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
           ? buildSlicedVoxels(node.voxels, node.size, sliceSettings)
           : node.voxels;
 
-      const rebuildChunk = (cx: number, cy: number, cz: number) => {
-        const key = getChunkKey(cx, cy, cz);
-        const linkedCacheKey =
-          node.linkedGroupId && !isNodeSliced
-            ? `${node.linkedGroupId}:${curVersion}:${sizeKey}:${pivotKey}:${meshingMode}:${key}`
-            : null;
-        let dualMesh = linkedCacheKey ? linkedChunkDataCache.get(linkedCacheKey) : undefined;
-        if (!dualMesh) {
-          dualMesh = buildVoxelChunkMeshes(
-            voxelsForMeshing,
-            node.size,
-            palette,
-            node.pivot,
-            meshingMode,
-            cx,
-            cy,
-            cz,
-            CHUNK_SIZE
-          );
-          if (linkedCacheKey) {
-            linkedChunkDataCache.set(linkedCacheKey, dualMesh);
-          }
-        }
-
+      const applyChunkDualMesh = (key: string, dualMesh: DualMeshData) => {
         const prevEntry = state!.chunks.get(key);
         const hasOpaque = dualMesh.opaque.triangleCount > 0;
         const hasFluid = dualMesh.transmissive.triangleCount > 0;
@@ -7229,26 +6668,34 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
         });
       };
 
-      if (structuralChange || (voxelDataChanged && (!node.dirtyChunks || node.dirtyChunks.length === 0))) {
-        // Full chunk scan for this node (empty 32³ chunks skip in ~0.02ms)
-        const maxCx = Math.ceil(node.size[0] / CHUNK_SIZE);
-        const maxCy = Math.ceil(node.size[1] / CHUNK_SIZE);
-        const maxCz = Math.ceil(node.size[2] / CHUNK_SIZE);
-        const validKeys = new Set<string>();
-
-        if (node.voxels.length > 0) {
-          for (let cz = 0; cz < maxCz; cz++) {
-            for (let cy = 0; cy < maxCy; cy++) {
-              for (let cx = 0; cx < maxCx; cx++) {
-                validKeys.add(getChunkKey(cx, cy, cz));
-                rebuildChunk(cx, cy, cz);
-              }
-            }
+      const rebuildChunk = (cx: number, cy: number, cz: number) => {
+        const key = getChunkKey(cx, cy, cz);
+        const linkedCacheKey =
+          node.linkedGroupId && !isNodeSliced
+            ? `${node.linkedGroupId}:${curVersion}:${sizeKey}:${pivotKey}:${meshingMode}:${key}`
+            : null;
+        let dualMesh = linkedCacheKey ? linkedChunkDataCache.get(linkedCacheKey) : undefined;
+        if (!dualMesh) {
+          dualMesh = buildVoxelChunkMeshes(
+            voxelsForMeshing,
+            node.size,
+            palette,
+            node.pivot,
+            meshingMode,
+            cx,
+            cy,
+            cz,
+            CHUNK_SIZE
+          );
+          if (linkedCacheKey) {
+            linkedChunkDataCache.set(linkedCacheKey, dualMesh);
           }
         }
+        applyChunkDualMesh(key, dualMesh);
+      };
 
-        // Clean up any chunks outside the new grid dimensions
-        state.chunks.forEach((entry, key) => {
+      const pruneInvalidChunks = (validKeys: Set<string>) => {
+        state!.chunks.forEach((entry, key) => {
           if (!validKeys.has(key)) {
             if (entry.opaque) {
               group.remove(entry.opaque);
@@ -7261,7 +6708,98 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             state!.chunks.delete(key);
           }
         });
+      };
+
+      const isVisible = isolatedNodeId ? node.id === isolatedNodeId : node.visible;
+      let dispatchedAsyncWorkerMesh = false;
+
+      if (structuralChange || (voxelDataChanged && (!node.dirtyChunks || node.dirtyChunks.length === 0))) {
+        const nextNonce = (meshJobNonceRef.current.get(node.id) ?? 0) + 1;
+        meshJobNonceRef.current.set(node.id, nextNonce);
+
+        const maxCx = Math.ceil(node.size[0] / CHUNK_SIZE);
+        const maxCy = Math.ceil(node.size[1] / CHUNK_SIZE);
+        const maxCz = Math.ceil(node.size[2] / CHUNK_SIZE);
+        const validKeys = new Set<string>();
+        const chunkCoords: [number, number, number][] = [];
+
+        if (node.voxels.length > 0) {
+          for (let cz = 0; cz < maxCz; cz++) {
+            for (let cy = 0; cy < maxCy; cy++) {
+              for (let cx = 0; cx < maxCx; cx++) {
+                validKeys.add(getChunkKey(cx, cy, cz));
+                chunkCoords.push([cx, cy, cz]);
+              }
+            }
+          }
+        }
+
+        // Offload full-node rebuilds for large grids (64³–256³) to the Web Worker so the UI stays fluid
+        const shouldOffloadFullRebuild =
+          chunkCoords.length > 0 &&
+          voxelsForMeshing.length >= 262144 &&
+          !node.linkedGroupId &&
+          typeof Worker !== 'undefined';
+
+        if (shouldOffloadFullRebuild) {
+          dispatchedAsyncWorkerMesh = true;
+          const capturedState = state;
+          const capturedGroup = group;
+          const capturedNodeId = node.id;
+          const capturedVisible = isVisible;
+          runMeshChunksAsync(
+            voxelsForMeshing,
+            node.size,
+            palette,
+            node.pivot,
+            meshingMode,
+            chunkCoords,
+            CHUNK_SIZE
+          ).then((chunkEntries) => {
+            if (
+              !viewportMountedRef.current ||
+              meshJobNonceRef.current.get(capturedNodeId) !== nextNonce ||
+              nodeRenderStatesRef.current.get(capturedNodeId) !== capturedState ||
+              nodeGroupsRef.current.get(capturedNodeId) !== capturedGroup
+            ) {
+              return;
+            }
+            for (let i = 0; i < chunkEntries.length; i++) {
+              applyChunkDualMesh(chunkEntries[i].key, chunkEntries[i].mesh);
+            }
+            pruneInvalidChunks(validKeys);
+
+            let nodeVox = 0;
+            let nodeTris = 0;
+            capturedState.chunks.forEach((entry) => {
+              nodeVox += entry.voxelCount;
+              nodeTris += entry.triangleCount;
+              if (entry.opaque) entry.opaque.visible = capturedVisible;
+              if (entry.fluid) entry.fluid.visible = capturedVisible;
+            });
+            capturedState.totalVoxels = nodeVox;
+            capturedState.totalTriangles = nodeTris;
+
+            let sceneVox = 0;
+            let sceneTris = 0;
+            nodeRenderStatesRef.current.forEach((s) => {
+              sceneVox += s.totalVoxels;
+              sceneTris += s.totalTriangles;
+            });
+            onStatsChangeRef.current({ voxels: sceneVox, triangles: sceneTris });
+          });
+        } else {
+          // Synchronous full chunk scan for standard grids (<= 64³) and linked prefabs
+          for (let i = 0; i < chunkCoords.length; i++) {
+            const [cx, cy, cz] = chunkCoords[i];
+            rebuildChunk(cx, cy, cz);
+          }
+          pruneInvalidChunks(validKeys);
+        }
       } else if (voxelDataChanged && node.dirtyChunks && node.dirtyChunks.length > 0) {
+        // Invalidate any older async full-node rebuild so incremental brush strokes always win
+        const nextNonce = (meshJobNonceRef.current.get(node.id) ?? 0) + 1;
+        meshJobNonceRef.current.set(node.id, nextNonce);
         // Ultra-fast incremental path: rebuild ONLY the modified chunks (< 2ms on 256³!)
         for (let i = 0; i < node.dirtyChunks.length; i++) {
           const [cx, cy, cz] = parseChunkKey(node.dirtyChunks[i]);
@@ -7270,14 +6808,16 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       }
 
       if (structuralChange || voxelDataChanged) {
-        let nodeVox = 0;
-        let nodeTris = 0;
-        state.chunks.forEach(entry => {
-          nodeVox += entry.voxelCount;
-          nodeTris += entry.triangleCount;
-        });
-        state.totalVoxels = nodeVox;
-        state.totalTriangles = nodeTris;
+        if (!dispatchedAsyncWorkerMesh) {
+          let nodeVox = 0;
+          let nodeTris = 0;
+          state.chunks.forEach(entry => {
+            nodeVox += entry.voxelCount;
+            nodeTris += entry.triangleCount;
+          });
+          state.totalVoxels = nodeVox;
+          state.totalTriangles = nodeTris;
+        }
         state.lastVoxelsRef = node.voxels;
         state.lastVoxelVersion = curVersion;
         state.lastSizeKey = sizeKey;
@@ -7290,7 +6830,6 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       totalVoxels += state.totalVoxels;
       totalTriangles += state.totalTriangles;
 
-      const isVisible = isolatedNodeId ? node.id === isolatedNodeId : node.visible;
       state.chunks.forEach(entry => {
         if (entry.opaque) entry.opaque.visible = isVisible;
         if (entry.fluid) entry.fluid.visible = isVisible;
@@ -10731,7 +10270,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               );
             })()}
             {onUpdateRenderSettings && (
-              <div className="flex items-center bg-[#181a1f] border border-[#2a2e36]">
+              <div className="flex items-center rounded-md overflow-hidden bg-[#181a1f] border border-[#2a2e36]">
                 {(
                   [
                     { id: 'perspective', label: 'PERSP', title: 'Perspective Camera (O to toggle)' },
@@ -10775,7 +10314,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 : null;
               if (!selFx) return null;
               return (
-                <div className="flex items-center bg-[#181a1f] border border-amber-500/70">
+                <div className="flex items-center rounded-md overflow-hidden bg-[#181a1f] border border-amber-500/70">
                   <span className="flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium text-amber-300 border-r border-[#2a2e36] max-w-[110px] truncate">
                     <Flame className="w-3 h-3 shrink-0" />
                     <span className="truncate">{selFx.name}</span>
@@ -10848,7 +10387,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                   : null;
                 if (selFx) {
                   return (
-                    <div className="flex items-center bg-[#181a1f] border border-amber-500/70">
+                    <div className="flex items-center rounded-md overflow-hidden bg-[#181a1f] border border-amber-500/70">
                       <span className="flex items-center space-x-1 px-2 py-0.5 text-[10px] font-medium text-amber-300 border-r border-[#2a2e36] max-w-[110px] truncate">
                         <Flame className="w-3 h-3 shrink-0" />
                         <span className="truncate">{selFx.name}</span>
@@ -10913,7 +10452,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                 }
                 if (isolatedNodeId) return null;
                 return (
-                <div className="flex items-center bg-[#181a1f] border border-[#2a2e36]">
+                <div className="flex items-center rounded-md overflow-hidden bg-[#181a1f] border border-[#2a2e36]">
                   <button
                     onClick={() => {
                       setGizmoMode('translate');
@@ -11059,7 +10598,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               )}
 
               {(persona === 'edit' || persona === 'paint') && onToggleMirror && (
-                <div className="flex items-center bg-[#181a1f] border border-[#2a2e36] px-1.5 py-0.5 space-x-1">
+                <div className="flex items-center rounded-md bg-[#181a1f] border border-[#2a2e36] px-1.5 py-0.5 space-x-1">
                   <FlipHorizontal2 className="w-3 h-3 text-zinc-500 mr-0.5" />
                   {(['x', 'y', 'z'] as const).map(axis => {
                     const active = axis === 'x' ? mirrorX : axis === 'y' ? mirrorY : mirrorZ;
@@ -11067,7 +10606,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
                       <button
                         key={axis}
                         onClick={() => onToggleMirror(axis)}
-                        className={`px-1.5 py-0 text-[10px] font-mono font-semibold transition border ${
+                        className={`px-1.5 py-0 rounded text-[10px] font-mono font-semibold transition border ${
                           active
                             ? 'bg-[#253244] border-[#4da3ff] text-[#4da3ff]'
                             : 'border-transparent text-zinc-500 hover:text-zinc-200'
@@ -11083,7 +10622,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
 
               {/* Camera Projection Bar (PERSP / ORTHO / ISO) right beside Mirror */}
               {onUpdateRenderSettings && (
-                <div className="flex items-center bg-[#181a1f] border border-[#2a2e36]">
+                <div className="flex items-center rounded-md overflow-hidden bg-[#181a1f] border border-[#2a2e36]">
                   {(
                     [
                       { id: 'perspective', label: 'PERSP', title: 'Perspective Camera (O to toggle)' },
@@ -11261,7 +10800,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             }}
           >
             {showHintBar ? (
-              <div className="pointer-events-auto flex items-center space-x-2.5 bg-[#121418]/80 backdrop-blur-sm border border-[#2a2e36]/80 px-2.5 py-0.5 text-[10px] font-mono text-zinc-400 select-none">
+              <div className="pointer-events-auto flex items-center space-x-2.5 rounded-md bg-[#121418]/80 backdrop-blur-sm border border-[#2a2e36]/80 px-2.5 py-0.5 text-[10px] font-mono text-zinc-400 select-none">
                 {hints.map((h, idx) => (
                   <React.Fragment key={h.key}>
                     {idx > 0 && <span className="text-zinc-700">·</span>}
@@ -11285,7 +10824,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
               <button
                 type="button"
                 onClick={() => setShowHintBar(true)}
-                className="pointer-events-auto bg-[#121418]/75 hover:bg-[#1b1f27] border border-[#2a2e36]/80 px-1.5 py-0.5 text-[9px] font-mono text-zinc-500 hover:text-zinc-200 transition"
+                className="pointer-events-auto rounded-md bg-[#121418]/75 hover:bg-[#1b1f27] border border-[#2a2e36]/80 px-1.5 py-0.5 text-[9px] font-mono text-zinc-500 hover:text-zinc-200 transition"
                 title="Show controls hint bar"
               >
                 ? Keys
@@ -11298,7 +10837,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
       {/* WebGL Context-Loss Recovery Overlay (protects weaker GPUs from silent black screen) */}
       {webglContextLost && (
         <div className="absolute inset-0 z-40 bg-[#0d0f13]/92 backdrop-blur-sm flex items-center justify-center p-6">
-          <div className="max-w-sm w-full bg-[#181b20] border border-amber-500/50 p-5 space-y-3 text-center">
+          <div className="max-w-sm w-full rounded-xl bg-[#181b20] border border-amber-500/50 p-5 space-y-3 text-center">
             <div className="text-xs font-mono uppercase tracking-wider text-amber-300 font-semibold">
               WebGL GPU Context Paused
             </div>
@@ -11308,7 +10847,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-3 py-1.5 bg-[#253244] hover:bg-[#2d4059] border border-[#4da3ff] text-xs font-medium text-white transition"
+              className="px-3 py-1.5 rounded-md bg-[#253244] hover:bg-[#2d4059] border border-[#4da3ff] text-xs font-medium text-white transition"
             >
               Reload Studio (Autosave Intact)
             </button>
@@ -11326,7 +10865,7 @@ export const VoxelViewport: React.FC<VoxelViewportProps> = ({
             <div className="absolute h-3.5 w-[1.5px] bg-white/85" />
           </div>
 
-          <div className="pointer-events-auto flex items-center space-x-2 bg-[#181a1f]/95 border border-[#2a2e36] px-3 py-1.5 text-[11px] font-mono text-zinc-300">
+          <div className="pointer-events-auto flex items-center space-x-2 rounded-lg bg-[#181a1f]/95 border border-[#2a2e36] px-3 py-1.5 text-[11px] font-mono text-zinc-300">
             <span className="text-emerald-400 font-semibold">WALK (6-VOX)</span>
             {isPlayFlying && (
               <span className="px-1.5 py-0.5 bg-sky-950/90 border border-sky-500/60 text-sky-300 text-[10px] font-semibold">

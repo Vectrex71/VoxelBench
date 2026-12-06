@@ -75,7 +75,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
       aria-labelledby="studio-dialog-title"
     >
       <div
-        className="w-full max-w-md bg-[#161920] border border-[#2d3340] shadow-[0_28px_80px_rgba(0,0,0,0.75)] overflow-hidden text-zinc-200"
+        className="w-full max-w-md rounded-xl bg-[#161920] border border-[#2d3340] shadow-[0_28px_80px_rgba(0,0,0,0.75)] overflow-hidden text-zinc-200"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top bar */}
@@ -87,7 +87,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1 text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
+            className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -96,7 +96,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
         {/* Body */}
         <div className="p-5 space-y-4">
           <div className="flex items-start gap-3.5">
-            <div className={`w-10 h-10 shrink-0 border flex items-center justify-center ${iconToneClass}`}>
+            <div className={`w-10 h-10 shrink-0 rounded-lg border flex items-center justify-center ${iconToneClass}`}>
               <Icon className="w-5 h-5" />
             </div>
             <div className="min-w-0 space-y-1.5">
@@ -119,7 +119,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
 
           {/* Optional clean tabular metadata summary (e.g., detected .vxr / .vxm / .vxa counts) */}
           {dialog.stats && dialog.stats.length > 0 && (
-            <div className="bg-[#111318] border border-[#262b36] px-3.5 py-2.5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+            <div className="rounded-lg bg-[#111318] border border-[#262b36] px-3.5 py-2.5 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
               {dialog.stats.map((st, idx) => (
                 <div key={idx} className="flex items-center gap-1.5">
                   <span className="text-zinc-500">{st.label}</span>
@@ -138,7 +138,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-3.5 py-2 bg-[#1c2029] hover:bg-[#242936] border border-[#2d3340] text-xs font-medium text-zinc-300 hover:text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
+                  className="px-3.5 py-2 rounded-md bg-[#1c2029] hover:bg-[#242936] border border-[#2d3340] text-xs font-medium text-zinc-300 hover:text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
                 >
                   {dialog.dismissLabel || 'Cancel'}
                 </button>
@@ -147,7 +147,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
                     key={idx}
                     type="button"
                     onClick={action.onClick}
-                    className={`px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff] ${
+                    className={`px-3.5 py-2 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff] ${
                       action.variant === 'primary'
                         ? 'bg-[#253244] hover:bg-[#2f4158] border-[#4da3ff]/70 text-white'
                         : 'bg-[#1c2029] hover:bg-[#253244] border-[#333a49] hover:border-[#4da3ff]/60 text-zinc-100'
@@ -163,7 +163,7 @@ export const StudioDialog: React.FC<StudioDialogProps> = ({ dialog, onClose }) =
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 bg-[#253244] hover:bg-[#2f4158] border border-[#4da3ff]/70 text-xs font-semibold text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
+                className="px-4 py-2 rounded-md bg-[#253244] hover:bg-[#2f4158] border border-[#4da3ff]/70 text-xs font-semibold text-white transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#4da3ff]"
               >
                 {dialog.dismissLabel || 'Got It'}
               </button>
