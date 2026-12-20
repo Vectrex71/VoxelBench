@@ -291,6 +291,199 @@ export function floodFill3D(
 }
 
 /**
+ * Fast 2D tangent-plane coplanar exposed face flood-fill.
+ * Allocates only a 2D (U × V) visited mask instead of a full 3D (W × H × D) volume mask.
+ */
+export function getCoplanarFaceVoxels(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  start: VoxelCoord,
+  normal: [number, number, number],
+  options?: { matchColor?: boolean; maxVoxels?: number }
+): VoxelCoord[] {
+  const [W, H, D] = size;
+  const WH = W * H;
+  if (
+    start.x < 0 || start.x >= W ||
+    start.y < 0 || start.y >= H ||
+    start.z < 0 || start.z >= D
+  ) {
+    return [];
+  }
+
+  const getIdx = (x: number, y: number, z: number) => x + y * W + z * WH;
+  const [nx, ny, nz] = normal;
+  if (nx === 0 && ny === 0 && nz === 0) return [];
+
+  const targetColor = voxels[getIdx(start.x, start.y, start.z)];
+  if (targetColor === 0) return [];
+
+  const matchColor = options?.matchColor ?? true;
+  const maxVoxels = options?.maxVoxels ?? Infinity;
+
+  // Check if the start face itself is exposed along normal
+  const sfx = start.x + nx;
+  const sfy = start.y + ny;
+  const sfz = start.z + nz;
+  const startExposed =
+    sfx < 0 || sfx >= W || sfy < 0 || sfy >= H || sfz < 0 || sfz >= D ||
+    voxels[getIdx(sfx, sfy, sfz)] === 0;
+  if (!startExposed) return [];
+
+  // Map 2D plane coordinates (u, v) to 3D voxel coordinates with fixed normal-axis plane coordinate
+  let uSize = W;
+  let vSize = H;
+  let startU = start.x;
+  let startV = start.y;
+  const fixedCoord = nx !== 0 ? start.x : ny !== 0 ? start.y : start.z;
+
+  if (nx !== 0) {
+    uSize = H;
+    vSize = D;
+    startU = start.y;
+    startV = start.z;
+  } else if (ny !== 0) {
+    uSize = W;
+    vSize = D;
+    startU = start.x;
+    startV = start.z;
+  } else {
+    uSize = W;
+    vSize = H;
+    startU = start.x;
+    startV = start.y;
+  }
+
+  const visited = new Uint8Array(uSize * vSize);
+  const stack: number[] = [startU + startV * uSize];
+  visited[startU + startV * uSize] = 1;
+
+  const result: VoxelCoord[] = [];
+  const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+  while (stack.length > 0 && result.length < maxVoxels) {
+    const key = stack.pop()!;
+    const v = Math.floor(key / uSize);
+    const u = key - v * uSize;
+
+    const x = nx !== 0 ? fixedCoord : u;
+    const y = nx !== 0 ? u : ny !== 0 ? fixedCoord : v;
+    const z = nz !== 0 ? fixedCoord : v;
+
+    result.push({ x, y, z });
+
+    for (let d = 0; d < 4; d++) {
+      const nu = u + dirs[d][0];
+      const nv = v + dirs[d][1];
+      if (nu < 0 || nu >= uSize || nv < 0 || nv >= vSize) continue;
+
+      const nKey = nu + nv * uSize;
+      if (visited[nKey]) continue;
+
+      const tx = nx !== 0 ? fixedCoord : nu;
+      const ty = nx !== 0 ? nu : ny !== 0 ? fixedCoord : nv;
+      const tz = nz !== 0 ? fixedCoord : nv;
+
+      const c = voxels[getIdx(tx, ty, tz)];
+      if (c === 0 || (matchColor && c !== targetColor)) continue;
+
+      const frontX = tx + nx;
+      const frontY = ty + ny;
+      const frontZ = tz + nz;
+      const isExposed =
+        frontX < 0 || frontX >= W || frontY < 0 || frontY >= H || frontZ < 0 || frontZ >= D ||
+        voxels[getIdx(frontX, frontY, frontZ)] === 0;
+      if (!isExposed) continue;
+
+      visited[nKey] = 1;
+      stack.push(nKey);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Generates deduplicated symmetric (coord, normal) seed pairs for X / Y / Z mirror planes.
+ */
+export function getSymmetricFaceSeeds(
+  size: [number, number, number],
+  start: VoxelCoord,
+  normal: [number, number, number],
+  mirrorX: boolean,
+  mirrorY: boolean,
+  mirrorZ: boolean
+): Array<{ coord: VoxelCoord; normal: [number, number, number] }> {
+  let seeds: Array<{ coord: VoxelCoord; normal: [number, number, number] }> = [
+    { coord: { ...start }, normal: [normal[0], normal[1], normal[2]] },
+  ];
+
+  if (mirrorX) {
+    seeds = seeds.concat(
+      seeds.map((s) => ({
+        coord: { x: size[0] - 1 - s.coord.x, y: s.coord.y, z: s.coord.z },
+        normal: [-s.normal[0], s.normal[1], s.normal[2]] as [number, number, number],
+      }))
+    );
+  }
+  if (mirrorY) {
+    seeds = seeds.concat(
+      seeds.map((s) => ({
+        coord: { x: s.coord.x, y: size[1] - 1 - s.coord.y, z: s.coord.z },
+        normal: [s.normal[0], -s.normal[1], s.normal[2]] as [number, number, number],
+      }))
+    );
+  }
+  if (mirrorZ) {
+    seeds = seeds.concat(
+      seeds.map((s) => ({
+        coord: { x: s.coord.x, y: s.coord.y, z: size[2] - 1 - s.coord.z },
+        normal: [s.normal[0], s.normal[1], -s.normal[2]] as [number, number, number],
+      }))
+    );
+  }
+
+  const seen = new Set<string>();
+  const unique: Array<{ coord: VoxelCoord; normal: [number, number, number] }> = [];
+  for (const s of seeds) {
+    const k = `${s.coord.x},${s.coord.y},${s.coord.z}|${s.normal[0]},${s.normal[1]},${s.normal[2]}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      unique.push(s);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Recolors a connected coplanar exposed face in one click without spilling around corners.
+ * Returns the number of voxels actually modified.
+ */
+export function facePaint(
+  voxels: Uint8Array,
+  size: [number, number, number],
+  start: VoxelCoord,
+  normal: [number, number, number],
+  newColor: number,
+  matchColor: boolean = true
+): number {
+  const [W, H] = size;
+  const WH = W * H;
+  const getIdx = (x: number, y: number, z: number) => x + y * W + z * WH;
+  const planePoints = getCoplanarFaceVoxels(voxels, size, start, normal, { matchColor });
+  let changed = 0;
+  for (let i = 0; i < planePoints.length; i++) {
+    const p = planePoints[i];
+    const idx = getIdx(p.x, p.y, p.z);
+    if (voxels[idx] !== newColor) {
+      voxels[idx] = newColor;
+      changed++;
+    }
+  }
+  return changed;
+}
+
+/**
  * 3D Face Extrude algorithm: Extrudes connected coplanar voxels along the normal
  */
 export function faceExtrude(
@@ -304,65 +497,22 @@ export function faceExtrude(
   const [W, H, D] = size;
   const WH = W * H;
   const getIdx = (x: number, y: number, z: number) => x + y * W + z * WH;
-
   const [nx, ny, nz] = normal;
-  const targetColor = voxels[getIdx(start.x, start.y, start.z)];
-  if (targetColor === 0) return false;
 
-  // Find all coplanar connected voxels along the face plane
-  const planePoints: [number, number, number][] = [];
-  const visited = new Uint8Array(W * H * D);
-  const queue: [number, number, number][] = [[start.x, start.y, start.z]];
-  visited[getIdx(start.x, start.y, start.z)] = 1;
+  const planePoints = getCoplanarFaceVoxels(voxels, size, start, normal, { matchColor: true });
+  if (planePoints.length === 0) return false;
 
-  // Directions on face plane (perpendicular to normal)
-  const planeDirs: [number, number, number][] = [];
-  if (nx !== 0) {
-    planeDirs.push([0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]);
-  } else if (ny !== 0) {
-    planeDirs.push([1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]);
-  } else {
-    planeDirs.push([1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]);
-  }
-
-  while (queue.length > 0) {
-    const [cx, cy, cz] = queue.pop()!;
-    planePoints.push([cx, cy, cz]);
-
-    for (const [pdx, pdy, pdz] of planeDirs) {
-      const tx = cx + pdx;
-      const ty = cy + pdy;
-      const tz = cz + pdz;
-
-      if (tx >= 0 && tx < W && ty >= 0 && ty < H && tz >= 0 && tz < D) {
-        const tIdx = getIdx(tx, ty, tz);
-        // Must match color and face must be exposed in normal direction
-        const frontX = tx + nx;
-        const frontY = ty + ny;
-        const frontZ = tz + nz;
-        const isExposed = frontX < 0 || frontX >= W || frontY < 0 || frontY >= H || frontZ < 0 || frontZ >= D
-          || voxels[getIdx(frontX, frontY, frontZ)] === 0;
-
-        if (!visited[tIdx] && voxels[tIdx] === targetColor && isExposed) {
-          visited[tIdx] = 1;
-          queue.push([tx, ty, tz]);
-        }
-      }
-    }
-  }
-
-  // Perform Extrude (forward or push inward)
   if (pushInward) {
-    // Delete face voxels
-    for (const [px, py, pz] of planePoints) {
-      voxels[getIdx(px, py, pz)] = 0;
+    for (let i = 0; i < planePoints.length; i++) {
+      const p = planePoints[i];
+      voxels[getIdx(p.x, p.y, p.z)] = 0;
     }
   } else {
-    // Add new voxels in normal direction
-    for (const [px, py, pz] of planePoints) {
-      const tx = px + nx;
-      const ty = py + ny;
-      const tz = pz + nz;
+    for (let i = 0; i < planePoints.length; i++) {
+      const p = planePoints[i];
+      const tx = p.x + nx;
+      const ty = p.y + ny;
+      const tz = p.z + nz;
       if (tx >= 0 && tx < W && ty >= 0 && ty < H && tz >= 0 && tz < D) {
         voxels[getIdx(tx, ty, tz)] = newColor;
       }

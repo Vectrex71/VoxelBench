@@ -399,6 +399,7 @@ export default function VoxelStudio({
     noisePalette: [],
     density: 100,
     jitter: 0,
+    faceMatchColor: true,
   });
 
   const [mirrorX, setMirrorX] = useState<boolean>(false);

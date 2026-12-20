@@ -6,7 +6,7 @@
 export type WorkspacePersona = 'edit' | 'paint' | 'animate' | 'render';
 
 export type EditTool = 'brush' | 'terrain' | 'box' | 'sphere' | 'line' | 'extrude' | 'select' | 'stamp';
-export type PaintTool = 'paint' | 'bucket' | 'eyedropper';
+export type PaintTool = 'paint' | 'face' | 'bucket' | 'eyedropper';
 export type SelectionMode = 'box' | 'wand' | 'color';
 
 export interface VoxelStamp {
@@ -107,6 +107,7 @@ export interface PaintBrushSettings {
   noisePalette: number[];  // Palette indices included in Dither/Noise mix
   density: number;         // 20..100 (% chance per surface voxel)
   jitter?: number;         // 0..100 subtle per-voxel lightness/hue shade variation
+  faceMatchColor?: boolean; // true = same-color coplanar face, false = entire geometric face
 }
 
 export type VoxelMaterialType = 'diffuse' | 'metal' | 'glass' | 'water' | 'emissive';

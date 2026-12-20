@@ -2727,7 +2727,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                   <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold mb-1.5 block">
                     Surface Paint
                   </span>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-4 gap-1">
                     <button
                       onClick={() => onSelectPaintTool('paint')}
                       className={`flex flex-col items-center justify-center py-2 border text-[10px] transition ${
@@ -2735,9 +2735,22 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           ? 'bg-[#253244] border-[#4da3ff] text-white'
                           : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
                       }`}
+                      title="Brush — Paint individual voxels or radius area"
                     >
                       <Paintbrush className="w-3.5 h-3.5 mb-1" />
                       <span>Brush</span>
+                    </button>
+                    <button
+                      onClick={() => onSelectPaintTool('face')}
+                      className={`flex flex-col items-center justify-center py-2 border text-[10px] transition ${
+                        paintTool === 'face'
+                          ? 'bg-[#253244] border-[#4da3ff] text-white'
+                          : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Face — Paint one flat exposed face in a single click without spilling around corners"
+                    >
+                      <Grid3x3 className="w-3.5 h-3.5 mb-1" />
+                      <span>Face</span>
                     </button>
                     <button
                       onClick={() => onSelectPaintTool('bucket')}
@@ -2746,6 +2759,7 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           ? 'bg-[#253244] border-[#4da3ff] text-white'
                           : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
                       }`}
+                      title="Fill — 3D Flood Fill across connected voxels of the same color"
                     >
                       <PaintBucket className="w-3.5 h-3.5 mb-1" />
                       <span>Fill</span>
@@ -2757,12 +2771,65 @@ export const ToolPropertiesPanel: React.FC<ToolPropertiesPanelProps> = memo(({
                           ? 'bg-[#253244] border-[#4da3ff] text-white'
                           : 'bg-[#121418] border-[#2a2e36] text-zinc-400 hover:text-zinc-200'
                       }`}
+                      title="Sample — Pick color directly from any voxel"
                     >
                       <Pipette className="w-3.5 h-3.5 mb-1" />
                       <span>Sample</span>
                     </button>
                   </div>
                 </div>
+
+                {/* Face Paint Scope Controls */}
+                {paintTool === 'face' && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#2a2e36]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                        Face Scope
+                      </span>
+                      <span className="text-[9px] font-mono text-[#4da3ff]">
+                        {(paintSettings.faceMatchColor ?? true) ? 'SMART COLOR' : 'ENTIRE FACE'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 bg-[#121418] border border-[#2a2e36] text-[10px]">
+                      {([
+                        { match: true, label: 'Same Color' },
+                        { match: false, label: 'Whole Face' },
+                      ] as const).map((opt) => {
+                        const isActive = (paintSettings.faceMatchColor ?? true) === opt.match;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => {
+                              onChangePaintSettings({ faceMatchColor: opt.match });
+                              sounds.playTick();
+                            }}
+                            className={`py-1.5 transition ${
+                              isActive
+                                ? 'bg-[#253244] text-white font-semibold'
+                                : 'text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[9px] leading-relaxed text-zinc-500">
+                      {(paintSettings.faceMatchColor ?? true)
+                        ? 'Paints connected same-color voxels on one flat face without spilling around corners.'
+                        : 'Repaints the entire connected flat face regardless of existing colors.'}
+                    </p>
+                  </div>
+                )}
+
+                {paintTool === 'bucket' && (
+                  <div className="pt-2 border-t border-[#2a2e36]">
+                    <p className="text-[9px] leading-relaxed text-zinc-500">
+                      3D Flood Fill recolors all connected voxels sharing the clicked color (including around corners).
+                    </p>
+                  </div>
+                )}
 
                 {/* Brush Size & Noise / Dither Mix Controls */}
                 {paintTool === 'paint' && (
